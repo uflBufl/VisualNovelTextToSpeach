@@ -19,21 +19,15 @@ from vntts.controller_components import (
 )
 from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
-from vntts.generated_audio import GeneratedAudioLibrary
 from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import DialogRegion
-from vntts.reading.announcements import ReadingSpeakerAnnouncements
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
-from vntts.reading.audio_routing import ReadingAudioRouting
-from vntts.reading.dialogue import ChapterDialogue
-from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.ocr_runtime import ReadingOCR
-from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
-from vntts.voices import CharacterVoice, CharacterVoiceRegistry, CharacterVoiceRouter
+from vntts.voices import CharacterVoiceRegistry, CharacterVoiceRouter
 
 
 class ControllerComponentsTest(unittest.TestCase):
@@ -47,27 +41,19 @@ class ControllerComponentsTest(unittest.TestCase):
                     shutdown_requested=Event(),
                     is_ready=False,
                     status_handler=statuses.append,
+                    speech_startup=Mock(),
                 )
                 controller.ocr = ReadingOCR(controller)
                 lifecycle = RuntimeLifecycleComponent(controller)
 
-                def ready(_use_xtts):
+                def ready():
                     if warm_up:
                         statuses.append("Speech model and voices ready")
                     return True
 
                 with (
                     patch("vntts.reading.ocr_runtime.open_ocr_worker"),
-                    patch.object(
-                        RuntimeLifecycleComponent,
-                        "_initialize_backend",
-                        return_value=True,
-                    ),
-                    patch.object(
-                        RuntimeLifecycleComponent,
-                        "_initialize_voice_routing",
-                        side_effect=ready,
-                    ),
+                    patch.object(controller.speech_startup, "start", side_effect=ready),
                     patch.object(
                         RuntimeLifecycleComponent,
                         "_construct_live_runtime",
@@ -248,246 +234,6 @@ class ControllerComponentsTest(unittest.TestCase):
         self.assertIs(
             controller.window_capture_target("Game"), controller.capture_target
         )
-
-    def test_automatic_start_uses_prepared_metadata_without_reading_recordings(self):
-        routed = Mock(spec=GeneratedAudioFallbackBackend)
-        routed.library = SimpleNamespace(index=SimpleNamespace(entries=[object()]))
-        routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
-            "Recording read"
-        )
-        routed.will_use_source_audio.side_effect = AssertionError("Story scan")
-        backend = Mock(deferred_startup=True)
-        controller = SimpleNamespace(
-            tts=backend,
-            speech_backend=routed,
-            prepared_audio=SimpleNamespace(active=True),
-            settings=AppSettings(warm_up_voices=False),
-            _warmup_progress=Mock(),
-            status_handler=Mock(),
-        )
-        controller.audio_routing = ReadingAudioRouting(controller)
-        controller.speaker_announcements = ReadingSpeakerAnnouncements(controller)
-        lifecycle = RuntimeLifecycleComponent(controller)
-        self.assertTrue(lifecycle._start_prepared_audio_fallback())
-        backend.load.assert_not_called()
-        backend.load_in_background.assert_called_once_with(
-            warm_up=False, progress=controller._warmup_progress
-        )
-        routed.library.index.entries = []
-        self.assertFalse(lifecycle._start_prepared_audio_fallback())
-        backend.load.assert_called_once_with()
-
-    def test_prepared_start_respects_narrator_override_without_reading_audio(self):
-        routed = Mock(spec=GeneratedAudioFallbackBackend)
-        routed.library = SimpleNamespace(
-            index=SimpleNamespace(entries=[SimpleNamespace(line_id="narrator")])
-        )
-        routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
-            "Recording read"
-        )
-        routed.will_use_source_audio.side_effect = AssertionError("Story scan")
-        backend = Mock(deferred_startup=True)
-        lines = {
-            "narrator": SimpleNamespace(speaker="Narrator"),
-            "character": SimpleNamespace(speaker="Ada"),
-        }
-        controller = SimpleNamespace(
-            tts=backend,
-            speech_backend=routed,
-            prepared_audio=SimpleNamespace(active=True),
-            settings=AppSettings(force_live_narrator=True, warm_up_voices=False),
-            dialogue_matcher=SimpleNamespace(line_for_id=lines.get),
-            _warmup_progress=Mock(),
-            status_handler=Mock(),
-        )
-        controller.audio_routing = ReadingAudioRouting(controller)
-        controller.speaker_announcements = ReadingSpeakerAnnouncements(controller)
-        lifecycle = RuntimeLifecycleComponent(controller)
-        self.assertFalse(lifecycle._start_prepared_audio_fallback())
-        backend.load.assert_called_once_with()
-        backend.load_in_background.assert_not_called()
-        routed.library.index.entries.append(SimpleNamespace(line_id="character"))
-        self.assertTrue(lifecycle._start_prepared_audio_fallback())
-        backend.load_in_background.assert_called_once_with(
-            warm_up=False, progress=controller._warmup_progress
-        )
-
-    @staticmethod
-    def _prepared_announcement_startup(
-        mode, *, fallback=False, unknown=False, original=False, source_only=False
-    ):
-        from vntts_artifacts.generated_audio import GeneratedAudioRecord
-
-        speaker = "???" if unknown else "Poacher I"
-        document = {
-            "speaker": speaker,
-            "requested_voice_character": "Narrator" if unknown else speaker,
-            "voice_character": "Narrator" if unknown or fallback else speaker,
-        }
-        if fallback:
-            document["synthesis_fallback"] = {
-                "schema_version": 1,
-                "kind": "missing_voice_to_narrator",
-                "policy": {
-                    "schema_version": 1,
-                    "mode": "narrator_roles",
-                    "roles": [speaker],
-                },
-                "source_voice_character": speaker,
-                "synthesis_voice_character": "Narrator",
-                "narrator_character": "Centurion",
-            }
-        entry = GeneratedAudioRecord(
-            "game:1",
-            "a" * 64,
-            Path("line.wav"),
-            "wav-pcm16-mono",
-            "b" * 64,
-            24_000,
-            4,
-            document=document,
-        )
-        line = ChapterDialogue(
-            "game:1",
-            "1",
-            1,
-            speaker,
-            "Hello.",
-            "a" * 64,
-            source_audio_status="available" if original else "unknown",
-            source_audio_authoritative=original,
-            source_audio_completeness="full" if original else "unknown",
-            source_audio_duration_seconds=0.1 if original else None,
-            source_audio_id="cue-1" if original else None,
-        )
-        backend = Mock(deferred_startup=True)
-        routed = Mock(spec=GeneratedAudioFallbackBackend)
-        routed.live_backend = backend
-        routed.library = (
-            None
-            if source_only
-            else Mock(
-                spec=GeneratedAudioLibrary, index=SimpleNamespace(entries=[entry])
-            )
-        )
-        if routed.library is not None:
-            routed.library.has_speaker_announcement.return_value = False
-        routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
-            "Recording read"
-        )
-        routed.will_use_source_audio.return_value = original
-        controller = SimpleNamespace(
-            tts=backend,
-            speech_backend=routed,
-            prepared_audio=SimpleNamespace(active=not source_only),
-            settings=AppSettings(speaker_announcement_mode=mode, warm_up_voices=False),
-            dialogue_matcher=DialogueMatcher((line,)),
-            _warmup_progress=Mock(),
-            status_handler=Mock(),
-            shutdown_requested=Event(),
-        )
-        controller.speaker_announcements = ReadingSpeakerAnnouncements(controller)
-        controller.audio_routing = ReadingAudioRouting(controller)
-        controller.audio_routing.has_manual_voice_override = Mock(return_value=False)
-        return controller, backend
-
-    def test_prepared_start_waits_only_for_applicable_speaker_announcements(self):
-        for mode, options, wait in (
-            ("off", {"fallback": True}, False),
-            ("all-speakers", {}, True),
-            ("narrator-fallback-roles", {"fallback": True}, True),
-            ("narrator-fallback-roles", {"unknown": True}, True),
-            ("narrator-fallback-roles", {}, False),
-            ("all-speakers", {"original": True}, False),
-            ("narrator-fallback-roles", {"fallback": True, "original": True}, False),
-            ("all-speakers", {"original": True, "source_only": True}, False),
-        ):
-            with self.subTest(mode=mode, options=options):
-                controller, backend = self._prepared_announcement_startup(
-                    mode, **options
-                )
-                lifecycle = RuntimeLifecycleComponent(controller)
-                self.assertEqual(lifecycle._start_prepared_audio_fallback(), not wait)
-                if wait:
-                    backend.load.assert_called_once_with()
-                    backend.load_in_background.assert_not_called()
-                    controller.status_handler.assert_called_once_with(
-                        "Preparing speaker announcements before reading..."
-                    )
-                else:
-                    backend.load.assert_not_called()
-                    backend.load_in_background.assert_called_once_with(
-                        warm_up=False, progress=controller._warmup_progress
-                    )
-
-    def test_prepared_start_uses_stored_name_metadata_without_loading_recordings(self):
-        for mode, options, label in (
-            ("all-speakers", {}, "Poacher I"),
-            ("narrator-fallback-roles", {"fallback": True}, "Poacher I"),
-            ("narrator-fallback-roles", {"unknown": True}, "Unknown"),
-        ):
-            with self.subTest(mode=mode, options=options):
-                controller, backend = self._prepared_announcement_startup(
-                    mode, **options
-                )
-                library = controller.speech_backend.library
-                library.has_speaker_announcement.return_value = True
-                lifecycle = RuntimeLifecycleComponent(controller)
-                self.assertTrue(lifecycle._start_prepared_audio_fallback())
-                library.has_speaker_announcement.assert_called_once_with(
-                    "game:1", "a" * 64, label
-                )
-                library.find_speaker_announcement.assert_not_called()
-                backend.load.assert_not_called()
-                backend.load_in_background.assert_called_once()
-
-    def test_prepared_announcement_metadata_respects_manual_voice_override(self):
-        for mode, needed in (
-            ("narrator-fallback-roles", False),
-            ("all-speakers", True),
-        ):
-            with self.subTest(mode=mode):
-                controller, _backend = self._prepared_announcement_startup(
-                    mode, fallback=True
-                )
-                controller.audio_routing.has_manual_voice_override.return_value = True
-                self.assertEqual(
-                    controller.speaker_announcements.needs_live_engine(
-                        controller.speech_backend
-                    ),
-                    needed,
-                )
-
-    def test_prepared_speaker_announcement_loading_failure_keeps_dialogue_optional(
-        self,
-    ):
-        controller, backend = self._prepared_announcement_startup("all-speakers")
-        error = RuntimeError("Fallback speech model failed to load")
-        backend.load.side_effect = error
-        lifecycle = RuntimeLifecycleComponent(controller)
-        with self.assertLogs("vntts.reading.announcements", level="WARNING") as logs:
-            self.assertTrue(lifecycle._start_prepared_audio_fallback())
-        self.assertIn(str(error), logs.output[0])
-        self.assertEqual(
-            controller.speaker_announcements.prepare(
-                SpeechChunk(1, "Ada", "Hello."),
-                PreparedPlayback("dialogue", None, None, None, "live"),
-            ),
-            (None, None),
-        )
-        backend.prepare_speaker_announcement.assert_not_called()
-        backend.load_in_background.assert_not_called()
-
-    def test_prepared_speaker_announcement_loading_preserves_shutdown(self):
-        controller, backend = self._prepared_announcement_startup("all-speakers")
-        controller.shutdown_requested.set()
-        backend.load.side_effect = RuntimeError("Startup cancelled")
-        lifecycle = RuntimeLifecycleComponent(controller)
-        with (
-            self.assertNoLogs("vntts.reading.announcements", level="WARNING"),
-            self.assertRaisesRegex(RuntimeError, "Startup cancelled"),
-        ):
-            lifecycle._start_prepared_audio_fallback()
 
     def test_history_replay_carries_actual_start_observer_into_speech_executor(self):
         controller = AppController(AppSettings())
@@ -937,36 +683,6 @@ class RuntimeLifecycleTest(unittest.TestCase):
                 "Profile Marcus",
             )
             second_read.set_result(None)
-
-    def test_backend_initialization_resolves_narrator_once(self):
-        for voice in (
-            None,
-            CharacterVoice("Narrator", "Ada"),
-            CharacterVoice("Narrator", "Ada", references=(Path("ada.wav"),)),
-        ):
-            with self.subTest(voice=voice):
-                registry = CharacterVoiceRegistry(() if voice is None else (voice,))
-                backend_factory = Mock(return_value=Mock())
-                controller = AppController(
-                    AppSettings(speech_backend="moss-tts"),
-                    allow_model_downloads=False,
-                    moss_backend_factory=backend_factory,
-                    model_asset_manager_factory=Mock(),
-                )
-                controller.voice_registry_initializer = Mock(return_value=registry)
-                with patch.object(
-                    registry, "resolve", wraps=registry.resolve
-                ) as resolve:
-                    self.assertTrue(
-                        controller.runtime_lifecycle._initialize_backend(False)
-                    )
-                resolve.assert_called_once_with("Narrator")
-                self.assertEqual(
-                    backend_factory.call_args.kwargs["narrator_reference"],
-                    None if voice is None or not voice.references else Path("ada.wav"),
-                )
-                self.assertFalse(backend_factory.call_args.kwargs["allow_download"])
-                controller.shutdown()
 
     def test_audio_settings_update_each_owner_once(self):
         for route in (

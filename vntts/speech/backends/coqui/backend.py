@@ -1,8 +1,7 @@
 """Coqui XTTS voice routing and playback."""
 
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Generator, Mapping
 from time import monotonic
-from typing import Protocol
 
 import numpy as np
 
@@ -32,26 +31,7 @@ from vntts.speech.synthesis import (
     SynthesisResult,
     SynthesisTiming,
 )
-from vntts.voices import CharacterVoiceRegistry
-
-
-class _XTTSVoiceRouter(Protocol):
-    tts: object
-    registry: CharacterVoiceRegistry
-
-    def prepare_playback(
-        self,
-        character: str,
-        text: str,
-        *,
-        synthesis_options: Mapping[str, object] | None,
-        cache_policy: SynthesisCachePolicy,
-        cancellation: Callable[[], bool],
-    ) -> PreparedPlayback: ...
-
-    def play_prepared(
-        self, prepared: PreparedPlayback, *, playback_guard: PlaybackGuard
-    ) -> PlaybackOutcome: ...
+from vntts.voices import CharacterVoiceRegistry, CharacterVoiceRouter
 
 
 class XTTSVoiceRouterBackend:
@@ -69,7 +49,7 @@ class XTTSVoiceRouterBackend:
 
     def __init__(
         self,
-        voice_router: _XTTSVoiceRouter,
+        voice_router: CharacterVoiceRouter,
         *,
         model_name: str | None = None,
         clock: Clock = monotonic,

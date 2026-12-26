@@ -38,6 +38,7 @@ from vntts.voice_library import (
 )
 
 if TYPE_CHECKING:
+    from vntts.audio.playback import PlaybackOutcome, PreparedPlayback
     from vntts.reference_transcripts import ReferenceTranscriber
 
 default_voice_choice_id = "default"
@@ -961,11 +962,13 @@ class VoiceEngine(Protocol):
 
     def synthesize(self, text: str, **kwargs: object) -> object: ...
 
-    def prepare_synthesis(self, text: str, **kwargs: object) -> object: ...
+    def prepare_synthesis(self, text: str, **kwargs: object) -> "PreparedPlayback": ...
 
     def play(self, audio: object, **kwargs: object) -> object: ...
 
-    def play_prepared(self, prepared: object, **kwargs: object) -> object: ...
+    def play_prepared(
+        self, prepared: object, **kwargs: object
+    ) -> "PlaybackOutcome": ...
 
     def has_speaker(self, speaker: str) -> bool: ...
 
@@ -1020,7 +1023,7 @@ class CharacterVoiceRouter:
         synthesis_options: object | None = None,
         cache_policy: str = "use",
         cancellation: object | None = None,
-    ) -> object:
+    ) -> "PreparedPlayback":
         with self._speech_arguments(character) as arguments:
             return self.tts.prepare_synthesis(
                 text,
@@ -1035,7 +1038,7 @@ class CharacterVoiceRouter:
 
     def play_prepared(
         self, prepared: object, *, playback_guard: object | None = None
-    ) -> object:
+    ) -> "PlaybackOutcome":
         return self.tts.play_prepared(prepared, playback_guard=playback_guard)
 
     def warm_up(

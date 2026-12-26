@@ -18,6 +18,7 @@ from vntts.reading.page_progress import PageProgress
 from vntts.reading.screen_page import select_page
 from vntts.reading.snapshot import SnapshotSource
 from vntts.settings import AppSettings
+from vntts.voices import CharacterVoiceRegistry
 
 
 def row(text, y, x=0.36, w=0.48, h=0.025, confidence=98):
@@ -198,12 +199,15 @@ class ScreenPageTests(unittest.TestCase):
             audio_source_policy="prefer-game-audio",
         )
         settings = saved.updated(read_screen_pages=True)
-        app = AppController(settings)
-        options = {}
-        app.runtime_lifecycle._configure_deferred_startup(
-            Mock(supports_deferred_startup=True), options
+        factory = Mock(supports_deferred_startup=True)
+        app = AppController(
+            settings.updated(speech_backend="chatterbox-nano"),
+            chatterbox_backend_factory=factory,
+            model_asset_manager_factory=Mock(),
         )
-        self.assertFalse(options.get("defer_startup"))
+        app.voice_registry_initializer = Mock(return_value=CharacterVoiceRegistry())
+        self.assertTrue(app.speech_startup.initialize())
+        self.assertNotIn("defer_startup", factory.call_args.kwargs)
         self.assertFalse(settings.show_sequence_controls)
         self.assertIsNone(settings.reading_story_index)
         self.assertTrue(saved.show_sequence_controls)

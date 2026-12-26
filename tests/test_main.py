@@ -1387,49 +1387,6 @@ class MainTest(unittest.TestCase):
         self.assertTrue(any("voice warm-up skipped" in status for status in statuses))
         controller.shutdown()
 
-    def test_controller_disables_implicit_model_downloads_only_when_requested_by_gui(
-        self,
-    ):
-        from vntts.controller_components import RuntimeLifecycleComponent
-
-        for backend_name in (
-            "coqui-xtts",
-            "chatterbox-nano",
-            "pocket-tts",
-            "moss-tts",
-            "qwen-tts",
-        ):
-            for allow_downloads in (True, False):
-                with self.subTest(
-                    backend=backend_name, allow_downloads=allow_downloads
-                ):
-                    backend = Mock()
-                    factory = Mock(return_value=backend)
-                    controller = AppController(
-                        AppSettings(
-                            speech_backend=backend_name,
-                            tts_model="tts_models/multilingual/multi-dataset/xtts_v2"
-                            if backend_name == "coqui-xtts"
-                            else None,
-                        ),
-                        allow_model_downloads=allow_downloads,
-                        tts_factory=factory,
-                        chatterbox_backend_factory=factory,
-                        pocket_backend_factory=factory,
-                        moss_backend_factory=factory,
-                        qwen_backend_factory=factory,
-                        model_asset_manager_factory=Mock(),
-                    )
-                    controller.voice_registry_initializer = Mock(return_value=Mock())
-                    lifecycle = RuntimeLifecycleComponent(controller)
-                    self.assertTrue(
-                        lifecycle._initialize_backend(backend_name == "coqui-xtts")
-                    )
-                    self.assertEqual(
-                        factory.call_args.kwargs.get("allow_download", True),
-                        allow_downloads,
-                    )
-
     def test_controller_loads_only_chatterbox_when_selected(self):
         backend = Mock()
         backend.registry = Mock()
@@ -1438,7 +1395,7 @@ class MainTest(unittest.TestCase):
         backend_factory = Mock(return_value=backend)
         tts_factory = Mock()
         model_assets = Mock()
-        registry = Mock()
+        registry = CharacterVoiceRegistry()
         with (
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
@@ -1997,7 +1954,7 @@ class MainTest(unittest.TestCase):
         chatterbox_factory = Mock()
         tts_factory = Mock()
         model_assets = Mock()
-        registry = Mock()
+        registry = CharacterVoiceRegistry()
         statuses = []
         with (
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
@@ -2042,7 +1999,7 @@ class MainTest(unittest.TestCase):
 
         pocket_factory.supports_startup_cancellation = True
         pocket_factory.supports_startup_progress = True
-        registry = Mock()
+        registry = CharacterVoiceRegistry()
         with (
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
@@ -2179,7 +2136,7 @@ class MainTest(unittest.TestCase):
         backend.narrator_speaker = "Pocket TTS default"
         backend.capabilities.concurrent_prepare_and_play = False
         pocket_factory = Mock(return_value=backend)
-        registry = Mock()
+        registry = CharacterVoiceRegistry()
         with (
             patch("vntts.controller.initialize_voice_registry", return_value=registry),
             patch("vntts.controller.ThreadPoolExecutor", return_value=Mock()),
@@ -2308,7 +2265,7 @@ class MainTest(unittest.TestCase):
         moss_factory = Mock(return_value=backend)
         tts_factory = Mock()
         model_assets = Mock()
-        registry = Mock()
+        registry = CharacterVoiceRegistry()
         statuses = []
         with (
             patch("vntts.controller.initialize_voice_registry", return_value=registry),

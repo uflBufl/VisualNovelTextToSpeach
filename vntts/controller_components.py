@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import logging
-import os
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from threading import Event, Lock, Thread
-from typing import TYPE_CHECKING, Callable, Protocol, TypeGuard, runtime_checkable
+from typing import TYPE_CHECKING, Callable, Protocol
 from uuid import uuid4
 
 if TYPE_CHECKING:
@@ -22,8 +21,7 @@ if TYPE_CHECKING:
     )
 
 from vntts.audio.observer import playback_started_context
-from vntts.audio.playback import PlaybackOutcome, PreparedPlayback
-from vntts.audio.playback import TypedPlaybackBackend as _TypedPlaybackBackend
+from vntts.audio.playback import PlaybackOutcome
 from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo
@@ -33,7 +31,6 @@ from vntts.dialog import is_empty
 from vntts.dialog_capture import (
     DialogRead,
     OCRError,
-    TTSInitializationError,
     dialog_completion_cue_visible,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
@@ -53,29 +50,17 @@ from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import SnapshotSource
 from vntts.reading.speech import raise_playback_failure
 from vntts.reading.tracking import IncrementalDialogTracker
-from vntts.release_backends import FISH_DRAMA_CHOICE
-from vntts.runtime_config import (
-    get_auto_advance_delay_seconds,
-    get_tts_configuration,
-)
+from vntts.runtime_config import get_auto_advance_delay_seconds
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
     preserve_loaded_runtime_settings,
 )
-from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
-from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
-from vntts.speech.backends.pocket import model as pocket_model
-from vntts.speech.contracts import SpeechBackendCapabilities
-from vntts.speech.errors import SpeechRuntimeError
 from vntts.speech.lifecycle import clear_voice_memory_caches
-from vntts.speech.synthesis import SynthesisCachePolicy
 from vntts.voice_library import VoiceLibraryReadSnapshot
 from vntts.voices import (
-    CharacterVoice,
     CharacterVoiceRegistry,
     VoiceChoice,
-    VoiceEngine,
     default_voice_choice_id,
     is_narrator,
     normalize_character_name,
@@ -89,90 +74,6 @@ from vntts.voices import (
 class _Cancellation(Protocol):
     def is_set(self) -> bool: ...
     def set(self) -> None: ...
-
-
-@runtime_checkable
-class _LiveVoiceRouter(_TypedPlaybackBackend, Protocol):
-    registry: CharacterVoiceRegistry
-    name: str
-    capabilities: SpeechBackendCapabilities
-
-    def stop(self) -> bool: ...
-
-    def warm_up(self, *, progress: Callable[[int, int, str], None]) -> int: ...
-
-    def set_volume(self, volume: float) -> None: ...
-
-    def set_speed(self, speed: float) -> None: ...
-
-
-@runtime_checkable
-class _XTTSVoiceRouter(Protocol):
-    tts: object
-    registry: CharacterVoiceRegistry
-    narrator_voice: CharacterVoice | None
-
-    def prepare_playback(
-        self,
-        character: str,
-        text: str,
-        *,
-        synthesis_options: Mapping[str, object] | None,
-        cache_policy: SynthesisCachePolicy,
-        cancellation: Callable[[], bool],
-    ) -> PreparedPlayback: ...
-
-    def play_prepared(
-        self,
-        prepared: PreparedPlayback,
-        *,
-        playback_guard: Callable[[], bool] | None,
-    ) -> PlaybackOutcome: ...
-
-    def warm_up(self, *, progress: Callable[[int, int, str], None]) -> int: ...
-
-
-def _is_voice_engine(value: object) -> TypeGuard[VoiceEngine]:
-    return all(
-        callable(getattr(value, name, None))
-        for name in (
-            "speak",
-            "synthesize",
-            "prepare_synthesis",
-            "play",
-            "play_prepared",
-            "has_speaker",
-        )
-    )
-
-
-def _is_live_voice_router(value: object) -> TypeGuard[_LiveVoiceRouter]:
-    return (
-        value is not None
-        and all(hasattr(value, name) for name in ("registry", "name", "capabilities"))
-        and all(
-            callable(getattr(value, name, None))
-            for name in (
-                "prepare_playback",
-                "play_prepared",
-                "stop",
-                "warm_up",
-                "set_volume",
-                "set_speed",
-            )
-        )
-    )
-
-
-def _is_xtts_voice_router(value: object) -> TypeGuard[_XTTSVoiceRouter]:
-    return (
-        value is not None
-        and all(hasattr(value, name) for name in ("tts", "registry", "narrator_voice"))
-        and all(
-            callable(getattr(value, name, None))
-            for name in ("prepare_playback", "play_prepared", "warm_up")
-        )
-    )
 
 
 class _RuntimeSettingsApplyGuard:
@@ -270,30 +171,10 @@ class RuntimeLifecycleComponent:
             self.controller.ocr.open()
         if controller.is_ready:
             return True
-        use_xtts = controller.settings.speech_backend == "coqui-xtts"
-        controller.status_handler(
-            {
-                "coqui-xtts": "Loading TTS model...",
-                "chatterbox-nano": "Loading Chatterbox Nano...",
-                "moss-tts": "Loading MOSS-TTS...",
-                "qwen-tts": "Loading Qwen3-TTS...",
-                "fish-s2-pro": (
-                    "Loading Fish Drama 3..."
-                    if controller.settings.live_model_choice == FISH_DRAMA_CHOICE
-                    else "Loading Fish S2 Pro..."
-                ),
-                "zonos3-mini": "Loading ZONOS3-Mini...",
-                "pocket-tts": "Loading Pocket TTS...",
-            }[controller.settings.speech_backend]
-        )
-        if not self._initialize_backend(use_xtts):
-            return False
-        if controller.shutdown_requested.is_set():
-            self._stop_backend()
-            return False
-
         try:
-            if not self._initialize_voice_routing(use_xtts):
+            if not controller.speech_startup.start():
+                if controller.tts is not None:
+                    self._stop_backend()
                 return False
             screenshot_directory = self._construct_live_runtime()
         except Exception as error:
@@ -301,6 +182,9 @@ class RuntimeLifecycleComponent:
             self.shutdown()
             return False
 
+        if controller.shutdown_requested.is_set():
+            self.shutdown()
+            return False
         if not controller.settings.warm_up_voices:
             controller.status_handler("Reading is ready; voice warm-up skipped")
         logging.getLogger(__name__).info(
@@ -314,235 +198,6 @@ class RuntimeLifecycleComponent:
         """Overlap recognition startup with this reading request's content loading."""
         with self._shutdown_lock:
             self.controller.ocr.prepare(settings, cancellation)
-
-    def _initialize_backend(self, use_xtts: bool) -> bool:
-        controller = self.controller
-        try:
-            if use_xtts:
-                controller.model_assets.configure_environment()
-                if controller.settings.xtts_terms_accepted:
-                    os.environ["COQUI_TOS_AGREED"] = "1"
-                options = (
-                    {}
-                    if controller.allow_model_downloads
-                    else {"allow_download": False}
-                )
-                tts = controller.tts_factory(
-                    **get_tts_configuration(controller.settings), **options
-                )
-                if not _is_voice_engine(tts):
-                    raise TypeError("XTTS engine does not implement voice routing")
-                controller.tts = tts
-                return True
-            if controller.settings.speech_backend in {
-                "chatterbox-nano",
-                "moss-tts",
-                "qwen-tts",
-                "fish-s2-pro",
-                "zonos3-mini",
-                "pocket-tts",
-            }:
-                controller.model_assets.configure_huggingface_environment()
-            registry = controller.voice_registry_initializer(
-                controller.settings,
-                controller.error_handler,
-            )
-            if registry is None:
-                return False
-            if controller.settings.speech_backend == "pocket-tts" and isinstance(
-                registry, CharacterVoiceRegistry
-            ):
-                self._filter_pocket_voices(
-                    registry,
-                    voice_cloning_ready=pocket_model.pocket_model_ready(
-                        controller.settings.effective_tts_model
-                    ),
-                )
-            backend_factory = {
-                "chatterbox-nano": controller.chatterbox_backend_factory,
-                "moss-tts": controller.moss_backend_factory,
-                "qwen-tts": controller.qwen_backend_factory,
-                "fish-s2-pro": controller.fish_backend_factory,
-                "zonos3-mini": controller.zonos_backend_factory,
-                "pocket-tts": controller.pocket_backend_factory,
-            }[controller.settings.speech_backend]
-            narrator_reference: str | Path | None = controller.settings.tts_speaker_wav
-            narrator_voice = registry.resolve("Narrator")
-            if isinstance(narrator_voice, CharacterVoice):
-                if narrator_voice.references:
-                    narrator_reference = narrator_voice.references[0]
-                elif controller.settings.speech_backend == "pocket-tts":
-                    narrator_reference = narrator_voice.speaker
-            backend_options: dict[str, object] = {
-                "narrator_reference": narrator_reference,
-                "volume": controller.settings.output_volume_percent / 100,
-            }
-            if not controller.allow_model_downloads:
-                backend_options["allow_download"] = False
-            if controller.settings.speech_backend == "pocket-tts":
-                if (
-                    not pocket_model.pocket_model_ready(
-                        controller.settings.effective_tts_model
-                    )
-                    and narrator_reference is not None
-                    and str(narrator_reference) not in pocket_tts_preset_voices
-                ):
-                    narrator_reference = next(
-                        (
-                            value
-                            for value in (
-                                controller.settings.narrator_speaker,
-                                controller.settings.tts_speaker,
-                                "alba",
-                            )
-                            if value in pocket_tts_preset_voices
-                        ),
-                        "alba",
-                    )
-                    backend_options["narrator_reference"] = narrator_reference
-            self._configure_deferred_startup(backend_factory, backend_options)
-            if getattr(backend_factory, "supports_startup_cancellation", False) is True:
-                backend_options["startup_cancellation"] = controller.shutdown_requested
-            if getattr(backend_factory, "supports_startup_progress", False) is True:
-                backend_options["startup_progress"] = controller.status_handler
-            if controller.settings.speech_backend == "moss-tts":
-                backend_options.update(
-                    model_name=controller.settings.effective_tts_model,
-                    language=controller.settings.tts_language or "English",
-                    generation_profile=controller.settings.tts_profile,
-                )
-            elif (
-                controller.settings.speech_backend == "pocket-tts"
-                and controller.settings.effective_tts_model
-            ):
-                backend_options["model_name"] = controller.settings.effective_tts_model
-            elif controller.settings.speech_backend == "fish-s2-pro":
-                backend_options["model_name"] = controller.settings.effective_tts_model
-            elif controller.settings.speech_backend in {"qwen-tts", "zonos3-mini"}:
-                backend_options["generation_profile"] = "stable"
-            backend = backend_factory(registry, **backend_options)
-            if not _is_live_voice_router(backend):
-                raise TypeError("Speech backend does not implement typed voice routing")
-            controller.tts = backend
-            return True
-        except Exception as error:
-            controller.error_handler(
-                error
-                if isinstance(error, (MossCppInstallRequired, SpeechRuntimeError))
-                else TTSInitializationError(str(error))
-            )
-            return False
-
-    def _configure_deferred_startup(
-        self, backend_factory: object, backend_options: dict[str, object]
-    ) -> None:
-        controller = self.controller
-        if (
-            getattr(backend_factory, "supports_deferred_startup", False) is True
-            and not controller.settings.needs_live_speech
-        ):
-            backend_options["defer_startup"] = True
-
-    @staticmethod
-    def _filter_pocket_voices(
-        registry: CharacterVoiceRegistry, *, voice_cloning_ready: bool
-    ) -> None:
-        def unavailable(voice: CharacterVoice) -> bool:
-            if voice.references:
-                return not voice_cloning_ready
-            return voice.speaker not in pocket_tts_preset_voices
-
-        for name, voice in registry.voices.items():
-            if unavailable(voice):
-                registry.assignments[name] = None
-        for name, assigned_voice in tuple(registry.assignments.items()):
-            if assigned_voice is not None and unavailable(assigned_voice):
-                registry.assignments[name] = None
-
-    def _initialize_voice_routing(self, use_xtts: bool) -> bool:
-        controller = self.controller
-        if use_xtts:
-            tts = controller.tts
-            if not _is_voice_engine(tts):
-                raise TypeError("XTTS engine does not implement voice routing")
-            voice_router = controller.voice_router_initializer(
-                tts,
-                controller.settings,
-                controller.error_handler,
-            )
-            if voice_router is None:
-                self._stop_backend()
-                return False
-            if not _is_xtts_voice_router(voice_router):
-                raise TypeError("XTTS voice router does not implement typed playback")
-            controller.voice_router = voice_router
-            controller.speech_backend = XTTSVoiceRouterBackend(voice_router)
-        else:
-            if not _is_live_voice_router(controller.tts):
-                raise TypeError("Speech backend does not implement typed voice routing")
-            controller.voice_router = controller.tts
-            controller.speech_backend = controller.tts
-        controller.audio_routing.configure_backend()
-        if self._start_prepared_audio_fallback():
-            return True
-        return self._warm_voice_router()
-
-    def _warm_voice_router(self) -> bool:
-        controller = self.controller
-        if controller.settings.warm_up_voices:
-            warmup_router = controller.voice_router
-            if warmup_router is None:
-                return False
-            controller.status_handler("Warming speech model and voices...")
-            try:
-                warmed = warmup_router.warm_up(progress=controller._warmup_progress)
-            except Exception as error:
-                controller.error_handler(error)
-                controller.status_handler(
-                    "Voice warm-up was incomplete; voices will load on demand"
-                )
-            else:
-                controller.status_handler(f"Speech model and {warmed} voices ready")
-        return True
-
-    def _start_prepared_audio_fallback(self) -> bool:
-        controller = self.controller
-        backend = controller.tts
-        if getattr(backend, "deferred_startup", False) is True:
-            load = getattr(backend, "load", None)
-            load_in_background = getattr(backend, "load_in_background", None)
-            if not callable(load) or not callable(load_in_background):
-                raise TypeError("Deferred speech backend has no startup owner")
-            routed = controller.speech_backend
-            ready = isinstance(
-                routed, GeneratedAudioFallbackBackend
-            ) and controller.audio_routing.has_prepared_content(routed)
-            if ready:
-                assert isinstance(routed, GeneratedAudioFallbackBackend)
-                if controller.speaker_announcements.needs_live_engine(routed):
-                    controller.status_handler(
-                        "Preparing speaker announcements before reading..."
-                    )
-                    try:
-                        load()
-                    except Exception as error:
-                        if controller.shutdown_requested.is_set():
-                            raise
-                        controller.speaker_announcements.report_error(
-                            error, startup=True
-                        )
-                        return True
-                    return False
-                controller.status_handler(
-                    "Prepared audio is ready; loading the fallback speech model in the background..."
-                )
-                load_in_background(
-                    warm_up=controller.settings.warm_up_voices,
-                    progress=controller._warmup_progress,
-                )
-                return True
-            load()
-        return False
 
     def _construct_live_runtime(self) -> Path:
         controller = self.controller

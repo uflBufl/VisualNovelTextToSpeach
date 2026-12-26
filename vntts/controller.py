@@ -113,6 +113,7 @@ from vntts.reading.speech import (
 )
 from vntts.reading.speech import speak_live_chunk as speak_live_chunk
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
+from vntts.reading.speech_startup import ReadingSpeechStartup, VoiceRouter
 from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
 from vntts.reading.voice_warmup import VoiceWarmup
 from vntts.runtime_config import (
@@ -140,7 +141,6 @@ from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
     VOICE_PREVIEW_CHARACTER,
     CharacterVoice,
-    CharacterVoiceRegistry,
     VoiceChoice,
     VoiceEngine,
     application_voice_library,
@@ -173,12 +173,6 @@ class _Executor(Protocol):
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None: ...
 
 
-class _VoiceRouter(Protocol):
-    registry: CharacterVoiceRegistry
-
-    def warm_up(self, *, progress: Callable[[int, int, str], None]) -> int: ...
-
-
 class _CaptureTarget(Protocol):
     def get_geometry(self) -> WindowGeometry | None: ...
     def is_focused(self) -> bool: ...
@@ -205,8 +199,8 @@ class AppController:
     dialogue_matcher: DialogueMatcher
     live_reader: LiveDialogReader | None
     speech_backend: SpeechBackend | GeneratedAudioFallbackBackend | None
-    tts: VoiceEngine | _VoiceRouter | None
-    voice_router: _VoiceRouter | None
+    tts: VoiceEngine | VoiceRouter | None
+    voice_router: VoiceRouter | None
     schedule_dialog_read: DialogReadScheduler | None
     live_speaker_corpus: LiveSpeakerCorpus | None
     live_speaker_corpus_error: str | None
@@ -341,6 +335,7 @@ class AppController:
         self.error_handler = error_handler
         self.audio_diagnostics = ReadingAudioDiagnostics(self)
         self.audio_routing = ReadingAudioRouting(self)
+        self.speech_startup = ReadingSpeechStartup(self)
         self.speaker_announcements = ReadingSpeakerAnnouncements(self)
         self.dialogue_playback = ReadingDialoguePlayback(self)
         self.voice_warmup = VoiceWarmup(self, lookahead_rows=voice_lookahead_rows)
@@ -1067,9 +1062,6 @@ class AppController:
         clear = getattr(cache, "clear", None)
         if callable(clear):
             clear()
-
-    def _warmup_progress(self, current: int, total: int, character: str) -> None:
-        self.status_handler(f"Warming voice {current}/{total}: {character}")
 
     def _create_uncertain_frame_recorder(self) -> UncertainFrameRecorder | None:
         if not self.settings.retain_uncertain_frames:

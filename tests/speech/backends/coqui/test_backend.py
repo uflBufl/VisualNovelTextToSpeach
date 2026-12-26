@@ -16,33 +16,19 @@ from vntts.speech.synthesis import (
     SynthesisCompletion,
     SynthesisRequest,
 )
-from vntts.voices import CharacterVoice, CharacterVoiceRegistry
+from vntts.voices import CharacterVoice, CharacterVoiceRegistry, CharacterVoiceRouter
 
 
 class XTTSBackendTest(unittest.TestCase):
     def create_backend(self, *, clock=None):
         voice_router = Mock()
         voice_router.tts.sample_rate = 24_000
-        voice_router.tts.last_cache_source = "fresh-generation"
-        voice_router.tts.last_synthesis_cancelled = False
-        voice_router.synthesize.return_value = np.array(
-            [0.0, 0.5, -0.5, 0.0],
-            dtype=np.float32,
-        )
         voice_router.prepare_playback.return_value = PreparedPlayback(
             np.array([0.0, 0.5, -0.5, 0.0], dtype=np.float32),
             125.0,
             None,
             "fresh-generation",
             "live:coqui-xtts",
-        )
-        voice_router.play_prepared.return_value = PlaybackOutcome(
-            PlaybackStatus.COMPLETED,
-            10.0,
-            first_audio_ms=5.0,
-            synthesis_ms=5.0,
-            cache_source="fresh-generation",
-            audio_source="live:coqui-xtts",
         )
         options = {} if clock is None else {"clock": clock}
         return XTTSVoiceRouterBackend(voice_router, **options), voice_router
@@ -119,15 +105,28 @@ class XTTSBackendTest(unittest.TestCase):
         self.assertFalse(options["split_sentences"])
 
     def test_play_and_speak_use_rendered_audio(self):
-        backend, voice_router = self.create_backend()
+        engine = Mock(sample_rate=24_000)
+        audio = np.array([0.0, 0.5, -0.5, 0.0], dtype=np.float32)
+        engine.prepare_synthesis.return_value = PreparedPlayback(
+            audio, 125.0, None, "fresh-generation", "live:coqui-xtts"
+        )
+        engine.play_prepared.return_value = PlaybackOutcome(
+            PlaybackStatus.COMPLETED, 10.0
+        )
+        backend = XTTSVoiceRouterBackend(
+            CharacterVoiceRouter(engine, narrator_speaker="Ana Florence")
+        )
 
         self.assertTrue(backend.speak("Narrator", "Shared path."))
 
-        voice_router.prepare_playback.assert_called_once()
-        voice_router.play_prepared.assert_called_once()
+        engine.prepare_synthesis.assert_called_once()
+        self.assertEqual(engine.prepare_synthesis.call_args.args, ("Shared path.",))
+        self.assertEqual(
+            engine.prepare_synthesis.call_args.kwargs["speaker"], "Ana Florence"
+        )
+        engine.play_prepared.assert_called_once()
         np.testing.assert_array_equal(
-            voice_router.play_prepared.call_args.args[0].payload,
-            np.array([0.0, 0.5, -0.5, 0.0], dtype=np.float32),
+            engine.play_prepared.call_args.args[0].payload, audio
         )
 
     def test_cancelled_render_returns_no_pcm(self):
