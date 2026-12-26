@@ -3,6 +3,7 @@
 *.ipynb diff=ipynb
 *.json text eol=lf
 *.jsonl text eol=lf
+*.cmd text eol=crlf
 # Checksum-bound replay fixtures must not be rewritten by checkout settings.
 samples/*.fixture -text -eol
 # Unified patches need space-prefixed empty context lines.

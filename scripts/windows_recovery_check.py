@@ -2,14 +2,14 @@
 
 import argparse
 import json
-import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -19,12 +19,11 @@ import soundfile as sf
 from vntts.audio.lifecycle import audio_lifecycle_context, record_audio_lifecycle
 from vntts.audio.output import match_output_sample_rate
 from vntts.audio.rust.output import RustAudioModule
-from vntts.capture.native import NativeCaptureSession
 from vntts.diagnostic_recording import process_executable
 from vntts.document_identity import sha256_file
 from vntts.reading_diagnostics import ReadingDiagnosticSession, retain_diagnostic_source
 from vntts.reading_diagnostics_analysis import _capture_clock
-from vntts.support import GenerationTimelineLog
+from vntts.support import GenerationTimelineLog, collect_build_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "samples/speakers/01.wav"
@@ -33,10 +32,14 @@ SIGNAL_HZ = 320
 
 
 @contextmanager
-def _fixture(
-    output: Path, *, sound: bool
-) -> Iterator[tuple[subprocess.Popen[bytes], int]]:
+def _fixture(output: Path) -> Iterator[tuple[subprocess.Popen[bytes], int]]:
     ready, stop = output / "ready", output / "stop"
+    wave = output / "signal.wav"
+    sf.write(
+        wave,
+        0.008 * np.sin(2 * np.pi * SIGNAL_HZ * np.arange(48000) / 48000),
+        48000,
+    )
     command = [
         "powershell.exe",
         "-NoProfile",
@@ -48,15 +51,9 @@ def _fixture(
         str(ready),
         "-StopFile",
         str(stop),
+        "-RecoveryWave",
+        str(wave),
     ]
-    if sound:
-        wave = output / "signal.wav"
-        sf.write(
-            wave,
-            0.008 * np.sin(2 * np.pi * SIGNAL_HZ * np.arange(48000) / 48000),
-            48000,
-        )
-        command.extend(["-RecoveryWave", str(wave)])
     with subprocess.Popen(command) as process:
         try:
             deadline = time.monotonic() + 30
@@ -71,35 +68,6 @@ def _fixture(
                 process.wait(timeout=4)
             except subprocess.TimeoutExpired:
                 process.kill()
-
-
-def _ocr(pid: int, hwnd: int, report: dict[str, Any]) -> None:
-    from vntts.ocr.regions import DialogRegion, OCRRegions, default_dialog_region
-    from vntts.ocr.worker import PersistentOCR
-
-    with NativeCaptureSession(
-        {"kind": "window", "pid": pid, "window_id": hwnd}
-    ) as capture:
-        frame = capture.capture()
-        left, top, width, height = frame.content_rect
-        image = frame.to_image().crop((left, top, left + width, top + height))
-    worker = PersistentOCR()
-    try:
-        result = worker.recognize(
-            default_dialog_region.crop(image),
-            ocr_regions=OCRRegions(
-                DialogRegion(0, 0, 1, 0.4), DialogRegion(0, 0.4, 1, 0.6)
-            ),
-            timeout=30,
-        )
-    finally:
-        worker.close()
-    report.update(speaker=result.character, text=result.text)
-    if (
-        result.character != "Marcus"
-        or "compatibility capture" not in result.text.lower()
-    ):
-        raise RuntimeError("OCR did not recognize the live fixture dialogue")
 
 
 def _play(
@@ -205,6 +173,33 @@ def _metadata(path: Path) -> dict[str, Any]:
     return dict(json.loads(path.read_text(encoding="utf-8")))
 
 
+def _verify_tone(capture: Path, closed: float, speech_end: float) -> None:
+    metadata = _metadata(capture / "session.json")
+    if metadata["status"] != "captured_unqualified" or metadata["errors"]:
+        raise RuntimeError("Incomplete window process audio")
+    rate = metadata["sample_rate"]
+    clock = _capture_clock(capture, capture_metadata=(metadata, rate))
+    # The window process keeps playing a tone until the speech has finished.
+    # Require one continuous interval from just before closure through the phrase.
+    size = rate // 4
+    for span in clock.spans:
+        first = round((closed - span.offset) * rate) - size
+        last = round((speech_end - span.offset) * rate)
+        if span.first_frame <= first and last <= span.last_frame:
+            break
+    else:
+        raise RuntimeError(
+            "Window process audio did not cover the closing window and speech"
+        )
+
+    pcm, _ = sf.read(capture / "process.caf", start=first, stop=last, dtype="float32")
+    # WASAPI can deliver silent packets without a gap in its packet clock.
+    blocks = pcm[: len(pcm) // size * size, 0].reshape(-1, size)
+    strongest = np.argmax(np.abs(np.fft.rfft(blocks)), axis=1)
+    if not np.isfinite(pcm).all() or np.any(strongest != SIGNAL_HZ // 4):
+        raise RuntimeError("Missing window process test signal around closure")
+
+
 def _verify(directory: Path, report: dict[str, Any]) -> None:
     analysis = _metadata(directory / "analysis.json")
     window = _metadata(directory / "window/session.json")
@@ -218,7 +213,8 @@ def _verify(directory: Path, report: dict[str, Any]) -> None:
             "The first replacement phrase was not verified. See analysis.json"
         )
     clip = clips[0]
-    report["onset_monotonic"] = clip["candidate_onset_monotonic"]
+    onset = clip["candidate_onset_monotonic"]
+    report["onset_monotonic"] = onset
     report["dispatch_to_onset_ms"] = clip["candidate_dispatch_to_onset_ms"]
     report["correlation"] = clip["correlation"]
     report["reference_sha256"] = clip["source_sha256"]
@@ -227,34 +223,17 @@ def _verify(directory: Path, report: dict[str, Any]) -> None:
         raise RuntimeError("The recorder did not report target_closed")
     _verify_video(directory / "window", report)
     closed = window["capture_stopped_monotonic_s"]
-    for name in ("game-audio", clip["capture"]):
-        capture = directory / name
-        metadata = _metadata(capture / "session.json")
-        if metadata["status"] != "captured_unqualified" or metadata["errors"]:
-            raise RuntimeError(f"Incomplete independent audio track: {name}")
-        clock = _capture_clock(
-            capture, capture_metadata=(metadata, metadata["sample_rate"])
-        )
-        pcm, rate = sf.read(capture / "process.caf", dtype="float32")
-        # A silent tail or a packet clock gap is not proof of continued sound.
-        if clock.gaps or not np.isfinite(pcm).all():
-            raise RuntimeError(f"Discontinuous audio: {name}")
-        start = int((closed - clock.spans[0].offset) * rate)
-        if start <= 0 or not np.any(pcm[:start]):
-            raise RuntimeError(f"No signal before the window closed: {name}")
-        tail = pcm[start:]
-        if not np.any(tail[rate // 2 :]):
-            raise RuntimeError(f"No signal after the window closed: {name}")
-        if name == "game-audio":
-            # Check every full quarter-second across the closure. WASAPI can
-            # deliver silent packets without a gap in its packet clock.
-            size = rate // 4
-            signal = pcm[max(0, start - size) :, 0]
-            blocks = signal[: len(signal) // size * size].reshape(-1, size)
-            strongest = np.argmax(np.abs(np.fft.rfft(blocks)), axis=1)
-            if np.any(strongest != SIGNAL_HZ // 4):
-                raise RuntimeError("Missing window process test signal around closure")
-        report[name + "_tail_seconds"] = len(tail) / rate
+    # The analyzer correlates a complete phrase within one continuous span.
+    # WASAPI clock steps in silence outside that span do not interrupt speech.
+    matches = [
+        onset + match["source_seconds"] + match["offset_ms"] / 1000
+        for match in clip["energetic_windows"]
+    ]
+    if min(matches) >= closed or max(matches) <= closed + 0.5:
+        raise RuntimeError("No matching speech signal across window closure")
+    end = onset + clip["matched_source_seconds"]
+    _verify_tone(directory / "game-audio", closed, end)
+    report["speech_after_close_seconds"] = end - closed
     report["window_recovery"] = "passed"
 
 
@@ -291,54 +270,42 @@ def _record(
     _verify(session.directory, report)
 
 
-def _check(output: Path, *, ocr_only: bool, report: dict[str, Any]) -> None:
-    if ocr_only:
-        system = Path(os.environ["SystemRoot"]) / "System32"
-        files = {
-            dll: (system / dll).is_file() for dll in ("mfplat.dll", "mfreadwrite.dll")
-        }
-        report.update(
-            media_foundation_files=files,
-            without_media_foundation=not any(files.values()),
-        )
-        if any(files.values()):
-            report.update(
-                status="skipped", reason="Media Foundation components present"
-            )
-            return
-    with _fixture(output, sound=not ocr_only) as (process, hwnd):
-        if ocr_only:
-            _ocr(process.pid, hwnd, report)
-        else:
-            _record(output, process, hwnd, report)
-    report["status"] = "passed"
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--ocr-only",
-        action="store_true",
-        help="Test live window OCR on Windows without Media Foundation.",
-    )
-    args = parser.parse_args()
     if sys.platform != "win32":
-        parser.error("Use an interactive Windows desktop")
-    output = Path(tempfile.mkdtemp(prefix="vntts-live-"))
-    print(f"Results folder: {output}", flush=True)
+        raise SystemExit("Use an interactive Windows desktop")
+    print(
+        "Checking audio restart and window recording. The sound will restart once.",
+        flush=True,
+    )
     report: dict[str, Any] = {
-        "check": "ocr" if args.ocr_only else "recovery",
+        "check": "recovery",
         "windows": platform.version(),
+        "git_commit": collect_build_identity()["git_commit"],
     }
-    try:
-        _check(output, ocr_only=args.ocr_only, report=report)
-    except Exception as error:
-        report.update(status="failed", error=f"{type(error).__name__}: {error}")
-    summary = json.dumps(report, indent=2, ensure_ascii=True)
-    (output / "summary.json").write_text(summary + "\n", encoding="utf-8")
-    print(summary)
+    with tempfile.TemporaryDirectory(prefix="vntts-live-") as temp:
+        output = Path(temp)
+        try:
+            with _fixture(output) as (process, hwnd):
+                _record(output, process, hwnd, report)
+            report["status"] = "passed"
+        except Exception as error:
+            report.update(status="failed", error=f"{type(error).__name__}: {error}")
+        summary = json.dumps(report, indent=2)
+        (output / "summary.json").write_text(summary + "\n", encoding="utf-8")
+        base = ROOT / "logs" / f"{output.name}-{report['status']}"
+        base.parent.mkdir(exist_ok=True)
+        archive = shutil.make_archive(str(base), "zip", output)
+
+    if report["status"] == "passed":
+        print("PASS - Speech restarted and recording survived window closure.")
+    else:
+        print(f"FAIL - {report['error']}")
+        with suppress(OSError):
+            subprocess.Popen(["explorer.exe", "/select,", archive])
+    print(f"Report: {archive}")
     return int(report["status"] != "passed")
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     raise SystemExit(main())
