@@ -46,6 +46,13 @@ def _related_ocr_text(previous: str, text: str, prefix_length: int) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True, weakref_slot=True)
+class PlaybackIdentity:
+    """Shared by every copy of a playback attempt, including the original OCR row."""
+
+    value: str = field(default_factory=lambda: uuid4().hex)
+
+
 @dataclass(frozen=True)
 class SpeechChunk:
     generation: int
@@ -56,7 +63,9 @@ class SpeechChunk:
     explicit_replay: bool = False
     run_id: str | None = field(default=None, compare=False)
     capture_id: str | None = field(default=None, compare=False)
-    playback_id: str = field(default_factory=lambda: uuid4().hex, compare=False)
+    attempt: PlaybackIdentity = field(
+        default_factory=PlaybackIdentity, compare=False, repr=False
+    )
     sequence_event_id: str | None = field(default=None, compare=False)
     sequence_occurrence_id: int | None = field(default=None, compare=False)
     prepared_audio: "GeneratedAudioReference | None" = field(
@@ -68,6 +77,10 @@ class SpeechChunk:
     one_shot: bool = field(default=False, compare=False)
     anecdote: bool = field(default=False, compare=False)
     screen_page: bool = field(default=False, compare=False)
+
+    @property
+    def playback_id(self) -> str:
+        return self.attempt.value
 
     @property
     def tracks_dialogue(self) -> bool:

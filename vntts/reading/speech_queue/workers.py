@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 class SpeechWorkers:
     def __init__(self, reader: LiveDialogReader) -> None:
         self._reader = reader
-        self.prepared_ids: set[str] = set()
 
     def prepare(self, chunk: SpeechChunk) -> object | None:
         reader = self._reader
@@ -40,10 +39,14 @@ class SpeechWorkers:
         with reader.state_lock:
             if not reader.playback.is_allowed_locked(chunk):
                 return None
-            duplicate = chunk_id is not None and chunk_id in self.prepared_ids
+            prepared_ids = reader.speech.prepared_ids_locked(chunk.generation)
+            # Page and document rows are emitted together with unique ordinals.
+            # Only incremental OCR can deliver the same part in another frame.
+            claim = None if chunk.screen_page or chunk.one_shot else chunk_id
+            duplicate = claim is not None and claim in prepared_ids
             if not duplicate:
-                if chunk_id is not None:
-                    self.prepared_ids.add(chunk_id)
+                if claim is not None:
+                    prepared_ids.add(claim)
                 started = reader.pipeline.preparing_locked(chunk)
         if duplicate:
             reader.pipeline.report(
@@ -77,8 +80,8 @@ class SpeechWorkers:
         with reader.state_lock:
             if chunk.run_id not in (None, reader.run_id):
                 return None
-            if chunk_id is not None:
-                self.prepared_ids.discard(chunk_id)
+            if claim is not None:
+                prepared_ids.discard(claim)
             if (
                 attempt != 2
                 or chunk.screen_page

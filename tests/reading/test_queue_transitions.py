@@ -327,6 +327,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 self.speech.run_next()
 
             self.assertEqual(events, [])
+            accepted_first = reader.speech.accepted[first.playback_id]
             clock.return_value = 14.0
             self.playback.run_next()
             clock.return_value = 15.0
@@ -349,7 +350,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         )
         self.assertEqual(reader.pipeline.snapshot().speech_queue_depth, 0)
 
-        reader.pipeline.first_pcm(16.0, chunk=reader.speech.accepted[first.playback_id])
+        reader.pipeline.first_pcm(16.0, chunk=accepted_first)
         self.assertEqual(events[-1]["playback_id"], first.playback_id)
         self.assertNotIn("from_generation_started_ms", events[-1])
         self.assertEqual(reader.pipeline.snapshot().last_first_pcm_at, 15.0)
@@ -1024,14 +1025,14 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.drain()
 
         self.assertEqual(self.played, [])
-        self.assertIn(chunk.playback_id, reader.speech.cancelled)
+        self.assertIn(chunk.attempt, reader.speech.cancelled)
 
     def test_late_completed_playback_callback_cannot_replay_current_generation(self):
         reader = self.create_reader()
         reader.requests.enqueue_line("Ada", "Once.")
         self.drain()
-        chunk = next(iter(reader.speech.accepted.values()))
-
+        chunk = reader.playback.last_completed
+        self.assertFalse(reader.speech.accepted)
         reader.speech.workers.play(chunk, "late prepared audio")
 
         self.assertEqual(self.played, ["Once."])
@@ -1128,7 +1129,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.drain()
 
         self.assertEqual(self.played, ["First.", "Next."])
-        self.assertIn(suffix.playback_id, reader.speech.completed)
+        self.assertIn(suffix.attempt, reader.speech.completed)
         reader.wait(timeout_seconds=0)
 
     def test_sealing_paused_suffix_cannot_strand_next_accepted_line(self):
@@ -1144,7 +1145,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.drain()
 
         self.assertEqual(self.played, ["Next."])
-        self.assertIn(suffix.playback_id, reader.speech.completed)
+        self.assertIn(suffix.attempt, reader.speech.completed)
 
     def test_all_accepted_lines_survive_capacity_pressure_in_order(self):
         reader = self.create_reader(max_speech_jobs=2)

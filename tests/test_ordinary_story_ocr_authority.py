@@ -893,7 +893,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 if case == "old run":
                     reader.run_id = "other-run"
                 elif case == "cancelled owner":
-                    reader.speech.cancelled.update(reader.speech.accepted)
+                    reader.speech.cancelled.add(
+                        reader.current_canonical_chunk().attempt
+                    )
                 elif case == "paused":
                     reader.toggle_pause()
                 elif case == "expired origin":
@@ -1163,9 +1165,8 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                         self.assertEqual(
                             reader.current_canonical_chunk().line_id, line.line_id
                         )
-                        self.assertIs(
-                            reader.speech.accepted[spoken.playback_id], spoken
-                        )
+                        self.assertIs(reader.playback.last_dispatched, spoken)
+                        self.assertNotIn(spoken.playback_id, reader.speech.accepted)
                         native.return_value = line.text, 94
                         harness.timer_scheduler.fire_next("request")
                         push(line, line.text + " | c oO")
@@ -1417,7 +1418,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 elif state == "old-generation":
                     reader._set_generation(reader.active_generation + 1)
                 elif state == "cancelled":
-                    reader.speech.cancelled.update(reader.speech.accepted)
+                    reader.speech.cancelled.add(
+                        reader.current_canonical_chunk().attempt
+                    )
                 elif state == "paused":
                     reader.toggle_pause()
                 elif state == "stopped":

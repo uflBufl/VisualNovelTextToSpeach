@@ -203,7 +203,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
                 reader.play_prepared = Mock(return_value=completed)
                 speech.run_next().result()
                 playback.run_next().result()
-                self.assertIn(old.playback_id, reader.speech.completed)
+                self.assertIn(old.attempt, reader.speech.completed)
                 replacement = []
 
                 def accept(replay):
@@ -259,7 +259,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         elif barrier == "stop":
             reader.stop_event.set()
         elif barrier == "sealed":
-            reader.speech.sealed.add(old.generation)
+            self.assertTrue(reader.speech.seal(old.generation))
         elif barrier == "epoch":
             reader.frames.invalidate_locked()
         elif barrier == "frame":

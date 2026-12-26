@@ -193,7 +193,7 @@ class PlaybackControls:
             self._replay.generation != reader.active_generation
             or chunk.run_id not in (None, reader.run_id)
             or reader.suppressed_generation == reader.active_generation
-            or chunk.playback_id in reader.speech.cancelled
+            or chunk.attempt in reader.speech.cancelled
             or self.emergency_stopped
             or reader.is_shutting_down
             or (reader.stop_event.is_set() and not chunk.one_shot)

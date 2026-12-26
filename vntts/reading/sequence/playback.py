@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from time import monotonic
 from typing import TYPE_CHECKING
+from weakref import ref
 
 from vntts.audio.control import AudioDeviceChangedError
 from vntts.audio.playback import PlaybackOutcome
@@ -77,14 +78,18 @@ class SequencePlayback:
             ):
                 return None
             lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-            if lease in self._nav.admitted_chunks or lease in self._nav.terminal_routes:
+            if (
+                self._nav.has_admission_locked(lease)
+                or lease in self._nav.terminal_routes
+            ):
                 return None
             accepted = replace(
                 chunk,
                 sequence_event_id=lease.event_id,
                 sequence_occurrence_id=lease.occurrence_id,
             )
-            self._nav.admitted_chunks[lease] = accepted
+            occurrences = self._nav.admissions.setdefault(lease.event_id, {})
+            occurrences[lease.occurrence_id] = ref(accepted)
             return accepted
 
     def reject_chunk(self, chunk: SpeechChunk) -> None:
@@ -95,11 +100,14 @@ class SequencePlayback:
         )
         with self._nav.lock:
             if (
-                self._nav.admitted_chunks.get(lease) is chunk
+                self._nav.admitted_chunk_locked(lease) is chunk
                 and lease not in self._nav.playback_leases
                 and lease not in self._nav.terminal_routes
             ):
-                del self._nav.admitted_chunks[lease]
+                occurrences = self._nav.admissions[lease.event_id]
+                del occurrences[lease.occurrence_id]
+                if not occurrences:
+                    del self._nav.admissions[lease.event_id]
 
     def begin(self, chunk: SpeechChunk) -> SequenceEventLease | None:
         app = self._app
@@ -120,7 +128,7 @@ class SequencePlayback:
             )
             if admitted_lease is not None:
                 if (
-                    self._nav.admitted_chunks.get(admitted_lease) is not chunk
+                    self._nav.admitted_chunk_locked(admitted_lease) is not chunk
                     or admitted_lease in self._nav.terminal_routes
                     or admitted_lease in self._nav.playback_leases
                 ):
@@ -269,7 +277,7 @@ class SequencePlayback:
             cursor = self._nav.cursor_for_lease_locked(lease)
             admitted_playback = (
                 lease in self._nav.playback_leases
-                and lease in self._nav.admitted_chunks
+                and self._nav.has_admission_locked(lease)
             )
             self._nav.playback_leases.discard(lease)
             if not admitted_playback and (

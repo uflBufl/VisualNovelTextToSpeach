@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import TYPE_CHECKING
 
@@ -19,6 +19,33 @@ class Correction(Enum):
     REPLACE = auto()
 
 
+@dataclass(slots=True)
+class _DialogueEvidence:
+    """OCR needs a sole raw row for a late match, or one unambiguous identity."""
+
+    generation: int
+    count: int = 0
+    single: SpeechChunk | None = None
+    identified: SpeechChunk | None = None
+    ambiguous: bool = False
+
+    def add(self, chunk: SpeechChunk) -> None:
+        self.count += 1
+        self.single = chunk if self.count == 1 else None
+        if chunk.line_id:
+            self.identify(chunk)
+
+    def identify(self, chunk: SpeechChunk) -> None:
+        previous = self.identified
+        if previous is not None and (
+            previous.line_id != chunk.line_id
+            or previous.character != chunk.character
+            or previous.text != chunk.text
+        ):
+            self.ambiguous = True
+        self.identified = chunk
+
+
 class SpeechCorrections:
     """Only the live/no-match route can be withdrawn before its first PCM."""
 
@@ -27,15 +54,69 @@ class SpeechCorrections:
         self._candidate: SpeechChunk | None = None
         self._admitted_generation: int | None = None
         self._late_identity: SpeechChunk | None = None
+        self._finished: _DialogueEvidence | None = None
 
     def restart_locked(self) -> None:
         self._candidate = None
         self._admitted_generation = None
         self._late_identity = None
+        self._finished = None
 
-    def discard_locked(self, chunk: SpeechChunk | None = None) -> None:
-        if chunk is None or self._candidate is chunk:
+    def generation_changed_locked(self) -> None:
+        self._candidate = None
+        origin = self._reader.advance.confirmed_origin_generation
+        if self._finished is not None and self._finished.generation != origin:
+            self._finished = None
+        if self._late_identity is not None and self._late_identity.generation != origin:
+            self._late_identity = None
+
+    def discard_locked(self, chunk: SpeechChunk) -> None:
+        if self._candidate is chunk:
             self._candidate = None
+        if self._finished is not None and self._finished.single is chunk:
+            self._finished = None
+        if (
+            self._late_identity is not None
+            and self._late_identity.attempt == chunk.attempt
+        ):
+            self._late_identity = None
+
+    def completed_locked(self, chunk: SpeechChunk) -> None:
+        reader = self._reader
+        if chunk.generation not in (
+            reader.active_generation,
+            reader.advance.confirmed_origin_generation,
+        ):
+            return
+        if self._finished is None or self._finished.generation != chunk.generation:
+            self._finished = _DialogueEvidence(chunk.generation)
+        self._finished.add(chunk)
+
+    def _evidence_locked(self, generation: int) -> _DialogueEvidence:
+        finished = self._finished
+        evidence = (
+            replace(finished)
+            if finished is not None and finished.generation == generation
+            else _DialogueEvidence(generation)
+        )
+        for chunk in self._reader.speech.pending_dialogue_locked(generation):
+            evidence.add(chunk)
+        return evidence
+
+    def canonical_locked(self, generation: int) -> SpeechChunk | None:
+        evidence = self._evidence_locked(generation)
+        late = self._late_identity
+        if late is not None and late.generation == generation:
+            evidence.identify(late)
+        chunk = evidence.identified
+        if (
+            evidence.ambiguous
+            or chunk is None
+            or chunk.run_id != self._reader.run_id
+            or chunk.attempt in self._reader.speech.cancelled
+        ):
+            return None
+        return chunk
 
     def allow_replacement(self, chunk: SpeechChunk) -> bool:
         reader = self._reader
@@ -46,7 +127,7 @@ class SpeechCorrections:
                 or chunk.line_id is not None
                 or chunk.explicit_replay
                 or chunk.generation == self._admitted_generation
-                or chunk.generation in reader.speech.sealed
+                or reader.speech.sealed_locked(chunk.generation)
                 or reader.speech.accepted.get(chunk.playback_id) is not chunk
                 or not reader.playback.is_allowed_locked(chunk)
                 or reader.stop_event.is_set()
@@ -64,7 +145,7 @@ class SpeechCorrections:
             # Older queued audio can still play while a new line is eligible.
             if not chunk.screen_page and chunk.generation == reader.active_generation:
                 self._admitted_generation = chunk.generation
-                self.discard_locked()
+                self._candidate = None
             return True
 
     def resolve_locked(
@@ -75,7 +156,7 @@ class SpeechCorrections:
         queue = reader.speech
         if (
             generation != reader.active_generation
-            or generation in queue.sealed
+            or queue.sealed_locked(generation)
             or generation == reader.suppressed_generation
         ):
             return Correction.WAIT
@@ -107,21 +188,9 @@ class SpeechCorrections:
         reader = self._reader
         if generation != reader.active_generation:
             return
-        accepted = tuple(reader.speech.dialogue_locked(generation))
-        if (
-            len(accepted) == 1
-            and accepted[0].line_id is None
-            and accepted[0].character == character
-        ):
-            self._late_identity = replace(accepted[0], text=text, line_id=line_id)
+        sole = self._evidence_locked(generation).single
+        if sole is not None and sole.line_id is None and sole.character == character:
+            self._late_identity = replace(sole, text=text, line_id=line_id)
 
     def forget_identity_locked(self) -> None:
         self._late_identity = None
-
-    def identity_for_locked(self, chunk: SpeechChunk) -> SpeechChunk:
-        late = self._late_identity
-        return (
-            late
-            if late is not None and late.playback_id == chunk.playback_id
-            else chunk
-        )

@@ -4664,7 +4664,7 @@ class MainTest(unittest.TestCase):
             self.assertEqual(controller.navigation.terminal_routes, {})
             self.assertFalse(controller.navigation.cursor.can_auto_advance)
             self.assertIs(reader.playback.current, chunk)
-            self.assertNotIn(chunk.playback_id, reader.speech.completed)
+            self.assertNotIn(chunk.attempt, reader.speech.completed)
             reader.toggle_pause()
             return True
 

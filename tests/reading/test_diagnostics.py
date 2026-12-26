@@ -114,7 +114,7 @@ class ReadingDiagnosticsTest(unittest.TestCase):
         self.assertEqual(played.playback_ms, 35.0)
         self.assertEqual(played.last_first_audio_ms, 10.0)
         self.app.audio_routing.prepare_chunk(
-            replace(self.chunk, text="Again.", ordinal=1, playback_id="next")
+            SpeechChunk(1, "Ada", "Again.", ordinal=1, run_id="run", capture_id="frame")
         )
         prepared = self.app.get_latest_diagnostic()
         self.assertEqual(prepared.synthesis_ms, 7.0)

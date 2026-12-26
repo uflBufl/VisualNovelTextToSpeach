@@ -411,12 +411,7 @@ class LiveDialogReader:
             )
             if generation is None:
                 return None
-            current = {}
-            for chunk in self.speech.dialogue_locked(generation):
-                chunk = self.speech.corrections.identity_for_locked(chunk)
-                if chunk.line_id:
-                    current[chunk.line_id, chunk.character, chunk.text] = chunk
-            return next(iter(current.values())) if len(current) == 1 else None
+            return self.speech.corrections.canonical_locked(generation)
 
     def wait(
         self, *, timeout_seconds: float | None = None, include_speech: bool = True
@@ -450,10 +445,10 @@ class LiveDialogReader:
         if generation == previous:
             return
         self.notices.clear_locked()
-        self.speech.corrections.discard_locked()
         # State listeners can enter navigation, which takes its lock before
         # the reader lock. Finish the whole tracker update before reporting.
         self.advance.generation_changed_locked(previous, reports)
+        self.speech.generation_changed_locked(previous)
         self.pause_condition.notify_all()
         if generation > 0:
             self.pipeline.generation_locked(generation, reports)

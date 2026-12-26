@@ -7,6 +7,7 @@ from hashlib import sha256
 from threading import Lock, RLock
 from time import monotonic
 from typing import TYPE_CHECKING, TypeGuard
+from weakref import ReferenceType
 
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.frames import FrameContext, FrameSnapshot
@@ -30,11 +31,11 @@ from vntts.reading.sequence.status import (
     sequence_unavailable_notice,
 )
 from vntts.reading.sequence.transitions import SequenceTransitions
-from vntts.reading.tracking import SpeechChunk
 from vntts.settings import is_live_sequence_audio_mode
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
+    from vntts.reading.tracking import SpeechChunk
 
 
 def _is_story_cursor(value: object) -> TypeGuard[SequenceCursor]:
@@ -52,7 +53,8 @@ class ReadingNavigation:
         self.prefetch_keys: set[tuple[object, ...]] = set()
         self.terminal_routes: dict[SequenceEventLease, str] = {}
         self.advance_leases: set[SequenceEventLease] = set()
-        self.admitted_chunks: dict[SequenceEventLease, SpeechChunk] = {}
+        # OCR needs the occurrence after playback releases the original chunk.
+        self.admissions: dict[str, dict[int, ReferenceType[SpeechChunk]]] = {}
         self.playback_leases: set[SequenceEventLease] = set()
         self.lock = RLock()
         self.plan: SequencePlan | None = None
@@ -84,13 +86,22 @@ class ReadingNavigation:
             self.prefix_dispatch_lease = None
 
     def _clear_admission_locked(self, *, preserve_position: bool = False) -> None:
-        self.admitted_chunks.clear()
+        self.admissions.clear()
         self.playback_leases.clear()
         self.prefix_dispatch_lease = None
         if not preserve_position:
             self.indexed_current_recovery = None
             self.prefix_confirmation_event_id = None
             self.last_prefix_gate = None
+
+    def has_admission_locked(self, lease: SequenceEventLease) -> bool:
+        occurrences = self.admissions.get(lease.event_id)
+        return occurrences is not None and lease.occurrence_id in occurrences
+
+    def admitted_chunk_locked(self, lease: SequenceEventLease) -> SpeechChunk | None:
+        occurrences = self.admissions.get(lease.event_id)
+        owner = None if occurrences is None else occurrences.get(lease.occurrence_id)
+        return None if owner is None else owner()
 
     def canonical_line_locked(
         self, event_id: str | None, *, observed_line_id: str | None = None

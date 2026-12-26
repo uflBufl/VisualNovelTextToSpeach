@@ -1,11 +1,13 @@
 import unittest
 from dataclasses import replace
+from gc import collect
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, patch
+from weakref import ref
 
 import numpy as np
 from PIL import Image
@@ -180,7 +182,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         visible = controller.navigation.cursor.snapshot()
         reader = self.reader_harness(controller).reader
         reader.active_generation = chunk.generation
-        reader.speech.accepted[chunk.playback_id] = chunk
+        reader.speech._insert_locked(chunk)
         reader.playback.current = chunk
         self.assertTrue(reader.toggle_pause())
         self.assertIn(lease, controller.navigation.playback_leases)
@@ -228,7 +230,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 SpeechChunk(0, line.speaker, line.text, line_id=line.line_id)
             )
         )
-        self.assertEqual(controller.navigation.admitted_chunks, {})
+        self.assertFalse(controller.navigation.admissions)
         self.assertEqual(reader.speech.accepted, {})
 
         reader.accept_chunk = controller.navigation.playback.accept_chunk
@@ -240,7 +242,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertFalse(
             reader.requests.enqueue_line(line.speaker, line.text, line_id=line.line_id)
         )
-        self.assertEqual(len(controller.navigation.admitted_chunks), 1)
+        self.assertEqual(len(controller.navigation.admissions), 1)
         self.assertEqual(len(reader.speech.accepted), 1)
         reader.report_error.assert_not_called()
 
@@ -275,7 +277,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 reader.request_emergency_stop()
                 self.assertTrue(controller.emergency_stop())
 
-                self.assertEqual(controller.navigation.admitted_chunks, {})
+                self.assertFalse(controller.navigation.admissions)
                 self.assertEqual(controller.navigation.playback_leases, set())
                 self.assertFalse(reader.runtime_control_snapshot()["queued"])
                 self.assertTrue(controller.read_once())
@@ -307,7 +309,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 reader.requests.enqueue_line(
                     line.speaker, line.text, line_id=line.line_id
                 )
-                (lease,) = controller.navigation.admitted_chunks
+                (chunk,) = reader.speech.accepted.values()
+                lease = SequenceEventLease(
+                    chunk.sequence_event_id, chunk.sequence_occurrence_id
+                )
                 if stage == "sealed":
                     reader.speech.seal(reader.active_generation)
                 else:
@@ -316,13 +321,53 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         harness.playback_executor.run_next()
 
                 reader.play_prepared.assert_not_called()
-                self.assertEqual(controller.navigation.admitted_chunks, {})
+                self.assertFalse(controller.navigation.admissions)
                 self.assertEqual(controller.navigation.playback_leases, set())
                 reader.requests.enqueue_line(
                     line.speaker, line.text, line_id=line.line_id
                 )
-                self.assertIn(lease, controller.navigation.admitted_chunks)
+                self.assertTrue(controller.navigation.has_admission_locked(lease))
                 self.assertEqual(harness.errors, [])
+
+    def test_interrupted_sequence_only_reserves_the_occurrence_after_first_pcm(self):
+        for first_pcm in (None, 0.0):
+            for clear_during_play in (False, True):
+                with self.subTest(first_pcm=first_pcm, during_play=clear_during_play):
+                    controller, lines, harness = self.sequence_playback_harness()
+                    reader = harness.reader
+                    line = lines[0]
+                    controller._dialog_observed(line.speaker, line.text)
+
+                    def play(_prepared, *, playback_guard):
+                        self.assertTrue(playback_guard())
+                        if clear_during_play:
+                            reader.clear_queue()
+                        return PlaybackOutcome(
+                            PlaybackStatus.INTERRUPTED,
+                            1.0,
+                            first_audio_ms=first_pcm,
+                            audio_source="live",
+                        )
+
+                    controller.speech_backend.play_prepared = play
+                    self.assertTrue(
+                        reader.requests.enqueue_line(
+                            line.speaker, line.text, line_id=line.line_id
+                        )
+                    )
+                    harness.speech_executor.run_next().result()
+                    harness.playback_executor.run_next().result()
+                    self.assertFalse(reader.speech.accepted)
+                    self.assertFalse(controller.navigation.playback_leases)
+                    if not clear_during_play:
+                        reader.clear_queue()
+                    self.assertEqual(
+                        reader.requests.enqueue_line(
+                            line.speaker, line.text, line_id=line.line_id
+                        ),
+                        first_pcm is None,
+                    )
+                    self.assertFalse(harness.errors)
 
     def test_clear_queue_preserves_playing_terminal_and_newer_sequence_owners(self):
         for owner in ("playing", "terminal", "newer"):
@@ -344,7 +389,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 expected = chunk
                 if owner == "newer":
                     expected = replace(chunk)
-                    controller.navigation.admitted_chunks[lease] = expected
+                    controller.navigation.admissions[lease.event_id][
+                        lease.occurrence_id
+                    ] = ref(expected)
                 else:
                     self.assertEqual(controller.navigation.playback.begin(chunk), lease)
                     if owner == "terminal":
@@ -361,7 +408,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
                 self.assertTrue(reader.clear_queue())
 
-                self.assertIs(controller.navigation.admitted_chunks[lease], expected)
+                self.assertIs(
+                    controller.navigation.admitted_chunk_locked(lease), expected
+                )
                 if owner == "terminal":
                     self.assertEqual(
                         controller.navigation.terminal_routes[lease], "generated"
@@ -538,7 +587,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         lease = controller.navigation.playback.begin(chunk)
         reader = self.reader_harness(controller).reader
         reader.active_generation = chunk.generation
-        reader.speech.accepted[chunk.playback_id] = chunk
+        reader.speech._insert_locked(chunk)
         pending = PendingGeneratedAudioRoute(
             chunk.line_id,
             text_sha256(chunk.text),
@@ -551,7 +600,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertTrue(controller.dialogue_playback.is_current(reader, chunk, pending))
 
         newer = self.accept(controller, lines[-1], 2)
-        reader.speech.accepted[newer.playback_id] = newer
+        reader.speech._insert_locked(newer)
         reader.active_generation = newer.generation
         visible = controller.navigation.cursor.snapshot()
 
@@ -581,7 +630,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         chunk = self.accept(controller, lines[0])
         reader = self.reader_harness(controller).reader
         reader.active_generation = chunk.generation
-        reader.speech.accepted[chunk.playback_id] = chunk
+        reader.speech._insert_locked(chunk)
         reader.playback_pause.set_paused(True)
         pending = PendingGeneratedAudioRoute(
             chunk.line_id,
@@ -597,7 +646,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 controller.dialogue_playback.is_current(reader, chunk, pending)
             )
             newer = self.accept(controller, lines[-1], 2)
-            reader.speech.accepted[newer.playback_id] = newer
+            reader.speech._insert_locked(newer)
             visible = controller.navigation.cursor.snapshot()
             self.assertFalse(
                 controller.dialogue_playback.is_current(reader, chunk, pending)
@@ -809,9 +858,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertEqual(
                             len(harness.recognized_frames), 1 + len(next_indices)
                         )
-                        accepted = tuple(controller.navigation.admitted_chunks)
+                        admitted_events = tuple(controller.navigation.admissions)
                         self.assertEqual(
-                            tuple(lease.event_id for lease in accepted),
+                            admitted_events,
                             (
                                 "event-1",
                                 *(f"event-{index + 1}" for index in next_indices),
@@ -827,7 +876,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             controller.navigation.cursor.snapshot(), visible
                         )
                         self.assertEqual(
-                            tuple(controller.navigation.admitted_chunks), accepted
+                            tuple(controller.navigation.admissions), admitted_events
                         )
                         if playing:
                             release.set()
@@ -843,11 +892,43 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         release.set()
                         harness.stop()
 
-    def test_old_accepted_frame_flicker_cannot_reopen_occurrence_but_explicit_resync_can(
+    def test_finished_admission_releases_payload_but_blocks_old_ocr_until_resync(
         self,
     ):
         controller, lines = self.controller()
-        self.accept(controller, lines[0])
+        controller.diagnostics.update_capture(True, 0.2)
+        chunk = self.accept(controller, lines[0])
+        original = ref(chunk)
+        lease = controller.navigation.playback.begin(chunk)
+        self.assertTrue(
+            controller.navigation.playback.finish(
+                lease,
+                PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0, audio_source="live"),
+            )
+        )
+        del chunk
+        collect()
+        self.assertIsNone(original())
+        with controller.navigation.lock:
+            self.assertEqual(
+                controller.navigation.transitions.admitted_line_locked(), lines[0]
+            )
+        self.assertIsNone(
+            controller.navigation.playback.accept_chunk(
+                SpeechChunk(
+                    2, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
+                )
+            )
+        )
+        self.check_previous_frame_and_resync(controller, lines)
+
+    def test_pending_admission_blocks_old_ocr_until_resync(self):
+        controller, lines = self.controller()
+        chunk = self.accept(controller, lines[0])
+        self.check_previous_frame_and_resync(controller, lines)
+        self.assertIsNone(controller.navigation.playback.begin(chunk))
+
+    def check_previous_frame_and_resync(self, controller, lines):
         self.accept(controller, lines[-1], 2)
         visible = controller.navigation.cursor.snapshot()
 
@@ -1484,7 +1565,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     fingerprint="prefix",
                     expected=("Ada", lines[1].text),
                 )
-                accepted = tuple(controller.navigation.admitted_chunks)
+                accepted = tuple(harness.reader.speech.accepted)
                 self.assertEqual(
                     controller.navigation.prefix_confirmation_event_id, "event-2"
                 )
@@ -1492,7 +1573,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     "Ada", lines[1].text, background="full", fingerprint="full"
                 )
                 self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
-                self.assertEqual(tuple(controller.navigation.admitted_chunks), accepted)
+                self.assertEqual(tuple(harness.reader.speech.accepted), accepted)
                 full_text = [
                     details
                     for stage, _generation, _timestamp, details in harness.pipeline_events
@@ -1633,10 +1714,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertEqual(harness.speech_executor.jobs, [])
                         self.assertEqual(harness.playback_executor.jobs, [])
                         self.assertEqual(
-                            tuple(
-                                lease.event_id
-                                for lease in controller.navigation.admitted_chunks
-                            ),
+                            tuple(controller.navigation.admissions),
                             ("event-2", "event-3"),
                         )
                         self.assertEqual(harness.errors, [])
@@ -1679,7 +1757,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         reader.advance.request(reader.active_generation)
                         self.assertFalse(controller.navigation.advance.dispatch())
                         controller._auto_advance_dialog.assert_not_called()
-                self.assertEqual(len(reader.speech.accepted), 3)
+                self.assertFalse(reader.speech.accepted)
                 self.assertEqual(len(controller.navigation.terminal_routes), 3)
                 self.assertFalse(controller.navigation.playback_leases)
                 reader.speech.wait_until_idle(0)

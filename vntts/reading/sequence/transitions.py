@@ -464,10 +464,7 @@ class SequenceTransitions:
         if (
             observed_event is not None
             and observed_event.event_id != cursor.current_event_id
-            and any(
-                lease.event_id == observed_event.event_id
-                for lease in self._nav.admitted_chunks
-            )
+            and observed_event.event_id in self._nav.admissions
         ):
             return None, None, "expected-previously-admitted-occurrence"
         if (
@@ -583,8 +580,9 @@ class SequenceTransitions:
             and app.game_focused
             and cursor.state in {StoryCursorState.LOCKED, StoryCursorState.PLAYING}
             and cursor.current_event_id is not None
-            and SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
-            in self._nav.admitted_chunks
+            and self._nav.has_admission_locked(
+                SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
+            )
         ):
             return self._nav.canonical_line_locked(cursor.current_event_id)
         return None

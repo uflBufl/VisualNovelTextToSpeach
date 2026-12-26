@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from threading import TIMEOUT_MAX
 from time import monotonic
 from typing import TYPE_CHECKING
+from weakref import WeakSet
 
 from vntts.cleanup import cleanup_on_exit
 from vntts.reading.limits import positive_count
@@ -22,14 +23,23 @@ if TYPE_CHECKING:
 
     from vntts.reading.controls import ReplayState
     from vntts.reading.live import LiveDialogReader
-    from vntts.reading.tracking import SpeechChunk
+    from vntts.reading.tracking import PlaybackIdentity, SpeechChunk
+
+
+@dataclass(slots=True)
+class _Generation:
+    """Only the current dialogue and unfinished work need preparation guards."""
+
+    pending: dict[str, SpeechChunk] = field(default_factory=dict)
+    prepared_ids: set[str] = field(default_factory=set)
+    sealed: bool = False
 
 
 class LiveSpeechQueue:
     """Share the reader lock for state changes, never for executor submission.
 
-    Accepted dialogue remains available for OCR identity and cursor leases after
-    playback. Only unfinished lines participate in scheduling, in admission order.
+    The ordered admissions are the FIFO. Finished payloads leave it immediately.
+    OCR evidence and Repeat have their own lifetimes.
     """
 
     def __init__(self, reader: LiveDialogReader, *, max_jobs: int) -> None:
@@ -40,11 +50,12 @@ class LiveSpeechQueue:
         self.max_jobs = max_jobs
         self.epoch = 0
         self._admitting: set[str] = set()
-        self.accepted: dict[str, SpeechChunk] = {}
-        self.cancelled: set[str] = set()
-        self.completed: set[str] = set()
-        self.sealed: set[int] = set()
-        self._pending: OrderedDict[str, SpeechChunk] = OrderedDict()
+        self.accepted: OrderedDict[str, SpeechChunk] = OrderedDict()
+        self._generations: defaultdict[int, _Generation] = defaultdict(_Generation)
+        # A late callback or a copy made before admission must still be rejected.
+        # Release each guard as soon as the last copy of its attempt goes away.
+        self.cancelled: WeakSet[PlaybackIdentity] = WeakSet()
+        self.completed: WeakSet[PlaybackIdentity] = WeakSet()
         self._submitting: SpeechChunk | None = None
         self._interruptions = 0
         self.prepared: dict[str, object] = {}
@@ -60,47 +71,70 @@ class LiveSpeechQueue:
     def restart_locked(self) -> None:
         self.cancelled.clear()
         self.completed.clear()
-        self.sealed.clear()
-        self.workers.prepared_ids.clear()
+        self._generations.clear()
         self.corrections.restart_locked()
+
+    def generation_changed_locked(self, previous: int) -> None:
+        self._forget_if_idle_locked(previous)
+        self.corrections.generation_changed_locked()
+
+    def _forget_if_idle_locked(self, generation: int) -> None:
+        state = self._generations.get(generation)
+        if state is None or state.pending:
+            return
+        if generation != self._reader.active_generation or not (
+            state.sealed or state.prepared_ids
+        ):
+            del self._generations[generation]
+        else:
+            state.pending.clear()
+
+    def sealed_locked(self, generation: int) -> bool:
+        state = self._generations.get(generation)
+        return state is not None and state.sealed
+
+    def prepared_ids_locked(self, generation: int) -> set[str]:
+        return self._generations[generation].prepared_ids
 
     def owns_locked(self, chunk: SpeechChunk) -> bool:
         return (
             chunk.run_id in (None, self._reader.run_id)
-            and chunk.playback_id not in self.completed
-            and chunk.playback_id not in self.cancelled
+            and chunk.attempt not in self.completed
+            and chunk.attempt not in self.cancelled
             and (
                 self.accepted.get(chunk.playback_id) is chunk
                 or chunk.generation == self._reader.active_generation
             )
         )
 
-    def dialogue_locked(self, generation: int) -> Iterable[SpeechChunk]:
+    def pending_dialogue_locked(self, generation: int) -> Iterable[SpeechChunk]:
+        state = self._generations.get(generation)
+        if state is None:
+            return ()
         return (
             chunk
-            for chunk in self.accepted.values()
-            if chunk.generation == generation
-            and chunk.run_id == self._reader.run_id
+            for chunk in state.pending.values()
+            if chunk.run_id == self._reader.run_id
             and chunk.tracks_dialogue
-            and chunk.playback_id not in self.cancelled
+            and chunk.attempt not in self.cancelled
         )
 
     def busy_locked(self) -> bool:
         return bool(
-            self._pending
+            self.accepted
             or self.jobs.active
             or self._reader.playback.current
             or self._interruptions
         )
 
     def queued_locked(self) -> bool:
-        return bool(self._pending) or self.jobs.unfinished_locked()
+        return bool(self.accepted) or self.jobs.unfinished_locked()
 
     def depth_locked(self) -> int:
         # A cancelled job can still occupy an executor, but a manual read from
         # before capture started does not belong to the new run's statistics.
-        return len(self._pending) + sum(
-            chunk.playback_id not in self._pending
+        return len(self.accepted) + sum(
+            chunk.playback_id not in self.accepted
             and chunk.run_id in (None, self._reader.run_id)
             for chunk in self.jobs.active
         )
@@ -111,7 +145,7 @@ class LiveSpeechQueue:
             started.add(self._submitting.playback_id)
         return (
             chunk
-            for key, chunk in self._pending.items()
+            for key, chunk in self.accepted.items()
             if key not in self.prepared and key not in started
         )
 
@@ -126,7 +160,7 @@ class LiveSpeechQueue:
         reader = self._reader
         chunk = (
             reader.playback.current
-            or next(iter(self._pending.values()), None)
+            or next(iter(self.accepted.values()), None)
             or next(iter(self.jobs.active), self._submitting)
         )
         context = {} if chunk is None else reader.pipeline.chunk_context(chunk)
@@ -143,8 +177,8 @@ class LiveSpeechQueue:
             batch.is_current_locked(reader)
             and chunk.generation >= reader.active_generation
             and reader.suppressed_generation != chunk.generation
-            and chunk.playback_id not in self.cancelled
-            and chunk.playback_id not in self.completed
+            and chunk.attempt not in self.cancelled
+            and chunk.attempt not in self.completed
         )
 
     def admit(
@@ -193,7 +227,7 @@ class LiveSpeechQueue:
                 if not accepted.screen_page:
                     reader.advance.confirmed_origin_generation = None
                 if (
-                    accepted.generation not in self.sealed
+                    not self.sealed_locked(accepted.generation)
                     or not accepted.tracks_dialogue
                 ):
                     self._insert_locked(
@@ -202,7 +236,7 @@ class LiveSpeechQueue:
                         and replay_state.interrupted is not None,
                     )
                     return accepted
-                self.completed.add(key)
+                self.completed.add(accepted.attempt)
                 report = reader.pipeline.event_locked(
                     "late-chunk-suppressed",
                     accepted.generation,
@@ -220,9 +254,9 @@ class LiveSpeechQueue:
         # Admission and FIFO insertion are one commit. A later line must never
         # take the last preparation slot ahead of this one.
         key = chunk.playback_id
-        self.accepted[key] = self._pending[key] = chunk
+        self.accepted[key] = self._generations[chunk.generation].pending[key] = chunk
         if first:
-            self._pending.move_to_end(key, last=False)
+            self.accepted.move_to_end(key, last=False)
         self._reader.pipeline.sentence_ready_locked(chunk)
 
     def insert_page_locked(self, chunks: Iterable[SpeechChunk]) -> None:
@@ -245,20 +279,26 @@ class LiveSpeechQueue:
             self.dispatch()
         return admitted
 
-    def _withdraw_locked(self, chunk: SpeechChunk) -> bool:
-        if self.accepted.get(chunk.playback_id) is not chunk:
+    def _retire_locked(self, chunk: SpeechChunk) -> bool:
+        if not self.pending_locked(chunk):
             return False
-        del self.accepted[chunk.playback_id]
-        self.corrections.discard_locked(chunk)
+        key = chunk.playback_id
+        # Deleting the last key alone leaves storage for the entire document.
+        if len(self.accepted) == 1:
+            self.accepted.clear()
+        else:
+            del self.accepted[key]
+        del self._generations[chunk.generation].pending[key]
+        self._forget_if_idle_locked(chunk.generation)
         return True
 
     def cancel_locked(self, chunk: SpeechChunk, cleanup: ExitStack) -> None:
-        key = chunk.playback_id
-        self.cancelled.add(key)
-        self._pending.pop(key, None)
-        self.prepared.pop(key, None)
+        self.cancelled.add(chunk.attempt)
+        removed = self._retire_locked(chunk)
+        self.corrections.discard_locked(chunk)
+        self.prepared.pop(chunk.playback_id, None)
         self._reader.pipeline.discard_locked(chunk)
-        if self._withdraw_locked(chunk):
+        if removed:
             self._release_on_exit(cleanup, chunk)
         self.jobs.cancel_locked(cleanup, chunk)
         self._reader.pause_condition.notify_all()
@@ -295,19 +335,17 @@ class LiveSpeechQueue:
         """Drop OCR suffixes after a full line, preserving explicit repeats."""
         reader = self._reader
         with ExitStack() as cleanup, reader.pause_condition:
-            if generation != reader.active_generation and not any(
-                chunk.generation == generation for chunk in self.accepted.values()
+            if (
+                generation != reader.active_generation
+                and generation not in self._generations
             ):
                 return False
-            self.sealed.add(generation)
-            for chunk in tuple(self._pending.values()):
-                if (
-                    chunk.generation == generation
-                    and chunk is not reader.playback.current
-                    and chunk.tracks_dialogue
-                ):
+            state = self._generations[generation]
+            state.sealed = True
+            for chunk in tuple(state.pending.values()):
+                if chunk is not reader.playback.current and chunk.tracks_dialogue:
                     self.cancel_locked(chunk, cleanup)
-                    self.completed.add(chunk.playback_id)
+                    self.completed.add(chunk.attempt)
         self.dispatch()
         return True
 
@@ -315,17 +353,17 @@ class LiveSpeechQueue:
         """Revoke immediately, then release the device and leases outside the lock."""
         reader = self._reader
         self.epoch += 1
-        self.cancelled.update(self.accepted)
+        had_pending = bool(self.accepted)
         for chunk in self.accepted.values():
+            self.cancelled.add(chunk.attempt)
             self._release_on_exit(cleanup, chunk)
         self.accepted.clear()
-        self.corrections.discard_locked()
-        had_pending = bool(self._pending)
-        self._pending.clear()
+        self._generations.clear()
+        self.corrections.restart_locked()
         self.prepared.clear()
         reader.pipeline.clear_locked()
         if reader.playback.current is not None:
-            self.cancelled.add(reader.playback.current.playback_id)
+            self.cancelled.add(reader.playback.current.attempt)
         reader.pause_condition.notify_all()
         # A running preparation needs interruption even before the first sound.
         active = (
@@ -343,25 +381,23 @@ class LiveSpeechQueue:
         self, generation: int, character: str, text: str
     ) -> bool:
         return any(
-            chunk.generation == generation
-            and chunk.line_id is None
-            and chunk.tracks_dialogue
+            chunk.line_id is None
             and chunk.character == character
             and chunk.text == text
-            for chunk in self._pending.values()
+            for chunk in self.pending_dialogue_locked(generation)
         )
 
     def _next_locked(self) -> tuple[SpeechChunk, object | None] | None:
         reader = self._reader
         if (
-            not self._pending
+            not self.accepted
             or self._interruptions
             or reader.paused
             or reader.emergency_stopped
             or reader.is_shutting_down
         ):
             return None
-        first = next(iter(self._pending.values()))
+        first = next(iter(self.accepted.values()))
         if (
             not self.jobs.playing
             and not reader.notices.occupies_output
@@ -408,7 +444,7 @@ class LiveSpeechQueue:
                     reader.pause_condition.notify_all()
 
     def pending_locked(self, chunk: SpeechChunk) -> bool:
-        return self._pending.get(chunk.playback_id) is chunk
+        return self.accepted.get(chunk.playback_id) is chunk
 
     def preparation_finished_locked(
         self, chunk: SpeechChunk, prepared: object | None
@@ -427,11 +463,23 @@ class LiveSpeechQueue:
         """Retire the FIFO entry and return whether to release a story lease."""
         if chunk.run_id not in (None, self._reader.run_id):
             return False
-        self.completed.add(chunk.playback_id)
-        self._pending.pop(chunk.playback_id, None)
-        withdrawn = (failed or chunk.screen_page) and self._withdraw_locked(chunk)
+        self.completed.add(chunk.attempt)
+        removed = self._retire_locked(chunk)
+        if removed:
+            if failed:
+                self.corrections.discard_locked(chunk)
+            elif chunk.tracks_dialogue:
+                self.corrections.completed_locked(chunk)
         self._reader.pipeline.discard_locked(chunk)
-        return withdrawn and not chunk.screen_page
+        if failed:
+            return removed and not chunk.screen_page
+        # A player can return False without failing its Future. There is no
+        # longer a FIFO entry to release on Clear. Let navigation keep only
+        # occurrences which actually produced audio, even if Clear raced play.
+        return (
+            chunk.sequence_event_id is not None
+            and self._reader.playback.last_completed is not chunk
+        )
 
     def _idle_locked(self) -> bool:
         reader = self._reader
@@ -441,7 +489,7 @@ class LiveSpeechQueue:
             or self._submitting is not None
             or reader.notices.occupies_output
             # Buffered audio belongs to its pending row. Pause defers both.
-            or (self._pending and not reader.paused)
+            or (self.accepted and not reader.paused)
         )
 
     def wait_until_idle(self, deadline: float | None) -> None:

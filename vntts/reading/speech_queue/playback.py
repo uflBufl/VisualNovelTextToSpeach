@@ -60,7 +60,7 @@ class LivePlayback:
             and not reader.is_shutting_down
             and reader.speech.owns_locked(chunk)
             and (
-                chunk.generation not in reader.speech.sealed
+                not reader.speech.sealed_locked(chunk.generation)
                 or self.current is chunk
                 or not chunk.tracks_dialogue
             )

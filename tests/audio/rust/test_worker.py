@@ -518,7 +518,7 @@ class RustAudioProtocolTest(unittest.TestCase):
                     self.assertTrue(finished.get(timeout=2))
                     self.assertTrue(finished.empty())
                     self.assertEqual(worker.next_id, 1)
-                    self.assertIn(1, reader.speech.sealed)
+                    self.assertTrue(reader.speech.sealed_locked(1))
                     self.assertIsNone(reader.advance.blocked_generation)
                     self.assertEqual(errors, [])
                 finally:

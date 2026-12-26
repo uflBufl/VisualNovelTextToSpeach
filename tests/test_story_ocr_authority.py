@@ -512,8 +512,8 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 (line.speaker, line.text, line.line_id),
             )
             harness.finish_playback()
-            self.assertIn(chunk.playback_id, harness.reader.speech.completed)
-            self.assertNotIn(chunk.playback_id, harness.reader.speech.cancelled)
+            self.assertIn(chunk.attempt, harness.reader.speech.completed)
+            self.assertNotIn(chunk.attempt, harness.reader.speech.cancelled)
             self.assertIsNone(harness.reader.playback.current)
             raw = observed(line.text, dialogue_confidence=52.5)
             resolved = controller.recognition.resolve_result(raw).ocr_result
@@ -624,7 +624,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 elif state == "old-generation":
                     reader._set_generation(reader.active_generation + 1)
                 elif state == "cancelled":
-                    reader.speech.cancelled.add(chunk.playback_id)
+                    reader.speech.cancelled.add(chunk.attempt)
                 elif state == "replay-only":
                     reader.clear_queue()
                     reader._set_generation(reader.active_generation + 1)

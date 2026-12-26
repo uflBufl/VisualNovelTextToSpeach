@@ -233,6 +233,10 @@ class PipelineRecorder:
     def discard_locked(self, chunk: SpeechChunk) -> None:
         if self._reader.playback.current is not chunk:
             self._timings.pop(chunk.playback_id, None)
+        if not self._timings:
+            # Drop the table allocated for a whole document, including rows
+            # already removed by playback_finished_locked.
+            self._timings.clear()
         self.queue_changed_locked()
 
     def clear_locked(self) -> None:
