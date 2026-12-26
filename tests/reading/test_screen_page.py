@@ -262,7 +262,6 @@ class ScreenPageTests(unittest.TestCase):
                 "one-shot", stop=stop, diagnostic_handler=diagnostic
             ),
             live_reader=reader,
-            observation_handler=app._enqueue_dialog,
         )
         self.assertTrue(schedule())
         read, *args = executor.submit.call_args.args

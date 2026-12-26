@@ -208,7 +208,9 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 controller, lines = fixture.controller()
                 fixture.accept(controller, lines[0])
                 reader = fixture.reader_harness(controller).reader
-                reader.clear_queue = Mock()
+                reader.requests.replace_queue = Mock(
+                    wraps=reader.requests.replace_queue
+                )
                 reader.requests.enqueue_line = Mock(return_value=True)
                 cursor = controller.navigation.cursor.snapshot()
                 captured = FrameSnapshot(object(), visible=True, version=1)
@@ -255,7 +257,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                     )
                 else:
                     self.assertFalse(accepted)
-                    reader.clear_queue.assert_not_called()
+                    reader.requests.replace_queue.assert_not_called()
                     reader.requests.enqueue_line.assert_not_called()
                     self.assertEqual(controller.navigation.cursor.snapshot(), cursor)
 

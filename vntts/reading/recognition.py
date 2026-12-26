@@ -682,16 +682,14 @@ class StoryRecognition:
                 lease.owner = self.observation_owner()
                 return original
             owner_matcher = app.dialogue_matcher
-            matcher = self.snapshot_locked()
-            owner = self.observation_owner()
+            matcher = self.snapshot_locked(lease.request_cancelled)
         try:
             canonical = self.canonical_from_story(matcher, original, text)
         except StoryMatchingCancelled:
             lease.stale = True
             return original
         with app.navigation.lock:
-            if self.observation_owner() != owner:
-                lease.stale = True
+            if self.lease_locked(lease).stale:
                 return original
             owner_matcher.current_match = matcher.current_match
             owner_matcher.last_resolution_diagnostics = (

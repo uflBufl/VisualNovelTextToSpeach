@@ -318,9 +318,13 @@ class LiveDialogReader:
         with self.pause_condition:
             self.controls.release_waiters_locked()
 
-    def bind_current_frame_route(self) -> bool:
+    def bind_current_frame_route(
+        self, *, current: Callable[[], bool] | None = None
+    ) -> bool:
         with self.state_lock:
-            if self.frames.latest.fingerprint is None:
+            if self.frames.latest.fingerprint is None or (
+                current is not None and not current()
+            ):
                 return False
             self.frames.accept_locked(self.frames.latest)
             return True

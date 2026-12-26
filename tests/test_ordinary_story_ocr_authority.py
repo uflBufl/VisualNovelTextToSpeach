@@ -525,7 +525,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             [CharacterVoice("Narrator", "narrator")]
         )
         controller.dialog_handler = Mock()
-        harness.reader.dialog_observed = controller._dialog_observed
+        harness.reader.dialog_observed = controller.dialogues.observe
 
         observed_name = ""
 
@@ -661,7 +661,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
         harness.reader.recognize_frame = recognize
         controller.dialog_handler = Mock()
-        harness.reader.dialog_observed = controller._dialog_observed
+        harness.reader.dialog_observed = controller.dialogues.observe
         harness.reader.prepare_chunk = lambda chunk: (
             controller.speech_backend.prepare_route(
                 chunk.character,

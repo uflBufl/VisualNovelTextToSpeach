@@ -42,6 +42,20 @@ class _LiveReaderState(Protocol):
 type _DeliverDialog = Callable[[str, str, CapturedDialogFrame | None], object]
 
 
+def with_observation(read: DialogRead, deliver: _DeliverDialog) -> DialogRead:
+    """Keep the recognized frame and its destination local to this request."""
+    frame: CapturedDialogFrame | None = None
+
+    def observe(captured: CapturedDialogFrame) -> None:
+        nonlocal frame
+        frame = captured
+
+    def speak(character: str, text: str) -> object:
+        return deliver(character, text, frame)
+
+    return replace(read, frame_observer=observe, speech_handler=speak)
+
+
 @dataclass(frozen=True)
 class _ReadCancellation:
     shutdown: Event | None
@@ -76,12 +90,10 @@ class DialogReadScheduler:
         live_reader: _LiveReaderState | None = None,
         shutdown_requested: Event | None = None,
         error_handler: Callable[[Exception], object] | None = None,
-        observation_handler: _DeliverDialog | None = None,
     ) -> None:
         self._executor = executor
         self._prepare = prepare
         self._error_handler = error_handler
-        self._observation_handler = observation_handler
         self._live_reader = live_reader
         self._shutdown_requested = shutdown_requested
         self._active_read: _DialogReadFuture | None = None
@@ -149,11 +161,6 @@ class DialogReadScheduler:
                 read = self._prepare(request)
             except OCRPreviewCancelled:
                 return False
-            frame: CapturedDialogFrame | None = None
-
-            def observe(captured: CapturedDialogFrame) -> None:
-                nonlocal frame
-                frame = captured
 
             def guarded_deliver(character: str, text: str) -> object:
                 with self._lock:
@@ -161,17 +168,9 @@ class DialogReadScheduler:
                         read.cancelled is not None and read.cancelled()
                     ):
                         return False
-                    if self._observation_handler is not None:
-                        return self._observation_handler(character, text, frame)
                     return read.deliver(character, text)
 
-            job = replace(
-                read,
-                speech_handler=guarded_deliver,
-                frame_observer=observe
-                if self._observation_handler is not None
-                else None,
-            )
+            job = replace(read, speech_handler=guarded_deliver)
             self._active_read = self._executor.submit(
                 run_dialog_read_safely, job, self._error_handler
             )
@@ -208,7 +207,7 @@ def create_dialog_read_scheduler(
             assert result_resolver is not None
             return result_resolver(result, request.is_set)
 
-        return replace(
+        read = replace(
             defaults,
             correction_dictionary=correction_dictionary_provider()
             if correction_dictionary_provider is not None
@@ -219,6 +218,11 @@ def create_dialog_read_scheduler(
             frame_selector=select if frame_selector is not None else None,
             cancelled=request.is_set,
         )
+        return (
+            with_observation(read, observation_handler)
+            if observation_handler is not None
+            else read
+        )
 
     return DialogReadScheduler(
         executor,
@@ -226,5 +230,4 @@ def create_dialog_read_scheduler(
         live_reader=live_reader,
         shutdown_requested=shutdown_requested,
         error_handler=error_handler,
-        observation_handler=observation_handler,
     )

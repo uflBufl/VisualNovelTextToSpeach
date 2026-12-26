@@ -838,7 +838,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                         CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
                     )
                 self.assertIsInstance(actual, tuple)
-                self.assertTrue(controller._dialog_observed(*actual))
+                self.assertTrue(controller.dialogues.observe(*actual))
                 if prefix in {"Thank yo", "Thank you eve"}:
                     self.assertIs(matcher.current_match, anchor)
                 self.assertEqual(matcher.current_match.chapter, line.chapter)

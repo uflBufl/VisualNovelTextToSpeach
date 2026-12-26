@@ -57,6 +57,36 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.assertEqual(self.played, ["Fresh."])
         self.assertEqual(rejected.call_args.args[0].text, "Old.")
 
+    def test_retired_manual_request_cannot_advance_or_finish_a_batch(self):
+        retired = Event()
+        released = Mock()
+
+        def accept(chunk):
+            retired.set()
+            return chunk
+
+        reader = self.create_reader(accept_chunk=accept, reject_chunk=released)
+
+        def current():
+            self.assertTrue(reader.state_lock._is_owned())
+            return not retired.is_set()
+
+        rows = (
+            ChapterDialogue("first", "chapter", 1, "Ada", "First.", None),
+            ChapterDialogue("second", "chapter", 2, "Bob", "Next.", None),
+        )
+        document = ReadingDocument("note", "Note", "First. Next.", rows=rows)
+        retired.set()
+        self.assertFalse(reader.requests.enqueue_line("Ada", "Old.", current=current))
+        self.assertFalse(reader.requests.enqueue_document(document, current=current))
+        self.assertEqual(reader.active_generation, 0)
+        retired.clear()
+        self.assertFalse(reader.requests.enqueue_document(document, current=current))
+        released.assert_called_once()
+        self.assertEqual(released.call_args.args[0].text, "First.")
+        self.assertFalse(reader.speech.accepted)
+        self.assertFalse(self.speech.jobs)
+
     def test_restart_from_generation_listener_cannot_admit_old_text_to_new_run(self):
         def report(stage, *_args, **_details):
             if stage == "stable-text" and reader.run_id == original:

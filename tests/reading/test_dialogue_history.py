@@ -73,8 +73,8 @@ class LiveDialogueHistoryTest(unittest.TestCase):
             "The gardener wields his loppers, reaching towarc",
             "The gardener wields his loppers, reaching toward the high«",
         ):
-            self.controller._dialog_observed(chunk.character, text)
-        self.controller._dialog_observed(chunk.character, chunk.text)
+            self.controller.dialogues.observe(chunk.character, text)
+        self.controller.dialogues.observe(chunk.character, chunk.text)
         self.controller.audio_routing.prepare_chunk(chunk)
         self.assertEqual(self.texts(), [])
 
@@ -113,7 +113,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
         second = replace(first, text="Second sentence.", ordinal=2)
         self.play(first)
         entry_id = self.controller.history.snapshot()[0].id
-        self.controller._dialog_observed("Ada", "Unspoken OCR suffix")
+        self.controller.dialogues.observe("Ada", "Unspoken OCR suffix")
         self.play(second)
         self.play(second)
 

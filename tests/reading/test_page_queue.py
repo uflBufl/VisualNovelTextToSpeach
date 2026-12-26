@@ -193,6 +193,27 @@ class PageQueueTests(unittest.TestCase):
             stop_run(thread)
         reader.report_error.assert_not_called()
 
+    def test_retired_page_preserves_the_new_capture_and_generation(self) -> None:
+        reader = self.reader
+        previous = reader.frames.observed
+        original = reader.run_id
+
+        def fingerprint(_frame):
+            reader.run_id = "restarted"
+            return "old-page"
+
+        def current():
+            self.assertTrue(reader.state_lock._is_owned())
+            return reader.run_id == original
+
+        reader.capture.frame_fingerprint = fingerprint
+        frame = page("A page from the previous window.")
+        self.assertFalse(reader.capture.observe_one_shot(frame, current=current))
+        self.assertFalse(reader.requests.enqueue_page(frame, current=current))
+        self.assertIs(reader.frames.observed, previous)
+        self.assertEqual(reader.active_generation, 0)
+        self.assertFalse(reader.speech.accepted)
+
     def test_one_shot_uses_fifo_and_repeat_preserves_page_routing(self) -> None:
         texts = ("First page paragraph.", "Second page paragraph.")
         self.reader.stop_event.set()

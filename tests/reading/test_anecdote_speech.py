@@ -28,7 +28,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
         controller.live_reader = Mock(is_running=False)
         controller.voice_router = Mock()
         controller.error_handler = Mock()
-        controller._dialog_observed = Mock(return_value=None)
+        controller.dialogues.observe = Mock(return_value=None)
         controller._resolve_voice_label = Mock(return_value="X")
         controller.capture.calibration = Mock(
             return_value=CaptureCalibration(

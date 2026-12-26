@@ -384,9 +384,9 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
             patch.object(
                 controller.recognition, "canonical_character", return_value="Ada"
             ),
-            patch.object(controller, "_dialog_observed", return_value=None),
+            patch.object(controller.dialogues, "observe", return_value=None),
         ):
-            self.assertTrue(controller._enqueue_dialog("Ada", original.text))
+            self.assertTrue(controller.dialogues.enqueue("Ada", original.text))
 
         character, text = controller.live_reader.requests.enqueue_line.call_args.args
         line_id = controller.live_reader.requests.enqueue_line.call_args.kwargs[

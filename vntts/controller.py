@@ -26,7 +26,6 @@ from vntts.controller_components import (
 )
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
 from vntts.dialog_capture import (
-    CapturedDialogFrame,
     report_runtime_error,
 )
 from vntts.history import DialogueHistory
@@ -51,13 +50,11 @@ from vntts.reading.content.game import GameReadingContent
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
+from vntts.reading.dialogue_routing import ReadingDialogues
 from vntts.reading.feedback import ReadingFeedback
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import (
-    CanonicalDialogRoute,
-    DialogObservationDecision,
     ScreenObservation,
-    SilentDialogRoute,
 )
 from vntts.reading.live_scope import PreparedLiveScope, prepare_live_scope
 from vntts.reading.matching.matcher import DialogueMatcher
@@ -299,6 +296,7 @@ class AppController:
         self.dialogue_playback = ReadingDialoguePlayback(self)
         self.voice_warmup = VoiceWarmup(self, lookahead_rows=voice_lookahead_rows)
         self.recognition = StoryRecognition(self)
+        self.dialogues = ReadingDialogues(self)
         self.navigation = ReadingNavigation(self)
         self.reading_feedback = ReadingFeedback(self)
         self.navigation.load_plan()
@@ -728,40 +726,6 @@ class AppController:
             return None
         return UncertainFrameRecorder(self.settings.ocr_diagnostics_directory)
 
-    def _dialog_observed(
-        self, character: str | None, text: str
-    ) -> DialogObservationDecision:
-        if self.shutdown_requested.is_set():
-            return False
-        with self.navigation.lock:
-            self.navigation.invalidate_observation_locked()
-            lease = self.recognition.lease_locked()
-        if not text:
-            return self.navigation.transitions.finish_dialogue()
-        observed_character = character or "Narrator"
-        character = self.recognition.canonical_character(character, text, lease=lease)
-        route = self.navigation.transitions.route_dialogue(character, text, lease)
-        if route is False or isinstance(route, SilentDialogRoute):
-            return route
-        match_result = None
-        if isinstance(route, tuple):
-            line, match_result = route
-            character, text = line.speaker, line.text
-        self.voice_warmup.observe(
-            character,
-            text,
-            include_next=match_result
-            not in {"expected-owned-prefix", "expected-owned-exact"},
-        )
-        self.dialog_handler(character or "Narrator", text)
-        if match_result == "expected-owned-prefix":
-            return CanonicalDialogRoute(character, text)
-        return (
-            (character, text)
-            if isinstance(route, tuple) or character != observed_character
-            else True
-        )
-
     def get_live_sequence_status(self) -> LiveSequenceStatus:
         return self.navigation.status()
 
@@ -833,77 +797,6 @@ class AppController:
             and self.audio_routing.resolves_voice(
                 character, text, live=live_preflight or self.is_live_running
             )
-        )
-
-    def _enqueue_dialog(
-        self,
-        character: str,
-        text: str,
-        frame: CapturedDialogFrame | None = None,
-    ) -> bool:
-        if self.shutdown_requested.is_set():
-            return False
-        reader = self.live_reader
-        if isinstance(reader, LiveDialogReader):
-            reader.capture.observe_one_shot(frame)
-        if frame is not None and frame.layout.page:
-            return isinstance(
-                reader, LiveDialogReader
-            ) and reader.requests.enqueue_page(frame)
-        if frame is not None and frame.document is not None and frame.document.rows:
-            return isinstance(
-                reader, LiveDialogReader
-            ) and reader.requests.enqueue_document(frame.document)
-        anecdote = frame is not None and frame.layout.anecdote
-        canonical_character = self.recognition.canonical_character(character, text)
-        resolved_line = self.recognition.resolve_early_dialogue(
-            canonical_character, text
-        )
-        if resolved_line is not None:
-            canonical_character, text = resolved_line.speaker, resolved_line.text
-        decision = self._dialog_observed(canonical_character, text)
-        if decision is False:
-            return False
-        if isinstance(decision, SilentDialogRoute):
-            return True
-        if isinstance(decision, tuple) and len(decision) == 2:
-            routed_character, routed_text = decision
-        else:
-            routed_character, routed_text = canonical_character, text
-        reader = self.live_reader
-        if reader is None:
-            return False
-        if routed_character is None:
-            routed_character = canonical_character
-        if self.prepared_audio.active:
-            matcher = self.dialogue_matcher
-            match = matcher.current_match
-            line_ids = (
-                tuple(
-                    row.line_id
-                    for row in matcher.chapter_rows(match.chapter)
-                    if row.line_id
-                )
-                if match
-                else None
-            )
-            line, _method = matcher.resolve_complete_among(
-                routed_character,
-                routed_text,
-                line_ids,
-                update_context=False,
-                prefer_synthesis=match is None,
-                fully_observed_line_id=self.recognition.fully_observed_line_id(),
-            )
-            return reader.requests.enqueue_line(
-                routed_character,
-                routed_text,
-                line_id=line.line_id if line else None,
-                one_shot=True,
-                anecdote=anecdote,
-            )
-        return reader.requests.enqueue_line(
-            routed_character, routed_text, one_shot=True, anecdote=anecdote
         )
 
     def _resolve_voice_label(self, character: str) -> str:

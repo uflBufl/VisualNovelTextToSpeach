@@ -15,7 +15,6 @@ from vntts.ocr.corrections import OCRCorrectionStore
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
-from vntts.reading.runtime_settings import ReadingRuntimeSettings
 from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.voices import CharacterVoiceRegistry, CharacterVoiceRouter
@@ -30,8 +29,11 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
             detect_anecdotes=True,
             read_map_content=False,
         )
-        controller = Mock(shutdown_requested=Event())
-        runtime = ReadingRuntimeSettings(controller)
+        controller = AppController(settings)
+        controller.capture_executor = Mock()
+        controller.voice_router = Mock()
+        controller.capture.calibration = Mock()
+        controller.dialog_read_scheduler_factory = Mock()
         for overrides, prefer_dialogue in (
             ({}, False),
             ({"detect_anecdotes": False, "read_map_content": True}, False),
@@ -51,7 +53,7 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
                     None,
                     DialogRegion(0, 0, 1, 1),
                 )
-                self.assertTrue(runtime.configure_one_shot())
+                self.assertTrue(controller.runtime_settings.configure_one_shot())
                 prepare = controller.dialog_read_scheduler_factory.call_args.args[1]
                 read = prepare(Event())
                 self.assertEqual(read.prefer_dialogue, prefer_dialogue)
@@ -145,7 +147,6 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
             {
                 "live_reader": reader,
                 "error_handler": controller.error_handler,
-                "observation_handler": controller._enqueue_dialog,
                 "shutdown_requested": controller.shutdown_requested,
             },
         )
@@ -161,7 +162,7 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
         controller.voice_router = Mock()
         controller.live_reader = Mock(is_running=False)
         controller.capture_executor = Mock()
-        controller._enqueue_dialog = Mock()
+        controller.dialogues.enqueue = Mock()
         initial = WindowCaptureTarget("Game")
         initial.bind_window(WindowInfo(11, "Game", 42))
         controller.capture_target = initial
@@ -183,7 +184,7 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
         controller.select_game_window(WindowInfo(13, "Game", 42), bind_current=True)
         self.assertTrue(read.cancelled())
         read.deliver("Name", "Late result")
-        controller._enqueue_dialog.assert_not_called()
+        controller.dialogues.enqueue.assert_not_called()
 
     def test_one_shot_cannot_enter_while_the_capture_source_is_being_reconfigured(self):
         controller = AppController(AppSettings(capture_mode="screen"))

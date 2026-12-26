@@ -190,6 +190,7 @@ class SequenceTransitions:
                 nav.publish_status()
                 return False
             app.dialogue_matcher.select_line_id(line.line_id)
+            lease.owner = app.recognition.observation_owner()
             return line, match_result
 
     def observe(
@@ -274,9 +275,8 @@ class SequenceTransitions:
             )
             fully_observed_line_id = app.recognition.fully_observed_line_id()
             expected = transition.expected
-            matcher = app.recognition.snapshot_locked()
-            owner = app.recognition.observation_owner()
-            lease.owner = owner
+            matcher = app.recognition.snapshot_locked(lease.request_cancelled)
+            lease.owner = app.recognition.observation_owner()
         try:
             observation_match = None
             if initial:
@@ -292,8 +292,7 @@ class SequenceTransitions:
             else:
                 if expected is not None:
                     with self._nav.lock:
-                        if app.recognition.observation_owner() != owner:
-                            lease.stale = True
+                        if app.recognition.lease_locked(lease).stale:
                             return None
                         eligible = (
                             transition.supports_successor
@@ -303,7 +302,7 @@ class SequenceTransitions:
                     # Stop and frame changes must still be able to revoke the lease.
                     reserved = eligible and app.audio_routing.reserve_prefix(expected)
                     with self._nav.lock:
-                        if app.recognition.observation_owner() != owner or (
+                        if app.recognition.lease_locked(lease).stale or (
                             reserved and self.expected_prefix_line_locked() != expected
                         ):
                             lease.stale = True
@@ -366,8 +365,7 @@ class SequenceTransitions:
             lease.stale = True
             return None
         with self._nav.lock:
-            if app.recognition.observation_owner() != owner:
-                lease.stale = True
+            if app.recognition.lease_locked(lease).stale:
                 return None
             owner_matcher.current_match = matcher.current_match
             owner_matcher.last_resolution_diagnostics = (

@@ -167,19 +167,27 @@ class LiveCapture:
         except Exception as error:
             reader.report_error(error)
 
-    def observe_one_shot(self, frame: Frame | None) -> None:
+    def observe_one_shot(
+        self, frame: Frame | None, *, current: Callable[[], bool] | None = None
+    ) -> bool:
         """Publish the capture recognized by this read, even if diagnostics changed."""
         reader = self._reader
         if frame is None:
             with reader.state_lock:
-                if not reader.is_running:
-                    reader.frames.observed = FrameSnapshot()
-            return
+                if reader.is_running or (current is not None and not current()):
+                    return False
+                reader.frames.observed = FrameSnapshot()
+            return True
         _, captured_at = frame_capture_evidence(frame)
-        self.publish(frame, captured_at, stop_event=None)
+        return self.publish(frame, captured_at, stop_event=None, current=current)
 
     def publish(
-        self, frame: Frame, captured_at: float | None, *, stop_event: Event | None
+        self,
+        frame: Frame,
+        captured_at: float | None,
+        *,
+        stop_event: Event | None,
+        current: Callable[[], bool] | None = None,
     ) -> bool:
         """A one-shot has no worker event and must never replace a live frame."""
         reader = self._reader
@@ -188,7 +196,7 @@ class LiveCapture:
         complete = bool(self.frame_completion(frame))
         with reader.pause_condition:
             if stop_event is None:
-                if reader.is_running:
+                if reader.is_running or (current is not None and not current()):
                     return False
             elif stop_event.is_set() or reader.is_shutting_down:
                 return False

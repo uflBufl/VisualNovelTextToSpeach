@@ -153,7 +153,9 @@ class RuntimeLifecycleComponent:
             report_error=controller.error_handler,
             shutdown_requested=controller.shutdown_requested,
             interrupt_speech=controller._interrupt_speech,
-            dialog_observed=controller._dialog_observed,
+            dialog_observed=partial(
+                controller.dialogues.observe, session_id=session_id
+            ),
             focus_probe=controller.capture.available,
             prepare_layout=controller.ocr.prepare_scene,
             prepare_ocr=controller.ocr.prepare_native,

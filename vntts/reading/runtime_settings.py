@@ -226,7 +226,6 @@ class ReadingRuntimeSettings:
             self._prepare_one_shot,
             live_reader=target.reader,
             error_handler=app.error_handler,
-            observation_handler=app._enqueue_dialog,
             shutdown_requested=app.shutdown_requested,
         )
         if not target.current():

@@ -1390,7 +1390,7 @@ class LiveReplayRunner:
             reject_chunk=controller.navigation.playback.reject_chunk,
             report_error=errors.append,
             interrupt_speech=controller._interrupt_speech,
-            dialog_observed=controller._dialog_observed,
+            dialog_observed=controller.dialogues.observe,
             focus_probe=frame_source.focus_probe,
             capture_state_changed=controller.reading_feedback.capture_changed,
             auto_advance=controller.navigation.advance.callback(),

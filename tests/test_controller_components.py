@@ -209,7 +209,7 @@ class ControllerComponentsTest(unittest.TestCase):
         )
         controller.speech_backend = backend
         controller.schedule_dialog_read = Mock(
-            side_effect=lambda: controller._enqueue_dialog("Alice", "Hello"),
+            side_effect=lambda: controller.dialogues.enqueue("Alice", "Hello"),
             is_running=False,
         )
         reader.emergency_stop()
@@ -226,7 +226,7 @@ class ControllerComponentsTest(unittest.TestCase):
                 controller.recognition, "resolve_early_dialogue", return_value=None
             ),
             patch.object(
-                controller, "_dialog_observed", return_value=("Alice", "Hello")
+                controller.dialogues, "observe", return_value=("Alice", "Hello")
             ),
             patch.object(controller, "_offer_unknown_speaker_mapping"),
         ):

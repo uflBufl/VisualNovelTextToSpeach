@@ -241,7 +241,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     method = "resolve_observation_among"
 
                     def operation():
-                        return controller._dialog_observed(
+                        return controller.dialogues.observe(
                             self.target.speaker, self.target.text
                         )
 
@@ -318,7 +318,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         controller = self.controller(sequence=True)
         with self.held_matching(
             "resolve_observation_among",
-            lambda: controller._dialog_observed(self.target.speaker, self.target.text),
+            lambda: controller.dialogues.observe(self.target.speaker, self.target.text),
         ) as results:
             self.promptly(
                 lambda: self.assertTrue(controller.resync_live_sequence("previous"))
@@ -338,7 +338,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                 before = controller.dialogue_matcher.current_match
                 with self.held_matching(
                     "resolve_unique_prefix_by_text",
-                    lambda: controller._dialog_observed(
+                    lambda: controller.dialogues.observe(
                         self.target.speaker, self.target.text
                     ),
                 ) as results:

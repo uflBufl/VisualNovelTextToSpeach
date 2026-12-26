@@ -877,7 +877,6 @@ class MapPlaybackTest(unittest.TestCase):
                 "one-shot", stop=stop, diagnostic_handler=diagnostic
             ),
             live_reader=self.reader,
-            observation_handler=self.controller._enqueue_dialog,
         )
         self.assertTrue(schedule())
         read, *args = executor.submit.call_args.args

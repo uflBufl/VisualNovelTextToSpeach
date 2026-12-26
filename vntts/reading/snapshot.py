@@ -24,6 +24,7 @@ from vntts.ocr.result import OCRResult, default_minimum_ocr_confidence
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.ocr.timeout import CancellationSignal, check_cancelled
 from vntts.reading.areas import CaptureCalibration
+from vntts.reading.one_shot import with_observation
 from vntts.settings import capture_target_identity
 
 if TYPE_CHECKING:
@@ -76,7 +77,9 @@ class SnapshotSource:
     def current(cls, app: AppController) -> SnapshotSource:
         return cls(app, app.settings, app.capture_target, app.voice_router)
 
-    def _cancelled(self, stop: CancellationSignal | None) -> Callable[[], bool]:
+    def cancellation(
+        self, stop: CancellationSignal | None = None
+    ) -> Callable[[], bool]:
         app = self.app
         source = recognition_source(self.settings, self.target)
 
@@ -105,8 +108,11 @@ class SnapshotSource:
         cancelled = (
             partial(app.recognition.observation_cancelled, lease)
             if lease is not None
-            else self._cancelled(stop)
+            else self.cancellation(stop)
         )
+        delivery = app.dialogues.delivery(cancelled) if mode == "one-shot" else None
+        if delivery is not None:
+            cancelled = delivery.cancelled
         check_cancelled(cancelled)
         if region is None:
             calibration = app.capture.calibration(settings=settings, target=target)
@@ -141,7 +147,7 @@ class SnapshotSource:
                 request=request,
                 require_model=mode == "preview",
             )
-        return DialogRead(
+        read = DialogRead(
             self.voice_router,
             get_screenshot_directory(settings),
             capture_target=target,
@@ -166,6 +172,11 @@ class SnapshotSource:
             prefer_dialogue=prefer_dialogue,
             cancelled=cancelled,
         )
+        if delivery is not None:
+            return with_observation(
+                read, partial(app.dialogues.enqueue, delivery=delivery)
+            )
+        return read
 
 
 def read_scope_snapshot(

@@ -291,8 +291,8 @@ class ControllerShutdownTest(unittest.TestCase):
         controller.recognition.canonical_character = canonical = Mock()
         controller.request_shutdown()
 
-        self.assertFalse(controller._enqueue_dialog("Ada", "line"))
-        self.assertFalse(controller._dialog_observed(None, ""))
+        self.assertFalse(controller.dialogues.enqueue("Ada", "line"))
+        self.assertFalse(controller.dialogues.observe(None, ""))
         self.assertFalse(controller.voice_warmup.observe("Narrator", "A live line."))
 
         canonical.assert_not_called()

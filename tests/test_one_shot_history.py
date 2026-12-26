@@ -121,7 +121,7 @@ class OneShotHistoryTests(unittest.TestCase):
             Mock(),
             Path("captures"),
             live_reader=controller.live_reader,
-            observation_handler=controller._enqueue_dialog,
+            observation_handler=controller.dialogues.enqueue,
             frame_selector=frame_selector,
             prefer_dialogue=prefer_dialogue,
             shutdown_requested=controller.shutdown_requested,

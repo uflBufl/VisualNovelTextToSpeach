@@ -12,7 +12,7 @@ from vntts.reading.pipeline.ocr import frame_capture_evidence
 from vntts.reading.tracking import SpeechChunk
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from vntts.reading.documents import ReadingDocument
     from vntts.reading.frames import Frame
@@ -29,10 +29,15 @@ class SpeechBatch:
     epoch: int
     capture_id: str | None
     tracked: bool
+    current: Callable[[], bool] | None = None
 
     @classmethod
     def capture_locked(
-        cls, reader: LiveDialogReader, *, tracked: bool = False
+        cls,
+        reader: LiveDialogReader,
+        *,
+        tracked: bool = False,
+        current: Callable[[], bool] | None = None,
     ) -> SpeechBatch:
         return cls(
             reader.active_generation,
@@ -40,6 +45,7 @@ class SpeechBatch:
             reader.speech.epoch,
             reader.pipeline.snapshot().last_route_capture_id,
             tracked,
+            current,
         )
 
     def is_current_locked(self, reader: LiveDialogReader) -> bool:
@@ -50,6 +56,7 @@ class SpeechBatch:
             and not (self.tracked and reader.stop_event.is_set())
             and not reader.emergency_stopped
             and not reader.is_shutting_down
+            and (self.current is None or self.current())
         )
 
 
@@ -94,6 +101,15 @@ class SpeechRequests:
         reader.speech.schedule(scheduled, batch=batch)
         reader.advance.update_ready(tracker, batch=batch)
 
+    def replace_queue(self, reason: str, *, current: Callable[[], bool]) -> int | None:
+        """Pin the replacement before cleanup can start another selection."""
+        reader = self._reader
+        with ExitStack() as cleanup, reader.pause_condition:
+            if not current():
+                return None
+            reader._clear_queue_locked(cleanup, reason=reason)
+            return reader.speech.epoch
+
     def _begin_locked(self, block_reason: str | None, reports: ExitStack) -> int:
         reader = self._reader
         generation = reader.active_generation + 1
@@ -102,13 +118,19 @@ class SpeechRequests:
         reader.advance.explicit_line_locked(generation, block_reason)
         return generation
 
-    def _begin(self, block_reason: str | None) -> SpeechBatch | None:
+    def _begin(
+        self, block_reason: str | None, current: Callable[[], bool] | None
+    ) -> SpeechBatch | None:
         reader = self._reader
         with ExitStack() as reports, reader.state_lock:
-            if reader.is_shutting_down or reader.emergency_stopped:
+            if (
+                reader.is_shutting_down
+                or reader.emergency_stopped
+                or (current is not None and not current())
+            ):
                 return None
             self._begin_locked(block_reason, reports)
-            return SpeechBatch.capture_locked(reader)
+            return SpeechBatch.capture_locked(reader, current=current)
 
     def enqueue_line(
         self,
@@ -119,8 +141,9 @@ class SpeechRequests:
         auto_advance_block_reason: str | None = None,
         one_shot: bool = False,
         anecdote: bool = False,
+        current: Callable[[], bool] | None = None,
     ) -> bool:
-        batch = self._begin(auto_advance_block_reason)
+        batch = self._begin(auto_advance_block_reason, current)
         if batch is None:
             return False
         chunk = SpeechChunk(
@@ -133,11 +156,13 @@ class SpeechRequests:
         )
         return self._reader.speech.schedule((chunk,), batch=batch)
 
-    def enqueue_document(self, document: ReadingDocument) -> bool:
+    def enqueue_document(
+        self, document: ReadingDocument, *, current: Callable[[], bool] | None = None
+    ) -> bool:
         """Keep a one-time map read in order and reuse each paragraph's audio."""
         if not document.rows:
             return False
-        batch = self._begin("map")
+        batch = self._begin("map", current)
         if batch is None:
             return False
         chunks = (
@@ -153,7 +178,9 @@ class SpeechRequests:
         )
         return self._reader.speech.schedule(chunks, batch=batch)
 
-    def enqueue_page(self, frame: Frame) -> bool:
+    def enqueue_page(
+        self, frame: Frame, *, current: Callable[[], bool] | None = None
+    ) -> bool:
         """Read one snapshot without advancing the live document position."""
         reader = self._reader
         texts = visible_page_text(observation_for(frame).page_lines)
@@ -164,6 +191,7 @@ class SpeechRequests:
                 or reader.emergency_stopped
                 or reader.is_shutting_down
                 or reader.is_running
+                or (current is not None and not current())
             ):
                 return False
             self.admit_page_locked(texts, reports, one_shot=True, capture_id=capture_id)

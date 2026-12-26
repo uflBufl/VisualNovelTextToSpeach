@@ -35,6 +35,7 @@ from vntts.settings import is_live_sequence_audio_mode
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
+    from vntts.reading.dialogue_routing import DialogueDelivery
     from vntts.reading.tracking import SpeechChunk
 
 
@@ -564,8 +565,12 @@ class ReadingNavigation:
         if cursor is None:
             return False
         previous_event_id = cursor.current_event_id
-        running = bool(app.live_reader is not None and app.live_reader.is_running)
+        delivery = app.dialogues.delivery()
+        delivery.bind_position()
+        running = delivery.reader is not None and delivery.reader.is_running
         line = self.canonical_line_locked(event.event_id)
+        if delivery.cancelled():
+            return False
         if self._reject_missing_line(
             event,
             line,
@@ -574,15 +579,19 @@ class ReadingNavigation:
         ):
             return False
         self._clear_admission_locked()
-        if running:
-            self._clear_queue()
+        if running and not delivery.replace_queue("explicit-sequence-replacement"):
+            return False
         cursor.anchor_event(event.event_id, reason)
         if line is not None:
             app.dialogue_matcher.select_line_id(line.line_id)
+        delivery.bind_position()
         if line is None and not self.mark_silence_locked(event.event_id):
             return False
         if running:
-            if not self._deliver_explicit_line(line):
+            accepted = self._deliver_explicit_line(delivery, line)
+            if delivery.cancelled():
+                return False
+            if not accepted:
                 self._report_queue_failure(
                     cursor,
                     event,
@@ -596,13 +605,19 @@ class ReadingNavigation:
                 line.speaker if line is not None else "Narrator",
                 line.text if line is not None else "Silent dialogue",
             )
+            if delivery.cancelled():
+                return False
         self._report_selection(
             pipeline_stage,
             previous_event_id,
             event,
             "accepted",
         )
+        if delivery.cancelled():
+            return False
         self.publish_status()
+        if delivery.cancelled():
+            return False
         app.status_handler(success_message)
         return True
 
@@ -628,31 +643,32 @@ class ReadingNavigation:
         )
         return True
 
-    def _enqueue_explicit_line(self, line: ChapterDialogue | None) -> bool:
+    def _deliver_explicit_line(
+        self,
+        delivery: DialogueDelivery,
+        line: ChapterDialogue | None,
+        *,
+        manual_continuation: bool = False,
+    ) -> bool:
         app = self._app
-        try:
-            return True if line is None else self._enqueue_selected_line(line)
-        except Exception as error:
-            app.error_handler(error)
-            return False
-
-    def _clear_queue(self) -> None:
-        app = self._app
-        reader = app.live_reader
-        if reader is not None:
-            reader.clear_queue(reason="explicit-sequence-replacement")
-
-    def _deliver_explicit_line(self, line: ChapterDialogue | None) -> bool:
-        app = self._app
-        if not self._enqueue_explicit_line(line):
-            return False
-        reader = app.live_reader
+        reader = delivery.reader
         if reader is None:
             return False
-        reader.bind_current_frame_route()
-        if line is None:
+        if line is not None:
+            try:
+                if not app.dialogues.enqueue_selected(
+                    delivery, line, manual_continuation=manual_continuation
+                ):
+                    return False
+            except Exception as error:
+                app.error_handler(error)
+                return False
+        if delivery.cancelled():
+            return False
+        reader.bind_current_frame_route(current=delivery.current)
+        if line is None and delivery.current():
             app.dialog_handler("Narrator", "Silent dialogue")
-        return True
+        return delivery.current()
 
     def _report_queue_failure(
         self,
@@ -790,48 +806,41 @@ class ReadingNavigation:
         """Explicitly read the displayed indexed recovery; never infer a graph edge."""
         app = self._app
         with self.lock:
+            delivery = app.dialogues.delivery()
+            delivery.bind_position()
             recovery = self._current_recovery_locked()
-            reader = app.live_reader
             cursor = self.cursor
-            if recovery is None or reader is None or cursor is None:
+            if (
+                recovery is None
+                or recovery is not self.indexed_current_recovery
+                or cursor is None
+                or delivery.cancelled()
+            ):
                 return False
             line, event_id, _run, _serial, _frame = recovery
             self._clear_admission_locked()
-            reader.clear_queue(reason="indexed-current-recovery")
+            if not delivery.replace_queue("indexed-current-recovery"):
+                return False
             cursor.anchor_event(event_id, "explicit-indexed-current-read")
             app.dialogue_matcher.select_line_id(line.line_id)
-            accepted = self._enqueue_selected_line(line, manual_continuation=True)
-            if accepted:
-                reader.bind_current_frame_route()
-            else:
+            delivery.bind_position()
+            accepted = self._deliver_explicit_line(
+                delivery, line, manual_continuation=True
+            )
+            if delivery.cancelled():
+                return False
+            if not accepted:
                 cursor.desynchronize("explicit-route-failed")
+                delivery.bind_position()
             self.publish_status()
+        if delivery.cancelled():
+            return False
         app.status_handler(
             "Reading indexed current line; continue manually in the game"
             if accepted
             else "Indexed current line could not be queued"
         )
         return accepted
-
-    def _enqueue_selected_line(
-        self, line: ChapterDialogue, *, manual_continuation: bool = False
-    ) -> bool:
-        app = self._app
-        app.voice_warmup.observe(line.speaker, line.text)
-        app.dialog_handler(line.speaker, line.text)
-        reader = app.live_reader
-        if reader is None:
-            return False
-        if manual_continuation:
-            return reader.requests.enqueue_line(
-                line.speaker,
-                line.text,
-                line_id=line.line_id,
-                auto_advance_block_reason="explicit-current-read-manual-continuation",
-            )
-        return reader.requests.enqueue_line(
-            line.speaker, line.text, line_id=line.line_id
-        )
 
     def _report_selection(
         self,
