@@ -1,4 +1,6 @@
 import unittest
+from contextlib import ExitStack
+from copy import copy
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
@@ -558,8 +560,26 @@ class MapPlaybackTest(unittest.TestCase):
             )
         )
 
+    def test_map_frame_alone_authorizes_neither_click_nor_story_key(self):
+        self.enable_map_advance()
+        frame = self.capture(line(self.pilot.speaker, y=0.4), line(self.pilot.text))
+        self.reader.frames.latest = FrameSnapshot(frame)
+        with ExitStack() as reports, self.reader.state_lock:
+            attempt = self.controller._send_advance_input(reports)
+        self.assertFalse(attempt)
+        self.assertEqual(attempt.reason, "layout-navigation-disabled")
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+
     def test_map_advance_clicks_current_body_once_after_playback_and_delay(self):
         self.enable_map_advance()
+        inputs = []
+
+        def record(stage, generation, occurred_at, **details):
+            if stage == "key-input":
+                inputs.append((self.reader.state_lock._is_owned(), details))
+
+        self.reader.pipeline.handler = record
         self.reader.advance.delay_seconds = 0.5
         history = (line(self.pilot.speaker, y=0.15), line(self.pilot.text, y=0.19))
         bubble = (line(self.next.speaker, y=0.41), line(self.next.text))
@@ -568,22 +588,29 @@ class MapPlaybackTest(unittest.TestCase):
         self.click.assert_not_called()
         self.playback.run_next().result()
         self.source.source_monotonic = 10.4
-        self.capture(*history, *bubble)
+        previous = self.capture(*history, *bubble)
         self.click.assert_not_called()
-        self.source.source_monotonic = 10.6
+        self.reader.frames.latest = FrameSnapshot(previous)
+        fresh_source = copy(self.source)
+        fresh_source.source_monotonic = 10.6
+        self.capture_frame.return_value = replace(self.frame, provenance=fresh_source)
         moved = (
             line(self.next.speaker, y=0.46),
             line(self.next.text, y=0.50, width=0.6),
         )
         for _ in range(2):
-            self.capture(*history, *moved, line("Continue", y=0.89))
+            current = self.capture(*history, *moved, line("Continue", y=0.89))
         self.click.assert_called_once_with(
             self.controller.capture_target,
-            self.source,
+            fresh_source,
             (0.5, 0.515),
             content_size=self.frame.canonical_image.size,
         )
         self.key.assert_not_called()
+        [(locked, details)] = inputs
+        self.assertFalse(locked)
+        self.assertEqual(details["line_id"], current.document.id)
+        self.assertEqual(details["input_method"], "map-click")
         self.live.assert_called_once()
         self.assertFalse(self.playback.jobs)
 

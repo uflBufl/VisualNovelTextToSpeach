@@ -9,7 +9,6 @@ from functools import partial
 from threading import Event
 from time import monotonic
 from typing import Literal, Protocol, TypeGuard
-from uuid import uuid4
 
 from PIL import Image
 
@@ -49,7 +48,7 @@ from vntts.dialog_capture import (
     capture_live_frame,
     report_runtime_error,
 )
-from vntts.games.reverse1999.advance import advance_by_click
+from vntts.games.reverse1999.advance import advance_for_layout
 from vntts.games.reverse1999.anecdote_reading import AnecdoteReading
 from vntts.history import DialogueHistory
 from vntts.history_playback import HistoryAudioPlayer
@@ -106,7 +105,7 @@ from vntts.reading.one_shot import DialogReadScheduler
 from vntts.reading.one_shot import (
     create_dialog_read_scheduler as create_dialog_read_scheduler,
 )
-from vntts.reading.pipeline.recorder import deliver_event
+from vntts.reading.pipeline.input import InputReport
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
 from vntts.reading.scene import ReadingScene
@@ -1421,99 +1420,37 @@ class AppController:
                 self._send_advance_input(reports), retry=self._auto_advance_dialog
             )
 
-    def _input_focus_diagnostics(self, prefix: str) -> dict[str, object]:
-        try:
-            target = self.capture_target
-            if target is None:
-                return {}
-            probe = getattr(target, "input_focus_snapshot", None)
-            if not callable(probe):
-                return {}
-            return {f"{prefix}_{key}": value for key, value in probe().items()}
-        except Exception as error:
-            return {f"{prefix}_focus_error_type": type(error).__name__}
-
     def _send_advance_input(
-        self, reports: ExitStack, *, map_frame: CapturedDialogFrame | None = None
+        self, reports: ExitStack, *, document_frame: CapturedDialogFrame | None = None
     ) -> AutoAdvanceAttempt:
         reader = self.live_reader
-        generation = reader.active_generation if reader is not None else 0
-        dispatch_id = uuid4().hex
-        origin = (
-            reader.advance.input_origin
-            if isinstance(reader, LiveDialogReader)
-            else "automatic"
+        report = InputReport(
+            self,
+            reader,
+            reports,
+            document=document_frame.document if document_frame is not None else None,
         )
-        context: dict[str, object] = {
-            "dispatch_id": dispatch_id,
-            "input_origin": origin,
-        }
-        cursor = self.navigation.cursor
-        if map_frame is not None and map_frame.document is not None:
-            context["line_id"] = map_frame.document.id
-        elif cursor is not None:
-            context.update(
-                event_id=cursor.current_event_id, occurrence_id=cursor.occurrence_id
-            )
-            event = cursor.current_event
-            if event is not None:
-                context["line_id"] = event.line_id
-        elif isinstance(reader, LiveDialogReader):
-            dispatched = reader.playback.last_dispatched
-            if dispatched is not None and dispatched.generation == generation:
-                context["line_id"] = dispatched.line_id
-
-        def report(details: dict[str, object]) -> None:
-            details = {**context, **details, **self._input_focus_diagnostics("after")}
-            occurred_at = optional_finite_number(details.get("completed_monotonic"))
-            if occurred_at is None:
-                occurred_at = monotonic()
-            if isinstance(reader, LiveDialogReader):
-                reports.callback(
-                    reader.pipeline.event_locked(
-                        "key-input", generation, occurred_at, **details
-                    )
-                )
-            else:
-                reports.callback(
-                    deliver_event,
-                    self.pipeline_event_handler,
-                    self.error_handler,
-                    "key-input",
-                    generation,
-                    occurred_at,
-                    **details,
-                )
-
-        if map_frame is not None:
-            return advance_by_click(
-                map_frame, self.capture_target, dispatch_id=dispatch_id, report=report
-            )
-        if isinstance(reader, LiveDialogReader):
-            frame = reader.frames.latest.frame
-            if isinstance(frame, CapturedDialogFrame):
-                # Only a fresh confirmation after document playback can
-                # advance a map conversation. Never send it a story key.
-                if frame.layout_id == "map":
-                    return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-                if frame.layout_kind == "anecdote":
-                    if not self.settings.detect_anecdotes:
-                        return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-                    return advance_by_click(
-                        frame,
-                        self.capture_target,
-                        dispatch_id=dispatch_id,
-                        report=report,
-                    )
+        attempt = advance_for_layout(
+            reader.frames.latest.frame
+            if isinstance(reader, LiveDialogReader)
+            else None,
+            self.capture_target,
+            confirmed_document=document_frame,
+            detect_anecdotes=self.settings.detect_anecdotes,
+            dispatch_id=report.dispatch_id,
+            report=report,
+        )
+        if attempt is not None:
+            return attempt
         advanced = DialogueAdvancer(
             self.settings.auto_advance_key,
             diagnostic_handler=report,
-            diagnostic_probe=lambda: self._input_focus_diagnostics("before"),
+            diagnostic_probe=report.before,
         ).advance()
         return AutoAdvanceAttempt(
             bool(advanced),
             "dispatched" if advanced else "dispatch-disabled",
-            dispatch_id,
+            report.dispatch_id,
         )
 
     def _auto_advance_state_changed(

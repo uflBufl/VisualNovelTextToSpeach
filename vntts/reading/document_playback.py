@@ -58,7 +58,7 @@ def update_document_playback(
             with ExitStack() as reports, reader.state_lock:
                 check_cancelled(cancelled)
                 if notices.claim_document_advance_locked(document, captured_at):
-                    app._send_advance_input(reports, map_frame=frame)
+                    app._send_advance_input(reports, document_frame=frame)
         return frame
     if previous is None:
         return None

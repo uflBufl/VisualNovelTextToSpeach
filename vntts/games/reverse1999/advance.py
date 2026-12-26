@@ -1,4 +1,4 @@
-"""Click the confirmed text of an anecdote or map conversation."""
+"""Decide when a game layout replaces the configured dialogue key."""
 
 from collections.abc import Callable
 
@@ -9,13 +9,30 @@ from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.advance_click import ClickContinueResult, click_continue
 
 
-def advance_by_click(
-    frame: CapturedDialogFrame,
+def advance_for_layout(
+    latest: object,
     target: object,
     *,
+    confirmed_document: CapturedDialogFrame | None,
+    detect_anecdotes: bool,
     dispatch_id: str,
     report: Callable[[dict[str, object]], None],
-) -> AutoAdvanceAttempt:
+) -> AutoAdvanceAttempt | None:
+    """Only None permits the story key. A declined click is a final result."""
+    if confirmed_document is not None:
+        # Document playback confirms a fresh capture before publishing it as latest.
+        frame = confirmed_document
+    elif not isinstance(latest, CapturedDialogFrame):
+        return None
+    elif latest.layout_id == "map":
+        return AutoAdvanceAttempt(False, "layout-navigation-disabled")
+    elif not latest.uses_click:
+        return None
+    elif not detect_anecdotes:
+        return AutoAdvanceAttempt(False, "layout-navigation-disabled")
+    else:
+        frame = latest
+
     if not isinstance(target, WindowCaptureTarget):
         return AutoAdvanceAttempt(False, "layout-navigation-disabled")
     if not click_window_matches(target):
