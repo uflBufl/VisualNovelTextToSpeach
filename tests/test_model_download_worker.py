@@ -1,13 +1,34 @@
 import unittest
+from contextlib import ExitStack
 from multiprocessing import Pipe, active_children
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from time import sleep
 from unittest.mock import patch
 
+import psutil
+
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_assets import ModelDownloadCancelled
 from vntts.model_download_worker import _download, download_model_snapshot
+
+_BLOB = "a" * 64
+_PARTIAL = f"{_BLOB}.1234abcd.incomplete"
+
+
+def _interrupted_files(sender, source, _revision, cache, *_):
+    with sender, ExitStack() as stack:
+        blobs = cache / f"models--{source.replace('/', '--')}" / "blobs"
+        for path in (
+            blobs / _PARTIAL,
+            blobs / _BLOB,
+            blobs / f"{_BLOB}.incomplete",
+            cache / _PARTIAL,
+        ):
+            stack.enter_context(path.open("wb")).write(b"data")
+        sender.send(AssetProgress("downloading", "Model", completed_bytes=1))
+        sleep(60)
 
 
 def _transfer_fixture(
@@ -85,6 +106,44 @@ class ModelDownloadWorkerTest(unittest.TestCase):
         with patch("vntts.model_download_worker._download", _transfer_fixture):
             with self.assertRaises(ModelDownloadCancelled):
                 self._download("stalled", cancelled, lambda _: cancelled.set())
+        self._assert_worker_stopped()
+
+    def test_cancel_only_removes_the_workers_unique_unfinished_blob(self):
+        with TemporaryDirectory() as directory:
+            cache = Path(directory)
+            blobs = cache / "models--owner--model" / "blobs"
+            blobs.mkdir(parents=True)
+            other = blobs / f"{_BLOB}.abcde123.incomplete"
+            cancelled = Event()
+            with (
+                other.open("wb"),
+                patch("vntts.model_download_worker._download", _interrupted_files),
+                self.assertRaises(ModelDownloadCancelled),
+            ):
+                download_model_snapshot(
+                    "owner/model",
+                    revision="a" * 40,
+                    cache_dir=cache,
+                    cancelled=cancelled,
+                    progress=lambda _: cancelled.set(),
+                )
+            self._assert_worker_stopped()
+            self.assertFalse((blobs / _PARTIAL).exists())
+            self.assertTrue(other.exists())
+            self.assertTrue((blobs / _BLOB).exists())
+            self.assertTrue((blobs / f"{_BLOB}.incomplete").exists())
+            self.assertTrue((cache / _PARTIAL).exists())
+
+    def test_unavailable_file_list_does_not_prevent_worker_shutdown(self):
+        cancelled = Event()
+        with (
+            patch("vntts.model_download_worker._download", _transfer_fixture),
+            patch.object(
+                psutil.Process, "open_files", side_effect=psutil.AccessDenied()
+            ),
+            self.assertRaises(ModelDownloadCancelled),
+        ):
+            self._download("stalled", cancelled, lambda _: cancelled.set())
         self._assert_worker_stopped()
 
     @staticmethod

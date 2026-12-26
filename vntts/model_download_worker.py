@@ -1,6 +1,8 @@
 """Run a Hugging Face model transfer with a cancellable process boundary."""
 
+import logging
 import multiprocessing
+import re
 from collections.abc import Callable
 from multiprocessing.connection import Connection
 from multiprocessing.process import BaseProcess
@@ -8,12 +10,15 @@ from pathlib import Path
 from threading import Event
 from time import monotonic
 
+import psutil
+
 from vntts.cleanup import cleanup_on_exit
 from vntts.huggingface_assets import AssetProgress, download_snapshot
 from vntts.huggingface_auth import hub_download_token
 from vntts.model_assets import ModelDownloadCancelled
 
 _STALL_TIMEOUT = 60.0
+_TEMP_BLOB = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})\.[a-f0-9]{8}\.incomplete")
 
 
 def _download(
@@ -56,14 +61,39 @@ def _download(
             sender.send(None)
 
 
-def _stop(process: BaseProcess) -> None:
+def _open_temporary_blobs(pid: int, cache_dir: Path, source: str) -> set[Path]:
+    # Hub makes a unique temporary file per writer. A directory scan would
+    # also find other transfers and older, resumable <etag>.incomplete files.
+    try:
+        blobs = cache_dir.resolve() / f"models--{source.replace('/', '--')}" / "blobs"
+        return {
+            path
+            for entry in psutil.Process(pid).open_files()
+            if (path := Path(entry.path)).parent == blobs
+            and _TEMP_BLOB.fullmatch(path.name)
+        }
+    except OSError, psutil.Error:
+        # A worker may have exited or the OS may deny inspection.
+        return set()
+
+
+def _stop(process: BaseProcess, cache_dir: Path, source: str) -> None:
     with cleanup_on_exit(process.close, description="Model download process close"):
         if process.pid is None:
             return
         process.join(0.2)
         if process.is_alive():
+            partials = _open_temporary_blobs(process.pid, cache_dir, source)
             process.kill()
             process.join()
+            # Forced termination bypasses the Hub's own finally block.
+            for path in partials:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    logging.getLogger(__name__).warning(
+                        "Could not remove interrupted model download", exc_info=True
+                    )
 
 
 def download_model_snapshot(
@@ -99,7 +129,8 @@ def download_model_snapshot(
         # Xet's native retries can outlive Python callbacks. Reap the writer
         # before handing the same Hugging Face cache to a retry.
         with cleanup_on_exit(
-            lambda: _stop(process), description="Model download cleanup"
+            lambda: _stop(process, cache_dir, source),
+            description="Model download cleanup",
         ):
             process.start()
             sender.close()
