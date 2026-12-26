@@ -883,6 +883,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ocr_regions=calibration.ocr_regions,
                 layout_session=layout_session,
                 layout_context=calibration,
+                scene_region=calibration.scene,
             )
             if calibration.scene is not None and frame.canonical_image is not None:
                 if text_worker is None:

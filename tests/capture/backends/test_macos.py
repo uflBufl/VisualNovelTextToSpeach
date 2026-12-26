@@ -134,6 +134,42 @@ class MacOSWindowBackendTest(unittest.TestCase):
             WindowGeometry(120, 80, 1600, 900),
         )
 
+    def test_known_window_looks_up_only_its_id_and_refreshes_geometry(self):
+        selected = self.window(10, "Game")
+        quartz = FakeQuartz([self.window(20, "Game"), selected])
+        lookup = quartz.CGWindowListCopyWindowInfo = Mock(
+            wraps=quartz.CGWindowListCopyWindowInfo
+        )
+        backend = MacOSWindowBackend(quartz)
+        self.assertEqual(
+            backend.get_window(10), WindowInfo(10, "Game", selected["pid"])
+        )
+        selected["bounds"]["X"] = -400
+        self.assertEqual(
+            backend.get_client_geometry(10), WindowGeometry(-400, 80, 1600, 900)
+        )
+        self.assertEqual(
+            [request.args for request in lookup.call_args_list],
+            [(quartz.kCGWindowListOptionIncludingWindow, 10)] * 2,
+        )
+
+    def test_scoped_lookup_retries_exact_id_but_propagates_unavailable_list(self):
+        selected = self.window(10, "Game")
+        other = self.window(20, "Game")
+        quartz = FakeQuartz([])
+        quartz.CGWindowListCopyWindowInfo = Mock(
+            side_effect=[None, [selected], [other], [selected], None, None]
+        )
+        backend = MacOSWindowBackend(quartz)
+        self.assertEqual(
+            backend.get_window(10), WindowInfo(10, "Game", selected["pid"])
+        )
+        self.assertEqual(
+            backend.get_window(10), WindowInfo(10, "Game", selected["pid"])
+        )
+        with self.assertRaises(WindowCaptureError):
+            backend.get_client_geometry(10)
+
     def test_exact_lookup_survives_fullscreen_space_changes_and_rejects_missing_target(
         self,
     ):

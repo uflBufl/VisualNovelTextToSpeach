@@ -247,16 +247,20 @@ class NativeFrame:
     layout_epoch: int
     pixels: bytes
 
-    def to_image(self) -> Image.Image:
-        """Return an owned RGB image; content_rect stays in returned pixel space."""
-        return Image.frombytes(
-            "RGB",
-            (self.width, self.height),
-            self.pixels,
-            "raw",
-            "BGRX",
-            self.row_stride,
-        )
+    def to_image(self, *, rect: tuple[int, int, int, int] | None = None) -> Image.Image:
+        """Decode an owned RGB image, optionally from (x, y, width, height)."""
+        size = (self.width, self.height)
+        pixels: bytes | memoryview = self.pixels
+        if rect is not None:
+            x, y, width, height = rect
+            if not (
+                0 <= x < x + width <= self.width and 0 <= y < y + height <= self.height
+            ):
+                raise ValueError("Native capture image rectangle is outside the frame")
+            size = (width, height)
+            # Skip to the crop without copying rows or changing their source stride.
+            pixels = memoryview(self.pixels)[y * self.row_stride + x * 4 :]
+        return Image.frombytes("RGB", size, pixels, "raw", "BGRX", self.row_stride)
 
 
 class NativeCaptureSession:
@@ -295,7 +299,9 @@ class NativeCaptureSession:
             queue.Queue(1)
         )
         self._next_id = 0
-        self._previous: NativeFrame | None = None
+        self._previous_sequence = 0
+        self._previous_epoch = 0
+        self._previous_layout: tuple[int, int, tuple[int, int, int, int]] | None = None
         with ExitStack() as resources:
             self._frame_buffer: SharedMemory | None = SharedMemory(
                 create=True, size=MAX_PAYLOAD_BYTES
@@ -508,20 +514,21 @@ class NativeCaptureSession:
                 desktop_bounds=tuple(result["desktop_bounds"]),
                 pixels=payload,
             )
-            previous = self._previous
-            if previous and (
-                frame.frame_sequence < previous.frame_sequence
-                or frame.layout_epoch < previous.layout_epoch
+            layout = (frame.width, frame.height, frame.content_rect)
+            if (
+                frame.frame_sequence < self._previous_sequence
+                or frame.layout_epoch < self._previous_epoch
                 or (
-                    (frame.width, frame.height, frame.content_rect)
-                    != (previous.width, previous.height, previous.content_rect)
-                    and frame.layout_epoch == previous.layout_epoch
+                    layout != self._previous_layout
+                    and frame.layout_epoch == self._previous_epoch
                 )
             ):
                 raise CaptureError("Native capture frame sequence or layout regressed")
             if self._closed.is_set():
                 raise CaptureError("Native capture session is closed", code="closed")
-            self._previous = frame
+            self._previous_sequence = frame.frame_sequence
+            self._previous_epoch = frame.layout_epoch
+            self._previous_layout = layout
             return frame
         except BaseException:
             self.close()

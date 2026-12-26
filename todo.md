@@ -19,6 +19,11 @@
 - [ ] On a saved anecdote route eligible for flowerpot achievement banner
   `302006092`, verify a single advance and an open ending screen.
 
+- [ ] On Windows compare static and changing fixture frames with
+  `scripts.native_capture_probe` at `--interval-ms 0` and `--interval-ms 250`.
+  Verify WGC recovery after resize and mixed-DPI moves. Check recording cadence,
+  dropped frames and A/V sync separately.
+
 ## Investigate on recurrence
 
 - [ ] On macOS anecdote `click-point-off-display`, confirm one retry on a

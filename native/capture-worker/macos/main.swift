@@ -93,20 +93,34 @@ func checkedSize(_ width: Int, _ height: Int) throws {
     }
 }
 
-func packedPixels(_ base: UnsafeRawPointer, width: Int, height: Int, stride: Int) throws -> Data {
-    try checkedSize(width, height)
-    let rowBytes = width * 4
-    guard stride >= rowBytes, stride <= maximumPixels * 4 / height else {
-        throw fail("invalid_stride", "Invalid native pixel stride")
-    }
-    var result = Data(count: rowBytes * height)
-    result.withUnsafeMutableBytes { destination in
-        for row in 0..<height {
-            destination.baseAddress!.advanced(by: row * rowBytes)
-                .copyMemory(from: base.advanced(by: row * stride), byteCount: rowBytes)
+// Retain the native surface, not a pointer into it. Only a capture request
+// locks the pixels. A new callback can replace the store's surface while
+// the request holds its own strong reference to the previous one.
+struct FramePixels {
+    let buffer: CVPixelBuffer
+    let crop: CGRect
+    let stride: Int
+    var width: Int { Int(crop.width) }
+    var height: Int { Int(crop.height) }
+    var count: Int { width * height * 4 }
+
+    init(_ buffer: CVPixelBuffer, content: CGRect, contentScale: Double,
+         scaleFactor: Double, expected: CGSize) throws {
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else {
+            throw fail("unsupported_format", "Expected native BGRA pixels")
         }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        try checkedSize(width, height)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        guard stride >= width * 4, stride <= maximumPixels * 4 / height else {
+            throw fail("invalid_stride", "Invalid native pixel stride")
+        }
+        self.buffer = buffer
+        self.stride = stride
+        self.crop = try canonicalRect(content: content, contentScale: contentScale, scaleFactor: scaleFactor,
+                                      width: width, height: height, expected: expected)
     }
-    return result
 }
 
 struct FrameBufferSpecification {
@@ -147,11 +161,27 @@ final class SharedFrameBuffer {
 
     deinit { _ = munmap(mapping, capacity) }
 
-    func write(_ pixels: Data) throws {
-        guard pixels.count <= capacity else { throw fail("frame_buffer_error", "Captured pixels exceed shared frame buffer capacity") }
-        guard !pixels.isEmpty else { return }
-        pixels.withUnsafeBytes { source in
-            mapping.copyMemory(from: source.baseAddress!, byteCount: pixels.count)
+    func write(_ pixels: FramePixels) throws {
+        guard pixels.count <= capacity else {
+            throw fail("frame_buffer_error", "Captured pixels exceed shared frame buffer capacity")
+        }
+        let buffer = pixels.buffer
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+            throw fail("invalid_frame", "Unable to lock captured pixels")
+        }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else {
+            throw fail("invalid_frame", "Native frame has no pixels")
+        }
+        let start = base.advanced(by: Int(pixels.crop.minY) * pixels.stride + Int(pixels.crop.minX) * 4)
+        let rowBytes = pixels.width * 4
+        if pixels.stride == rowBytes {
+            mapping.copyMemory(from: start, byteCount: pixels.count)
+        } else {
+            for row in 0..<pixels.height {
+                mapping.advanced(by: row * rowBytes)
+                    .copyMemory(from: start.advanced(by: row * pixels.stride), byteCount: rowBytes)
+            }
         }
     }
 }
@@ -284,15 +314,27 @@ struct Geometry: Equatable {
     }
 }
 
+// Looking up every window twice per request is costly on a busy desktop.
+// Relative lists can omit this exact ID during a fullscreen Space change.
+// In that case retry discovery with the full list and the same ID only.
+func windowEntry(_ id: CGWindowID,
+                 lookup: (CGWindowListOption, CGWindowID) -> [[String: Any]]? = {
+                     CGWindowListCopyWindowInfo($0, $1) as? [[String: Any]]
+                 }) -> [String: Any]? {
+    func matches(_ entry: [String: Any]) -> Bool {
+        (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id
+    }
+    return lookup(.optionIncludingWindow, id)?.first(where: matches)
+        ?? lookup(.optionAll, kCGNullWindowID)?.first(where: matches)
+}
+
 func geometry(_ target: Target) throws -> Geometry {
     if let displayID = target.displayID {
         guard CGDisplayIsActive(displayID) != 0 else { throw fail("target_unavailable", "Selected display is unavailable") }
         return try Geometry.snapshot(bounds: CGDisplayBounds(displayID), displayID: displayID)
     }
-    // Relative-window lists can omit the same window during fullscreen Space changes.
     guard let windowID = target.windowID, let pid = target.pid,
-          let entries = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
-          let entry = entries.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == windowID }),
+          let entry = windowEntry(windowID),
           (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid else {
         throw fail("target_lost", "Selected window or owning process is no longer available")
     }
@@ -316,9 +358,9 @@ func geometry(_ target: Target) throws -> Geometry {
 }
 
 struct Frame {
-    let pixels: Data
-    let width: Int
-    let height: Int
+    let pixels: FramePixels
+    var width: Int { pixels.width }
+    var height: Int { pixels.height }
     let sequence: Int
     let sourceTime: Double?
     let acquiredAt: Double
@@ -326,7 +368,7 @@ struct Frame {
 }
 
 final class FrameStore {
-    let condition = NSCondition()
+    private let condition = NSCondition()
     private var latest: Frame?
     private var failure: CaptureFailure?
     private var terminal = false
@@ -356,11 +398,11 @@ final class FrameStore {
         condition.broadcast()
     }
 
-    func accept(_ pixels: Data, width: Int, height: Int, sourceTime: Double?, epoch expectedEpoch: Int) {
+    func accept(_ pixels: FramePixels, sourceTime: Double?, epoch expectedEpoch: Int) {
         condition.lock()
         defer { condition.unlock() }
         guard expectedEpoch == epoch, !terminal else { return }
-        guard CGSize(width: width, height: height) == expectedSize else {
+        guard pixels.crop.size == expectedSize else {
             latest = nil
             failure = fail("layout_changed", "Native frame dimensions changed")
             terminal = true
@@ -368,7 +410,7 @@ final class FrameStore {
             return
         }
         sequence += 1
-        latest = Frame(pixels: pixels, width: width, height: height, sequence: sequence,
+        latest = Frame(pixels: pixels, sequence: sequence,
                        sourceTime: sourceTime, acquiredAt: clockNow(), epoch: epoch)
         failure = nil
         condition.broadcast()
@@ -384,6 +426,15 @@ final class FrameStore {
         if let failure { throw failure }
         _ = try remainingTime(until: deadline)
         return latest!
+    }
+
+    func validate(_ frame: Frame) throws {
+        condition.lock()
+        defer { condition.unlock() }
+        if let failure { throw failure }
+        guard frame.epoch == epoch else {
+            throw fail("layout_changed", "Capture layout changed during pixel transfer")
+        }
     }
 }
 
@@ -423,57 +474,47 @@ final class Output: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen else { return }
         autoreleasepool {
-            guard type == .screen else { return }
             guard sample.isValid,
                   let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-                  let rawStatus = attachments.first?[.status] as? Int,
-                  let status = SCFrameStatus(rawValue: rawStatus) else {
+                  let info = attachments.first else {
                 store.invalidate(fail("invalid_frame", "Native frame is missing capture status"), epoch: epoch)
                 return
             }
-            if status == .idle { return }
-            guard status == .complete else {
-                store.invalidate(fail("frame_unavailable", "Native capture is blank, suspended or stopped"),
-                                 epoch: epoch, recoverable: status != .stopped)
-                return
-            }
-            guard let buffer = CMSampleBufferGetImageBuffer(sample),
-                  CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA else {
-                store.invalidate(fail("unsupported_format", "Expected native BGRA pixels"), epoch: epoch)
-                return
-            }
-            guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
-                store.invalidate(fail("invalid_frame", "Unable to lock captured pixels"), epoch: epoch)
-                return
-            }
-            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-            do {
-                guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw fail("invalid_frame", "Native frame has no pixels") }
-                let width = CVPixelBufferGetWidth(buffer)
-                let height = CVPixelBufferGetHeight(buffer)
-                guard let info = attachments.first,
-                      let rawRect = info[.contentRect] as? [String: Any],
-                      let content = CGRect(dictionaryRepresentation: rawRect as CFDictionary),
-                      let contentScale = info[.contentScale] as? Double,
-                      let scaleFactor = info[.scaleFactor] as? Double else {
-                    throw fail("invalid_frame", "Native frame is missing content geometry")
-                }
-                let crop = try canonicalRect(content: content, contentScale: contentScale, scaleFactor: scaleFactor,
-                                             width: width, height: height, expected: expected)
-                let stride = CVPixelBufferGetBytesPerRow(buffer)
-                try checkedSize(width, height)
-                guard stride >= width * 4, stride <= maximumPixels * 4 / height else {
-                    throw fail("invalid_stride", "Invalid native pixel stride")
-                }
-                let pixels = try packedPixels(base.advanced(by: Int(crop.minY) * stride + Int(crop.minX) * 4),
-                                              width: Int(crop.width), height: Int(crop.height), stride: stride)
-                let presentation = sample.presentationTimeStamp.seconds
-                store.accept(pixels, width: Int(crop.width), height: Int(crop.height),
-                             sourceTime: presentation.isFinite ? presentation : nil, epoch: epoch)
-            } catch {
-                store.invalidate(error as? CaptureFailure ?? fail("invalid_frame", "Unable to copy native pixels"), epoch: epoch)
-            }
+            receive(CMSampleBufferGetImageBuffer(sample), info: info, presentation: sample.presentationTimeStamp.seconds)
+        }
+    }
+
+    func receive(_ image: CVPixelBuffer?, info: [SCStreamFrameInfo: Any], presentation: Double) {
+        guard let rawStatus = info[.status] as? Int,
+              let status = SCFrameStatus(rawValue: rawStatus) else {
+            store.invalidate(fail("invalid_frame", "Native frame is missing capture status"), epoch: epoch)
+            return
+        }
+        if status == .idle { return }
+        guard status == .complete || status == .started else {
+            store.invalidate(fail("frame_unavailable", "Native capture is blank, suspended or stopped"),
+                             epoch: epoch, recoverable: status != .stopped)
+            return
+        }
+        // A start marker may have no image. A fully described initial image
+        // can also be the only frame that arrives for a static window.
+        guard let buffer = image,
+              let rawRect = info[.contentRect] as? [String: Any],
+              let content = CGRect(dictionaryRepresentation: rawRect as CFDictionary),
+              let contentScale = info[.contentScale] as? Double,
+              let scaleFactor = info[.scaleFactor] as? Double else {
+            if status == .started { return }
+            store.invalidate(fail("invalid_frame", "Native frame is missing pixels or content geometry"), epoch: epoch)
+            return
+        }
+        do {
+            let pixels = try FramePixels(buffer, content: content, contentScale: contentScale,
+                                         scaleFactor: scaleFactor, expected: expected)
+            store.accept(pixels, sourceTime: presentation.isFinite ? presentation : nil, epoch: epoch)
+        } catch {
+            store.invalidate(nativeFailure(error), epoch: epoch)
         }
     }
 }
@@ -534,7 +575,8 @@ final class CaptureSession {
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.colorSpaceName = CGColorSpace.sRGB
         config.minimumFrameInterval = CMTime(seconds: 1 / maxFPS, preferredTimescale: 60_000)
-        config.queueDepth = 2
+        // Allow a read in flight, the newest surface and the producer to coexist.
+        config.queueDepth = 3
         config.showsCursor = false
         config.capturesAudio = false
         config.ignoreShadowsSingleWindow = true
@@ -554,7 +596,7 @@ final class CaptureSession {
         }
     }
 
-    func capture(timeout: Double) async throws -> (Frame, [String: Any]) {
+    func capture(timeout: Double) async throws -> (Int, [String: Any]) {
         let deadline = clockNow() + timeout
         return try await retryCaptureChanges(deadline: deadline, recover: {
             await self.close()
@@ -565,7 +607,7 @@ final class CaptureSession {
         }
     }
 
-    private func captureStable(deadline: Double) async throws -> (Frame, [String: Any]) {
+    private func captureStable(deadline: Double) async throws -> (Int, [String: Any]) {
         try validateProcess()
         let before: Geometry
         do { before = try geometry(target) }
@@ -575,7 +617,10 @@ final class CaptureSession {
             _ = try remainingTime(until: deadline)
             try await open()
         }
+        // Only this serialized request writes the slot. Keep the surface
+        // pinned through the copy without blocking the producer's store.
         let frame = try store.capture(deadline: deadline)
+        try frameBuffer.write(frame.pixels)
         try validateProcess()
         let after: Geometry
         do { after = try geometry(target) }
@@ -584,7 +629,8 @@ final class CaptureSession {
             store.invalidate(fail("layout_changed", "Window changed while acquiring its pixels"))
             throw fail("layout_changed", "Window changed while acquiring its pixels")
         }
-        return (frame, [
+        try store.validate(frame)
+        return (frame.pixels.count, [
             "backend": "macos_screencapturekit", "scope": target.windowID == nil ? "display" : "selected_window",
             "session_id": sessionID, "window_id": target.windowID.map { $0 as Any } ?? NSNull(),
             "pid": target.pid.map { $0 as Any } ?? NSNull(), "width": frame.width, "height": frame.height,
@@ -602,6 +648,27 @@ final class CaptureSession {
         stream = nil; output = nil; layout = nil
         if let previous { try? await previous.stopCapture() }
     }
+}
+
+// Exercise real, potentially padded Core Video surfaces without opening any
+// screen, window or permission prompt.
+func testSurface(width: Int, height: Int, start: UInt8 = 0, crop: CGRect? = nil) throws -> FramePixels {
+    var image: CVPixelBuffer?
+    guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &image) == kCVReturnSuccess,
+          let image, CVPixelBufferLockBaseAddress(image, []) == kCVReturnSuccess else {
+        throw fail("self_test", "Cannot allocate test surface")
+    }
+    defer { CVPixelBufferUnlockBaseAddress(image, []) }
+    guard let base = CVPixelBufferGetBaseAddress(image) else { throw fail("self_test", "No test surface pixels") }
+    let stride = CVPixelBufferGetBytesPerRow(image)
+    for row in 0..<height {
+        let line = base.advanced(by: row * stride).assumingMemoryBound(to: UInt8.self)
+        for col in 0..<stride {
+            line[col] = col < width * 4 ? start &+ UInt8(truncatingIfNeeded: row * width * 4 + col) : 0xEE
+        }
+    }
+    let rect = crop ?? CGRect(x: 0, y: 0, width: width, height: height)
+    return try FramePixels(image, content: rect, contentScale: 1, scaleFactor: 1, expected: rect.size)
 }
 
 func sharedFrameBufferSelfTest() throws {
@@ -634,18 +701,38 @@ func sharedFrameBufferSelfTest() throws {
     }
     defer { _ = munmap(parentView, 32) }
     let buffer = try SharedFrameBuffer(FrameBufferSpecification(["name": name, "capacity": 32]))
-    try buffer.write(Data(repeating: 0xAA, count: 32))
-    let pixels = Data([1, 2, 3, 4, 5, 6, 7, 8])
-    try buffer.write(pixels)
-    let expected = pixels + Data(repeating: 0xAA, count: 24)
+    let sentinel = try testSurface(width: 4, height: 2, start: 0x80)
+    try buffer.write(sentinel)
+    let before = Data(bytes: parentView, count: 32)
+    let store = FrameStore()
+    let epoch = store.reset(width: 1, height: 2)
+    // The slot cannot change while the producer supersedes unrequested frames.
+    let crop = CGRect(x: 1, y: 1, width: 1, height: 2)
+    for start in [UInt8(0x40), 1] {
+        let surface = try testSurface(width: 3, height: 3, start: start, crop: crop)
+        store.accept(surface, sourceTime: 1, epoch: epoch)
+    }
+    let selected = try store.capture(deadline: clockNow() + 1)
+    guard selected.sequence == 2, Data(bytes: parentView, count: 32) == before else {
+        throw fail("self_test", "Unrequested surface changed shared pixels or lost its identity")
+    }
+    store.accept(try testSurface(width: 1, height: 2), sourceTime: 2, epoch: epoch)
+    // The in-flight surface must survive its replacement.
+    try buffer.write(selected.pixels)
+    let expected = Data([17, 18, 19, 20, 29, 30, 31, 32]) + before.suffix(24)
     guard Data(bytes: parentView, count: 32) == expected else {
-        throw fail("self_test", "Shared frame pixels differ or extend beyond the frame")
+        throw fail("self_test", "Surface ownership, padded rows, crop or output extent changed")
     }
     do {
-        try buffer.write(Data(count: 33))
+        try buffer.write(testSurface(width: 3, height: 3))
         throw fail("self_test", "Oversized shared frame write accepted")
     } catch let error as CaptureFailure where error.code == "frame_buffer_error" {}
     guard Data(bytes: parentView, count: 32) == expected else { throw fail("self_test", "Rejected frame changed shared pixels") }
+    _ = store.reset(width: 1, height: 2)
+    do {
+        try store.validate(selected)
+        throw fail("self_test", "Acknowledged a transfer from an old layout")
+    } catch let error as CaptureFailure where error.code == "layout_changed" {}
     var backing = stat()
     guard fstat(descriptor, &backing) == 0 else { throw fail("self_test", "Unable to inspect shared frame backing") }
     do {
@@ -685,9 +772,23 @@ func selfTest() async throws {
     }
     do { try checkedSize(Int.max, 2); throw fail("self_test", "Unbounded frame accepted") }
     catch let error as CaptureFailure where error.code == "invalid_size" {}
-    let padded = Data([1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8, 0, 0, 0, 0])
-    let pixels = try padded.withUnsafeBytes { try packedPixels($0.baseAddress!, width: 1, height: 2, stride: 8) }
-    guard pixels == Data([1, 2, 3, 4, 5, 6, 7, 8]) else { throw fail("self_test", "Row padding entered pixels") }
+    let pixels = try testSurface(width: 1, height: 2)
+    let key = kCGWindowNumber as String
+    var requests: [CGWindowID] = []
+    let exact = windowEntry(42) { _, id in
+        requests.append(id)
+        return [[key: 42]]
+    }
+    guard exact != nil, requests == [42] else { throw fail("self_test", "Exact window lookup scanned other windows") }
+    requests.removeAll()
+    let recoveredWindow = windowEntry(42) { option, id in
+        requests.append(id)
+        return option == .optionAll ? [[key: 24], [key: 42]] : [[key: 24]]
+    }
+    guard recoveredWindow?[key] as? Int == 42, requests == [42, kCGNullWindowID],
+          windowEntry(42, lookup: { _, _ in [[key: 24]] }) == nil else {
+        throw fail("self_test", "Fullscreen transition crossed window identity")
+    }
     let bounds = CGRect(x: -640, y: 0, width: 520, height: 348)
     let layout = Geometry(bounds: bounds, displayID: 1, scale: 1)
     guard !layout.sameLayout(as: Geometry(bounds: bounds, displayID: 1, scale: 2)),
@@ -698,16 +799,26 @@ func selfTest() async throws {
     }
     let store = FrameStore()
     let oldEpoch = store.reset(width: 1, height: 2)
-    store.accept(pixels, width: 1, height: 2, sourceTime: 1, epoch: oldEpoch)
-    let first = try store.capture(deadline: clockNow() + 0.01)
-    guard try store.capture(deadline: clockNow() + 0.01).sequence == first.sequence else { throw fail("self_test", "Static frame changed identity") }
+    let output = Output(store: store, epoch: oldEpoch, width: 1, height: 2)
+    output.receive(nil, info: [.status: SCFrameStatus.started.rawValue], presentation: 0)
+    let initial: [SCStreamFrameInfo: Any] = [
+        .status: SCFrameStatus.started.rawValue,
+        .contentRect: pixels.crop.dictionaryRepresentation,
+        .contentScale: 1.0, .scaleFactor: 1.0,
+    ]
+    output.receive(pixels.buffer, info: initial, presentation: 1)
+    let first = try store.capture(deadline: clockNow() + 1)
+    output.receive(nil, info: [.status: SCFrameStatus.idle.rawValue], presentation: 2)
+    let repeated = try store.capture(deadline: clockNow() + 1)
+    guard first.sequence == 1, repeated.sequence == first.sequence, repeated.sourceTime == 1,
+          repeated.acquiredAt == first.acquiredAt else { throw fail("self_test", "Static frame changed identity") }
     let newEpoch = store.reset(width: 1, height: 2)
-    store.accept(pixels, width: 1, height: 2, sourceTime: 1, epoch: oldEpoch)
+    store.accept(pixels, sourceTime: 1, epoch: oldEpoch)
     do { _ = try store.capture(deadline: clockNow()); throw fail("self_test", "Old frame crossed layout epoch") }
     catch let error as CaptureFailure where error.code == "frame_timeout" {}
-    store.accept(pixels, width: 1, height: 2, sourceTime: 2, epoch: newEpoch)
+    store.accept(pixels, sourceTime: 2, epoch: newEpoch)
     store.invalidate(fail("closed", "test"))
-    store.accept(pixels, width: 1, height: 2, sourceTime: 3, epoch: newEpoch)
+    store.accept(pixels, sourceTime: 3, epoch: newEpoch)
     do { _ = try store.capture(deadline: clockNow()); throw fail("self_test", "Closed frame remained available") }
     catch let error as CaptureFailure where error.code == "closed" {}
     var attempts = 0
@@ -739,7 +850,7 @@ func selfTest() async throws {
     } catch let error as CaptureFailure where error.code == "frame_timeout" {}
     guard attempts > 0, attempts <= 4 else { throw fail("self_test", "Layout retries did not back off") }
     let stableEpoch = store.reset(width: 1, height: 2)
-    store.accept(pixels, width: 1, height: 2, sourceTime: 4, epoch: stableEpoch)
+    store.accept(pixels, sourceTime: 4, epoch: stableEpoch)
     do {
         _ = try store.capture(deadline: clockNow() - 1)
         throw fail("self_test", "Expired frame deadline returned pixels")
@@ -825,9 +936,8 @@ struct Main {
                             break
                         }
                         let timeout = try integer(request.values["timeout_ms"] ?? 2000, "timeout_ms", minimum: 1, maximum: 10_000)
-                        let (frame, metadata) = try await active.capture(timeout: Double(timeout) / 1000)
-                        try active.frameBuffer.write(frame.pixels)
-                        try reply(identifier, result: metadata, frameBytes: frame.pixels.count)
+                        let (count, metadata) = try await active.capture(timeout: Double(timeout) / 1000)
+                        try reply(identifier, result: metadata, frameBytes: count)
                     }
                 } catch {
                     let failure = nativeFailure(error)

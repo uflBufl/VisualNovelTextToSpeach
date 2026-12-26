@@ -116,6 +116,18 @@ class MapPlaybackTest(unittest.TestCase):
         self.detector.detect.return_value = ScreenTextDetection(lines)
         return self.controller.capture.live_frame()
 
+    def test_live_reader_only_requests_full_pixels_for_scene_detection(self):
+        self.capture()
+        self.assertEqual(
+            self.capture_frame.call_args.kwargs["scene_region"],
+            DialogRegion(0, 0, 1, 1),
+        )
+        self.controller.settings = self.controller.settings.updated(
+            discover_text_layouts=False
+        )
+        self.capture()
+        self.assertIsNone(self.capture_frame.call_args.kwargs["scene_region"])
+
     def assert_stale_document_discarded(self, detect):
         with patch.object(self.detector, "detect", side_effect=detect):
             with self.assertRaises(OCRPreviewCancelled):

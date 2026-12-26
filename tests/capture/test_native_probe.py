@@ -4,6 +4,7 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -36,6 +37,25 @@ class CaptureProbeTest(unittest.TestCase):
                 "101",
             ],
             ["--fixture", "--allow-live"],
+            ["--fixture", "--interval-ms", "5"],
+            [
+                "--display-id",
+                "0",
+                "--allow-live",
+                "--output",
+                "unused",
+                "--interval-ms",
+                "-1",
+            ],
+            [
+                "--display-id",
+                "0",
+                "--allow-live",
+                "--output",
+                "unused",
+                "--interval-ms",
+                "10001",
+            ],
         ):
             with (
                 self.subTest(arguments=arguments),
@@ -57,6 +77,7 @@ class CaptureProbeTest(unittest.TestCase):
             display_id=None,
             output=output,
             frames=2,
+            interval_ms=0,
             timeout_ms=100,
             save_frames=save_frames,
         )
@@ -106,6 +127,43 @@ class CaptureProbeTest(unittest.TestCase):
             self.assertIn("python_response_received", result["frames"][0])
             session.return_value.__exit__.assert_called_once()
 
+    def test_timings_separate_startup_advances_and_idle_polls(self):
+        owner = self.owner()
+        first = owner.capture.return_value
+        # Identical pixels may be a new frame, and the next request can repeat it.
+        second = replace(first, frame_sequence=3)
+        owner.capture.side_effect = [
+            first,
+            second,
+            second,
+            replace(second, frame_sequence=4),
+        ]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch("scripts.native_capture_probe.NativeCaptureSession") as session,
+            patch("scripts.native_capture_probe.sleep") as pause,
+            patch(
+                "scripts.native_capture_probe.monotonic",
+                side_effect=[10, 10.1, 10.2, 11, 11.02, 12, 12.004, 13, 13.01],
+            ),
+        ):
+            session.return_value.__enter__.return_value = owner
+            options = self.options(Path(directory) / "report")
+            options.frames, options.interval_ms = 4, 250
+            result = capture_report(options)
+            self.assertEqual(
+                [call.args for call in pause.call_args_list], [(0.25,)] * 3
+            )
+            self.assertEqual(
+                result["timing"],
+                {
+                    "first_frame_ms": 200,
+                    "interval_ms": 250,
+                    "advanced_sequence": {"count": 2, "p50_ms": 10, "p95_ms": 20},
+                    "repeated_sequence": {"count": 1, "p50_ms": 4, "p95_ms": 4},
+                },
+            )
+
     def test_save_requires_separate_flag_and_never_overwrites_output(self):
         owner = self.owner()
         with (
@@ -136,3 +194,6 @@ class CaptureProbeTest(unittest.TestCase):
                 report["error"], {"code": "target_closed", "message": "Target closed"}
             )
             self.assertEqual(report["frames"], [])
+            self.assertIsNone(report["timing"]["first_frame_ms"])
+            self.assertEqual(report["timing"]["advanced_sequence"], {"count": 0})
+            self.assertEqual(report["timing"]["repeated_sequence"], {"count": 0})

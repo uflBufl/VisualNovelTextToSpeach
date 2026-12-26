@@ -105,6 +105,8 @@ class MacOSWindowBackend:
             option, window_id
         )
         if windows is None:
+            if option == getattr(self.quartz, "kCGWindowListOptionIncludingWindow"):
+                return ()
             raise WindowCaptureError(
                 "macOS did not return window information; allow Screen Recording "
                 "access in System Settings"
@@ -146,45 +148,44 @@ class MacOSWindowBackend:
         ]
         return sorted(windows, key=lambda window: window.title.casefold())
 
-    def get_window(self, handle: int) -> WindowInfo | None:
+    def _window_entry(self, handle: int) -> object | None:
         quartz = self.quartz
-        # Relative-window lists can omit the same window during fullscreen Space changes.
-        values = self._copy_windows(
-            getattr(quartz, "kCGWindowListOptionAll"),
-            getattr(quartz, "kCGNullWindowID"),
-        )
-        for item in values:
-            if int(getattr(item, "get")(getattr(quartz, "kCGWindowNumber"), -1)) == int(
-                handle
-            ):
-                return self._window_info(item)
+        number = getattr(quartz, "kCGWindowNumber")
+        # A scoped query may omit the window during a fullscreen Space change.
+        # Retry only the original ID, even when another window has the same title.
+        for option, relative in (
+            (getattr(quartz, "kCGWindowListOptionIncludingWindow"), handle),
+            (
+                getattr(quartz, "kCGWindowListOptionAll"),
+                getattr(quartz, "kCGNullWindowID"),
+            ),
+        ):
+            for item in self._copy_windows(option, relative):
+                if int(getattr(item, "get")(number, -1)) == handle:
+                    return item
         return None
 
+    def get_window(self, handle: int) -> WindowInfo | None:
+        item = self._window_entry(handle)
+        return self._window_info(item) if item is not None else None
+
     def get_client_geometry(self, handle: int) -> WindowGeometry:
-        quartz = self.quartz
-        values = self._copy_windows(
-            getattr(quartz, "kCGWindowListOptionAll"),
-            getattr(quartz, "kCGNullWindowID"),
-        )
-        for item in values:
-            if int(getattr(item, "get")(getattr(quartz, "kCGWindowNumber"), -1)) != int(
-                handle
-            ):
-                continue
-            bounds = getattr(item, "get")(getattr(quartz, "kCGWindowBounds")) or {}
-            get_bound = getattr(bounds, "get")
-            geometry = WindowGeometry(
-                left=round(float(get_bound("X", 0))),
-                top=round(float(get_bound("Y", 0))),
-                width=round(float(get_bound("Width", 0))),
-                height=round(float(get_bound("Height", 0))),
+        item = self._window_entry(handle)
+        if item is None:
+            raise WindowNotFoundError(
+                "Selected macOS game window is no longer available"
             )
-            if geometry.width <= 0 or geometry.height <= 0:
-                raise WindowCaptureError(
-                    "Selected game window has no visible capture area"
-                )
-            return geometry
-        raise WindowNotFoundError("Selected macOS game window is no longer available")
+        bounds = getattr(item, "get")(getattr(self.quartz, "kCGWindowBounds")) or {}
+        get_bound = getattr(bounds, "get")
+        geometry = WindowGeometry(
+            left=round(float(get_bound("X", 0))),
+            top=round(float(get_bound("Y", 0))),
+            width=round(float(get_bound("Width", 0))),
+            height=round(float(get_bound("Height", 0))),
+        )
+        if geometry.width <= 0 or geometry.height <= 0:
+            raise WindowCaptureError("Selected game window has no visible capture area")
+        return geometry
 
     def get_foreground_handle(self) -> int:
         quartz = self.quartz

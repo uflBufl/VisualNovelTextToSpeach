@@ -610,7 +610,7 @@ fn record_video(options: &Options, session: &mut Session) -> Result<serde_json::
             .open(options.output_dir.join("game.jsonl"))
             .map_err(|e| e.to_string())?,
     );
-    let mut worker = Worker::default();
+    let mut worker = Worker::for_recording();
     let (mut count, mut last_sequence, mut first_time, mut last_time) = (0u64, 0u64, 0f64, 0f64);
     let mut drops = 0u64;
     let captured = (|| {

@@ -196,6 +196,23 @@ class CaptureProvenanceTest(unittest.TestCase):
         self.assertNotEqual(first.provenance.capture_id, second.provenance.capture_id)
         self.assertEqual(first.provenance.run_id, second.provenance.run_id)
 
+    def test_dialogue_only_live_capture_preserves_pixels_and_bounds(self):
+        full = capture_live_frame(
+            "unused",
+            self.target,
+            region=self.region,
+            scene_region=DialogRegion(0, 0, 1, 1),
+        )
+        dialogue = capture_live_frame("unused", self.target, region=self.region)
+        self.assertEqual(full.canonical_image.size, (200, 100))
+        self.assertIsNone(dialogue.canonical_image)
+        self.assertEqual(dialogue.image.size, full.image.size)
+        self.assertEqual(dialogue.image.tobytes(), full.image.tobytes())
+        self.assertEqual(dialogue.capture_region, full.capture_region)
+        self.assertEqual(
+            dialogue.provenance.capture_bounds, full.provenance.capture_bounds
+        )
+
     def test_snapshot_releases_idle_capture_before_ocr_and_preserves_live_capture(self):
         def recognize(*args, **kwargs):
             self.source.close.assert_called_once()

@@ -215,7 +215,8 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 return result
 
             def capture(_directory, *, region, canonical_handler, **_kwargs):
-                canonical_handler(image)
+                if canonical_handler is not None:
+                    canonical_handler(image)
                 return region.crop(image), None
 
             def inspect():
@@ -253,6 +254,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                         self.assertEqual(
                             grab.call_args.kwargs["region"], first_dialogue
                         )
+                        self.assertIsNotNone(grab.call_args.kwargs["canonical_handler"])
                         self.assertEqual(frame.ocr_regions, first_split)
                         self.assertEqual(
                             worker.detect.call_args.kwargs["allowed_region"],
@@ -269,9 +271,13 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 controller.settings = controller.settings.updated(
                     discover_text_layouts=False
                 )
+                dialogue_only = controller.capture.live_frame()
+                self.assertIsNone(grab.call_args.kwargs["canonical_handler"])
+                self.assertIsNone(dialogue_only.canonical_image)
                 self.assertEqual(
-                    controller.capture.live_frame().ocr_regions, next_split
+                    dialogue_only.image.size, next_dialogue.crop(image).size
                 )
+                self.assertEqual(dialogue_only.ocr_regions, next_split)
                 worker.detect.assert_not_called()
 
     def test_actual_window_does_not_inherit_the_previous_targets_profile_split(self):

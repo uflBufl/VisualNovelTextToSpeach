@@ -3,7 +3,7 @@
 Examples (capture needs explicit human authorization):
   uv run python -m scripts.native_capture_probe --fixture
   uv run python -m scripts.native_capture_probe --window-id ID --pid PID \
-      --allow-live --output capture-report
+      --allow-live --frames 30 --interval-ms 250 --output capture-report
 Add --save-frames only when the selected target's pixels may be saved.
 """
 
@@ -13,8 +13,9 @@ import argparse
 import json
 import os
 import sys
+from math import ceil
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 
 from vntts.capture.native import CaptureError, NativeCaptureSession
@@ -56,12 +57,30 @@ def parser() -> argparse.ArgumentParser:
         "--frames", type=int, default=3, help="Bounded request count (1..100)"
     )
     result.add_argument(
+        "--interval-ms",
+        type=int,
+        default=0,
+        help="Pause between requests in milliseconds (0..10000)",
+    )
+    result.add_argument(
         "--timeout-ms",
         type=int,
         default=2000,
         help="Per-frame native timeout (1..10000)",
     )
     return result
+
+
+def _request_times(samples: list[float]) -> dict[str, int | float]:
+    """Nearest-rank percentiles of capture calls on the Python monotonic clock."""
+    if not samples:
+        return {"count": 0}
+    ordered = sorted(samples)
+    return {
+        "count": len(ordered),
+        "p50_ms": round(ordered[ceil(len(ordered) * 0.50) - 1], 3),
+        "p95_ms": round(ordered[ceil(len(ordered) * 0.95) - 1], 3),
+    }
 
 
 def capture_report(options: argparse.Namespace) -> dict[str, Any]:
@@ -76,30 +95,55 @@ def capture_report(options: argparse.Namespace) -> dict[str, Any]:
         "python_clock": "monotonic; separate from worker clock",
         "frames": [],
     }
+    advanced: list[float] = []
+    repeated: list[float] = []
+    previous_sequence = None
+    first_frame_ms = None
+    opening = monotonic()
     try:
         with NativeCaptureSession(target) as session:
             report["backend"] = session.backend
             report["worker_clock_at_open"] = session.worker_clock_at_open
             for index in range(options.frames):
+                if index and options.interval_ms:
+                    sleep(options.interval_ms / 1000)
                 started = monotonic()
                 frame = session.capture(timeout_ms=options.timeout_ms)
+                received = monotonic()
+                if previous_sequence is None:
+                    first_frame_ms = round((received - opening) * 1000, 3)
+                else:
+                    samples = (
+                        repeated
+                        if previous_sequence == frame.frame_sequence
+                        else advanced
+                    )
+                    samples.append((received - started) * 1000)
+                previous_sequence = frame.frame_sequence
                 metadata = {
                     name: getattr(frame, name)
                     for name in frame.__dataclass_fields__
                     if name != "pixels"
                 }
                 metadata["python_request_started"] = started
-                metadata["python_response_received"] = monotonic()
+                metadata["python_response_received"] = received
                 report["frames"].append(metadata)
                 if options.save_frames:
                     with (options.output / f"frame-{index + 1:03d}.png").open(
                         "xb"
                     ) as stream:
                         frame.to_image().save(stream, format="PNG")
+                del frame
     except CaptureError as error:
         report["error"] = {"code": error.code, "message": str(error)}
         raise
     finally:
+        report["timing"] = {
+            "interval_ms": options.interval_ms,
+            "first_frame_ms": first_frame_ms,
+            "advanced_sequence": _request_times(advanced),
+            "repeated_sequence": _request_times(repeated),
+        }
         with (options.output / "report.json").open("x", encoding="utf-8") as stream:
             json.dump(report, stream, indent=2, allow_nan=False)
     return report
@@ -205,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
             or options.save_frames
             or options.output
             or options.pid is not None
+            or options.interval_ms
         ):
             arguments.error(
                 "--fixture only opens our synthetic UI; capture it with a separate explicit target command"
@@ -216,16 +261,19 @@ def main(argv: list[str] | None = None) -> int:
         arguments.error("Live capture requires --output for the metadata report")
     if not 1 <= options.frames <= 100 or not 1 <= options.timeout_ms <= 10000:
         arguments.error("--frames must be 1..100 and --timeout-ms must be 1..10000")
+    if not 0 <= options.interval_ms <= 10000:
+        arguments.error("--interval-ms must be 0..10000")
     if options.window_id is not None:
         if options.window_id <= 0 or options.pid is None or options.pid <= 0:
             arguments.error("--window-id requires a positive ID and --pid")
     elif options.pid is not None or options.display_id < 0:
         arguments.error("--display-id must be nonnegative and does not accept --pid")
     try:
-        capture_report(options)
+        report = capture_report(options)
     except (CaptureError, OSError) as error:
         print(str(error), file=sys.stderr)
         return 1
+    print(json.dumps(report["timing"]))
     print(f"Capture metadata: {options.output / 'report.json'}")
     return 0
 

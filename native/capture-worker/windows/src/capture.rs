@@ -14,7 +14,7 @@ use std::{
 };
 use windows::{
     core::{factory, Interface},
-    Foundation::TypedEventHandler,
+    Foundation::{TimeSpan, TypedEventHandler},
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
@@ -24,7 +24,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, HMODULE, HWND, POINT, RECT},
+        Foundation::{CloseHandle, E_NOINTERFACE, FILETIME, HANDLE, HMODULE, HWND, POINT, RECT},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0},
             Direct3D11::*,
@@ -45,7 +45,10 @@ use windows::{
             },
         },
         UI::{
-            HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
+            HiDpi::{
+                GetDpiForWindow, SetProcessDpiAwarenessContext,
+                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            },
             WindowsAndMessaging::{GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindow},
         },
     },
@@ -101,13 +104,42 @@ fn clock() -> Result<f64, Failure> {
 struct Frame {
     metadata: Value,
     pixels: Arc<Vec<u8>>,
+    layout: LayoutKey,
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ReadbackMode {
+    #[default]
+    OnDemand,
+    Continuous,
+}
+
+#[derive(Clone, Copy, Default)]
+enum CaptureDemand {
+    #[default]
+    Idle,
+    Waiting(Instant),
+    Fulfilled,
+}
+
 #[derive(Default)]
 struct State {
     latest: Option<Frame>,
+    candidate_ready_at: Option<Instant>,
+    demand: CaptureDemand,
     error: Option<Failure>,
 }
 impl State {
+    fn candidate_ready(&self, now: Instant) -> bool {
+        self.candidate_ready_at.is_some_and(|ready| ready <= now)
+    }
+
+    fn readback_ready(&self, now: Instant, mode: ReadbackMode) -> bool {
+        self.candidate_ready(now)
+            && (mode == ReadbackMode::Continuous
+                || matches!(self.demand, CaptureDemand::Waiting(deadline) if now < deadline))
+    }
+
     fn replace_live(
         &mut self,
         latest: Option<Frame>,
@@ -117,7 +149,15 @@ impl State {
     ) -> Result<(), Failure> {
         // Call only while holding the state lock: terminal callbacks must never be cleared by publication.
         ensure_live(closed, stop)?;
+        self.demand = match (self.demand, latest.is_some()) {
+            (CaptureDemand::Waiting(deadline), true) if Instant::now() < deadline => {
+                CaptureDemand::Fulfilled
+            }
+            (CaptureDemand::Fulfilled, false) => CaptureDemand::Idle,
+            (demand, _) => demand,
+        };
         self.latest = latest;
+        self.candidate_ready_at = None;
         self.error = error;
         Ok(())
     }
@@ -136,6 +176,7 @@ type Shared = Arc<(Mutex<State>, Condvar)>;
 #[derive(Default)]
 pub struct Worker {
     session: Option<Source>,
+    mode: ReadbackMode,
     pub must_exit: bool,
 }
 struct Source {
@@ -148,6 +189,13 @@ struct Source {
     done: mpsc::Receiver<()>,
 }
 impl Worker {
+    pub fn for_recording() -> Self {
+        Self {
+            mode: ReadbackMode::Continuous,
+            ..Self::default()
+        }
+    }
+
     pub fn execute(&mut self, request: Request) -> Result<(Value, Arc<Vec<u8>>), Failure> {
         match request.op.as_str() {
             "open" => {
@@ -161,6 +209,7 @@ impl Worker {
                     request.session_id.clone(),
                     request.target.unwrap(),
                     request.max_fps.unwrap_or(10),
+                    self.mode,
                 ) {
                     Ok(source) => source,
                     Err(error) => {
@@ -210,6 +259,7 @@ impl Worker {
             source.stop.store(true, Ordering::Release);
             let mut state = source.shared.0.lock().unwrap();
             state.latest = None;
+            state.candidate_ready_at = None;
             state.error = Some(Failure::new("closed", "Session was closed"));
             source.shared.1.notify_all();
             drop(state);
@@ -222,7 +272,7 @@ impl Worker {
     }
 }
 impl Source {
-    fn start(id: String, target: Target, fps: u32) -> Result<Self, Failure> {
+    fn start(id: String, target: Target, fps: u32, mode: ReadbackMode) -> Result<Self, Failure> {
         let shared: Shared = Default::default();
         let stop = Arc::new(AtomicBool::new(false));
         let closed = Arc::new(AtomicBool::new(false));
@@ -236,7 +286,8 @@ impl Source {
                 run_source(
                     &thread_id,
                     thread_target,
-                    fps,
+                    Duration::from_secs_f64(1.0 / fps as f64),
+                    mode,
                     &thread_shared,
                     &thread_stop,
                     thread_closed,
@@ -246,6 +297,7 @@ impl Source {
             if let Err(error) = result {
                 let mut state = thread_shared.0.lock().unwrap();
                 state.latest = None;
+                state.candidate_ready_at = None;
                 state.error = Some(error);
                 thread_shared.1.notify_all();
             }
@@ -273,49 +325,106 @@ impl Source {
         }
     }
     fn frame(&self, timeout: Duration) -> Result<Frame, Failure> {
-        self.wait_frame(timeout, |metadata| unsafe {
-            validate_cached(&self.target, self.process_created, metadata)
+        self.wait_frame(timeout, |frame| unsafe {
+            validate_cached(&self.target, self.process_created, frame)
         })
     }
     fn wait_frame(
         &self,
         timeout: Duration,
-        validate: impl Fn(&Value) -> Result<(), Failure>,
+        validate: impl Fn(&mut Frame) -> Result<(), Failure>,
     ) -> Result<Frame, Failure> {
         let deadline = Instant::now() + timeout;
         let mut state = self.shared.0.lock().unwrap();
-        loop {
-            ensure_live(&self.closed, &self.stop)?;
+        let result = loop {
+            if let Err(error) = ensure_live(&self.closed, &self.stop) {
+                break Err(error);
+            }
             if let Some(error) = &state.error {
-                return Err(error.clone());
+                break Err(error.clone());
             }
-            if let Some(frame) = &state.latest {
-                let frame = frame.clone();
-                // Validate cached static content at request time as well as on native frame arrival.
-                let geometry = validate(&frame.metadata);
-                match geometry {
-                    Ok(()) => {
-                        ensure_live(&self.closed, &self.stop)?;
-                        return Ok(frame);
-                    }
-                    Err(error) => {
-                        state.latest = None;
-                        if error.code != "layout_changed" {
-                            return Err(error);
-                        }
-                        // The producer will publish the new layout; never return stale pixels.
-                    }
-                }
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(Failure::new(
+            let now = Instant::now();
+            let fulfilled = matches!(state.demand, CaptureDemand::Fulfilled);
+            if now >= deadline && !fulfilled {
+                break Err(Failure::new(
                     "capture_timeout",
                     "No valid native frame arrived before the deadline",
                 ));
             }
+            if fulfilled || !state.candidate_ready(now) {
+                if let Some(frame) = &state.latest {
+                    let mut frame = frame.clone();
+                    // Validate cached static content at request time as well as on native frame arrival.
+                    match validate(&mut frame) {
+                        Ok(()) => break ensure_live(&self.closed, &self.stop).map(|()| frame),
+                        Err(error) => {
+                            state.latest = None;
+                            if error.code != "layout_changed" {
+                                break Err(error);
+                            }
+                            // The producer will publish the new layout; never return stale pixels.
+                        }
+                    }
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            state.demand = CaptureDemand::Waiting(deadline);
+            self.shared.1.notify_all();
             state = self.shared.1.wait_timeout(state, remaining).unwrap().0;
+        };
+        state.demand = CaptureDemand::Idle;
+        result
+    }
+}
+
+type Geometry = ([i32; 4], [i32; 4]);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LayoutKey {
+    width: i32,
+    height: i32,
+    client: [i32; 4],
+    monitor: usize,
+    dpi: u32,
+}
+
+struct Layout {
+    key: LayoutKey,
+    surface: [i32; 4],
+    client: [i32; 4],
+}
+impl Layout {
+    fn new((surface, client): Geometry, monitor: usize, dpi: u32) -> Self {
+        Self {
+            key: LayoutKey {
+                width: surface[2],
+                height: surface[3],
+                client: [
+                    client[0] - surface[0],
+                    client[1] - surface[1],
+                    client[2],
+                    client[3],
+                ],
+                monitor,
+                dpi,
+            },
+            surface,
+            client,
         }
+    }
+}
+
+struct Candidate {
+    source_time: f64,
+    acquired_at: f64,
+    content: [i32; 4],
+}
+
+// Return each WGC buffer before the next poll or CPU readback.
+struct PoolFrame(Direct3D11CaptureFrame);
+impl Drop for PoolFrame {
+    fn drop(&mut self) {
+        let _ = self.0.Close();
     }
 }
 
@@ -328,6 +437,8 @@ struct Native {
     winrt_device: IDirect3DDevice,
     color: DisplayColor,
     size: SizeInt32,
+    snapshot: Option<ID3D11Texture2D>,
+    staging: Option<ID3D11Texture2D>,
     closed: Arc<AtomicBool>,
     closed_token: Option<i64>,
     target: Target,
@@ -360,7 +471,8 @@ impl Drop for Apartment {
 unsafe fn run_source(
     id: &str,
     target: Target,
-    fps: u32,
+    frame_interval: Duration,
+    mode: ReadbackMode,
     shared: &Shared,
     stop: &AtomicBool,
     closed: Arc<AtomicBool>,
@@ -372,8 +484,13 @@ unsafe fn run_source(
         return Err(error);
     }
     let _apartment = Apartment;
-    let mut native = match Native::open(target.clone(), shared.clone(), closed.clone()) {
-        Ok(native) => native,
+    let (mut native, initial_layout, mut valid_after) = match Native::open(
+        target.clone(),
+        frame_interval,
+        shared.clone(),
+        closed.clone(),
+    ) {
+        Ok(started) => started,
         Err(error) => {
             let _ = ready.send(Err(error.clone()));
             return Err(error);
@@ -381,32 +498,21 @@ unsafe fn run_source(
     };
     let _ = ready.send(Ok(native.process_created));
     let (mut sequence, mut epoch) = (0u64, 1u64);
-    let mut layout = None;
+    let mut layout = Some(initial_layout.key);
     let mut next_color_check = Instant::now();
-    let mut valid_after = clock()?;
     let mut next_copy = Instant::now();
     let process_created = native.process_created;
     let mut recovered_device = false;
     loop {
         let outcome = (|| -> Result<(), Failure> {
+            let mut candidate = None;
             while !stop.load(Ordering::Acquire) {
-                if native.closed.load(Ordering::Acquire) {
-                    return Err(Failure::new("target_closed", "GraphicsCaptureItem closed"));
-                }
-                match native.geometry() {
-                    Ok(current) => {
-                        if layout.as_ref() != Some(&current) {
-                            next_color_check = Instant::now();
-                            epoch += 1;
-                            valid_after = clock()?;
-                            let mut state = shared.0.lock().unwrap();
-                            state.replace_live(None, None, &native.closed, stop)?;
-                            layout = Some(current);
-                        }
-                    }
+                ensure_live(&native.closed, stop)?;
+                let current = match native.geometry() {
+                    Ok(current) => current,
                     Err(error) if error.code == "minimized" => {
+                        candidate = None;
                         layout = None;
-                        valid_after = clock()?;
                         let mut state = shared.0.lock().unwrap();
                         state.replace_live(None, Some(error), &native.closed, stop)?;
                         shared.1.notify_all();
@@ -415,110 +521,162 @@ unsafe fn run_source(
                         continue;
                     }
                     Err(error) => return Err(error),
+                };
+                if layout != Some(current.key) {
+                    candidate = None;
+                    next_color_check = Instant::now();
+                    epoch += 1;
+                    valid_after = clock()?;
+                    shared
+                        .0
+                        .lock()
+                        .unwrap()
+                        .replace_live(None, None, &native.closed, stop)?;
+                    layout = Some(current.key);
                 }
-                // Drain at most the bounded pool capacity. Never retain a native frame after Close.
-                let mut latest: Option<Direct3D11CaptureFrame> = None;
+
+                // Drain at most the pool capacity and copy only the newest queued frame.
+                let mut arrived = None;
                 for _ in 0..2 {
-                    let frame = match optional_frame(native.pool.TryGetNextFrame())? {
-                        Some(frame) => frame,
-                        None => break,
+                    let Some(frame) = optional_frame(native.pool.TryGetNextFrame())? else {
+                        break;
                     };
-                    if let Some(previous) = latest.replace(frame) {
-                        let _ = previous.Close();
-                    }
+                    arrived = Some(PoolFrame(frame));
                 }
-                if let Some(frame) = latest {
-                    let size = frame.ContentSize()?;
+                let size = match &arrived {
+                    Some(frame) => frame.0.ContentSize()?,
+                    None => native.size,
+                };
+                let prior_format = native.color.format();
+                let now = Instant::now();
+                let format = if now >= next_color_check {
+                    next_color_check = now + Duration::from_secs(1);
+                    native.color.refresh(target_monitor(&target))
+                } else {
+                    prior_format
+                };
+                if size != native.size || format != prior_format {
+                    // Release every checked-out buffer and invalidate pixels before recreating the pool.
+                    drop(arrived);
+                    candidate = None;
                     pixels::dimensions(size.Width, size.Height)?;
-                    let prior_format = native.color.format();
-                    let now = Instant::now();
-                    let format = if now >= next_color_check {
-                        next_color_check = now + Duration::from_secs(1);
-                        native.color.refresh(target_monitor(&target))
-                    } else {
-                        prior_format
-                    };
-                    if size != native.size || format != prior_format {
-                        frame.Close()?;
-                        shared.0.lock().unwrap().latest = None;
-                        epoch += 1;
-                        valid_after = clock()?;
-                        native
-                            .pool
-                            .Recreate(&native.winrt_device, format, 2, size)?;
-                        native.size = size;
-                        continue;
-                    }
-                    let source_time = frame.SystemRelativeTime()?.Duration as f64 / 10_000_000.0;
-                    if source_time >= valid_after && Instant::now() >= next_copy {
-                        let before = native.geometry()?;
-                        let result = native.copy(&frame);
-                        let close_result = frame.Close();
-                        let bytes = result?;
-                        close_result?;
-                        let after = native.geometry()?;
-                        if before != after || native.closed.load(Ordering::Acquire) {
-                            shared.0.lock().unwrap().latest = None;
-                            layout = None;
-                            continue;
-                        }
-                        let (surface, client) = before;
-                        if surface[2] != size.Width || surface[3] != size.Height {
-                            shared.0.lock().unwrap().latest = None;
-                            layout = None;
-                            continue;
-                        }
-                        let content =
-                            match pixels::client_rect(surface, client, size.Width, size.Height) {
-                                Ok(content) => content,
-                                Err(error) if error.code == "layout_changed" => {
-                                    shared.0.lock().unwrap().latest = None;
-                                    layout = None;
-                                    continue;
-                                }
-                                Err(error) => return Err(error),
-                            };
-                        sequence += 1;
-                        let (scope, window_id, pid) = match native.target {
-                            Target::Window { window_id, pid } => {
-                                ("selected_window", Some(window_id), Some(pid))
+                    shared
+                        .0
+                        .lock()
+                        .unwrap()
+                        .replace_live(None, None, &native.closed, stop)?;
+                    epoch += 1;
+                    valid_after = clock()?;
+                    native.recreate_pool(format, size)?;
+                    continue;
+                }
+
+                let Layout {
+                    surface, client, ..
+                } = current;
+                if let Some(frame) = arrived {
+                    let source_time = frame.0.SystemRelativeTime()?.Duration as f64 / 10_000_000.0;
+                    if source_time >= valid_after
+                        && surface[2] == size.Width
+                        && surface[3] == size.Height
+                    {
+                        match pixels::client_rect(surface, client, size.Width, size.Height) {
+                            Ok(content) => {
+                                let acquired_at = clock()?;
+                                let copied = native.snapshot(&frame.0);
+                                drop(frame);
+                                copied?;
+                                candidate = Some(Candidate {
+                                    source_time,
+                                    acquired_at,
+                                    content,
+                                });
+                                shared.0.lock().unwrap().candidate_ready_at = Some(next_copy);
                             }
-                            Target::Display { .. } => ("display", None, None),
-                        };
-                        let source_pixel_format =
-                            if format == DirectXPixelFormat::B8G8R8A8UIntNormalized {
-                                "BGRA8"
-                            } else {
-                                "RGBA16F"
-                            };
-                        let metadata = json!({"backend":"windows_graphics_capture","scope":scope,"session_id":id,"window_id":window_id,"pid":pid,"width":size.Width,"height":size.Height,"row_stride":size.Width*4,"pixel_format":"BGRA8","source_pixel_format":source_pixel_format,"content_rect":content,"desktop_bounds":surface,"frame_sequence":sequence,"source_time":source_time,"acquired_at":clock()?,"layout_epoch":epoch});
-                        let mut state = shared.0.lock().unwrap();
-                        state.replace_live(
-                            Some(Frame {
-                                metadata,
-                                pixels: Arc::new(bytes),
-                            }),
-                            None,
-                            &native.closed,
-                            stop,
-                        )?;
-                        shared.1.notify_all();
-                        next_copy = Instant::now() + Duration::from_secs_f64(1.0 / fps as f64);
-                    } else {
-                        frame.Close()?;
+                            Err(error) if error.code == "layout_changed" => (),
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
-                if let Err(error) = native.device.GetDeviceRemovedReason() {
-                    return Err(Failure::new(
-                        "device_lost",
-                        format!(
-                            "D3D11 device removed: {} (HRESULT 0x{:08X}); session invalidated",
-                            error.message(),
-                            error.code().0 as u32
-                        ),
-                    ));
+
+                let should_readback = candidate.is_some()
+                    && shared
+                        .0
+                        .lock()
+                        .unwrap()
+                        .readback_ready(Instant::now(), mode);
+                let frame = if should_readback {
+                    ensure_live(&native.closed, stop)?;
+                    let Candidate {
+                        source_time,
+                        acquired_at,
+                        content,
+                    } = candidate.take().unwrap();
+                    let bytes = native.readback()?;
+                    let surface = match native.geometry() {
+                        Ok(after) if after.key == current.key => after.surface,
+                        Ok(_) => {
+                            layout = None;
+                            shared.0.lock().unwrap().replace_live(
+                                None,
+                                None,
+                                &native.closed,
+                                stop,
+                            )?;
+                            continue;
+                        }
+                        Err(error) if error.code == "minimized" => {
+                            layout = None;
+                            shared.0.lock().unwrap().replace_live(
+                                None,
+                                Some(error),
+                                &native.closed,
+                                stop,
+                            )?;
+                            shared.1.notify_all();
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    let (scope, window_id, pid) = match native.target {
+                        Target::Window { window_id, pid } => {
+                            ("selected_window", Some(window_id), Some(pid))
+                        }
+                        Target::Display { .. } => ("display", None, None),
+                    };
+                    let source_pixel_format =
+                        if format == DirectXPixelFormat::B8G8R8A8UIntNormalized {
+                            "BGRA8"
+                        } else {
+                            "RGBA16F"
+                        };
+                    let metadata = json!({"backend":"windows_graphics_capture","scope":scope,"session_id":id,"window_id":window_id,"pid":pid,"width":size.Width,"height":size.Height,"row_stride":size.Width*4,"pixel_format":"BGRA8","source_pixel_format":source_pixel_format,"content_rect":content,"desktop_bounds":surface,"frame_sequence":sequence + 1,"source_time":source_time,"acquired_at":acquired_at,"layout_epoch":epoch});
+                    Some(Frame {
+                        metadata,
+                        pixels: Arc::new(bytes),
+                        layout: current.key,
+                    })
+                } else {
+                    None
+                };
+                native.check_device()?;
+                if let Some(frame) = frame {
+                    sequence += 1;
+                    let mut state = shared.0.lock().unwrap();
+                    state.replace_live(Some(frame), None, &native.closed, stop)?;
+                    shared.1.notify_all();
+                    next_copy = Instant::now() + frame_interval;
                 }
-                thread::sleep(Duration::from_millis(5));
+                let state = shared.0.lock().unwrap();
+                if !state.readback_ready(Instant::now(), mode) {
+                    // Capture requests wake the producer between pool polls.
+                    drop(
+                        shared
+                            .1
+                            .wait_timeout(state, Duration::from_millis(5))
+                            .unwrap(),
+                    );
+                }
             }
             Ok(())
         })();
@@ -549,13 +707,19 @@ unsafe fn run_source(
         native.geometry()?;
         recovered_device = true;
         drop(native);
-        native =
-            Native::open(target.clone(), shared.clone(), closed.clone()).map_err(|reopen| {
-                Failure::new(
-                    reopen.code,
-                    format!("{}; recovery failed: {}", error.message, reopen.message),
-                )
-            })?;
+        let new_layout;
+        (native, new_layout, valid_after) = Native::open(
+            target.clone(),
+            frame_interval,
+            shared.clone(),
+            closed.clone(),
+        )
+        .map_err(|reopen| {
+            Failure::new(
+                reopen.code,
+                format!("{}; recovery failed: {}", error.message, reopen.message),
+            )
+        })?;
         if native.process_created != process_created {
             return Err(Failure::new(
                 "identity_changed",
@@ -563,8 +727,8 @@ unsafe fn run_source(
             ));
         }
         epoch += 1;
-        valid_after = clock()?;
-        layout = None;
+        layout = Some(new_layout.key);
+        next_color_check = Instant::now();
         next_copy = Instant::now();
     }
 }
@@ -572,9 +736,10 @@ unsafe fn run_source(
 impl Native {
     unsafe fn open(
         target: Target,
+        frame_interval: Duration,
         shared: Shared,
         closed: Arc<AtomicBool>,
-    ) -> Result<Self, Failure> {
+    ) -> Result<(Self, Layout, f64), Failure> {
         ensure_dpi_awareness()?;
         if !GraphicsCaptureSession::IsSupported()? {
             return Err(Failure::new(
@@ -620,6 +785,15 @@ impl Native {
             Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, color.format(), 2, size)?;
         let session = pool.CreateCaptureSession(&item)?;
         session.SetIsCursorCaptureEnabled(false)?;
+        let interval = TimeSpan {
+            Duration: frame_interval.as_nanos().div_ceil(100) as i64,
+        };
+        if let Err(error) = session.SetMinUpdateInterval(interval) {
+            // Older Windows builds lack this interface. The worker still caps CPU readback.
+            if error.code() != E_NOINTERFACE {
+                return Err(error.into());
+            }
+        }
         // Keep the OS default capture border; never request borderless capture access.
         let (process, process_created) = match target {
             Target::Window { pid, .. } => {
@@ -643,6 +817,8 @@ impl Native {
             winrt_device,
             color,
             size,
+            snapshot: None,
+            staging: None,
             closed,
             closed_token: None,
             target,
@@ -654,63 +830,123 @@ impl Native {
             callback_closed.store(true, Ordering::Release);
             let mut state = shared.0.lock().unwrap();
             state.latest = None;
+            state.candidate_ready_at = None;
             state.error = Some(Failure::new("target_closed", "GraphicsCaptureItem closed"));
             shared.1.notify_all();
             Ok(())
         }))?);
-        native.geometry()?;
+        let layout = native.geometry()?;
+        // Take the initial layout fence before capture starts, so the first static WGC frame qualifies.
+        let started_at = clock()?;
         native.session.StartCapture()?;
-        Ok(native)
+        Ok((native, layout, started_at))
     }
-    unsafe fn geometry(&self) -> Result<([i32; 4], [i32; 4]), Failure> {
-        geometry(&self.target, self.process, self.process_created)
+    unsafe fn geometry(&self) -> Result<Layout, Failure> {
+        capture_layout(&self.target, self.process, self.process_created)
     }
-    unsafe fn copy(
+
+    unsafe fn recreate_pool(
+        &mut self,
+        format: DirectXPixelFormat,
+        size: SizeInt32,
+    ) -> Result<(), Failure> {
+        self.snapshot = None;
+        self.staging = None;
+        self.pool.Recreate(&self.winrt_device, format, 2, size)?;
+        self.size = size;
+        Ok(())
+    }
+
+    unsafe fn check_device(&self) -> Result<(), Failure> {
+        self.device.GetDeviceRemovedReason().map_err(|error| {
+            Failure::new(
+                "device_lost",
+                format!(
+                    "D3D11 device removed: {} (HRESULT 0x{:08X}); session invalidated",
+                    error.message(),
+                    error.code().0 as u32
+                ),
+            )
+        })
+    }
+
+    // Both owned textures use this descriptor and this device for the lifetime of the pool.
+    fn texture_desc(&self, usage: D3D11_USAGE, cpu_access: u32) -> D3D11_TEXTURE2D_DESC {
+        D3D11_TEXTURE2D_DESC {
+            Width: self.size.Width as u32,
+            Height: self.size.Height as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: if self.color.format() == DirectXPixelFormat::B8G8R8A8UIntNormalized {
+                DXGI_FORMAT_B8G8R8A8_UNORM
+            } else {
+                DXGI_FORMAT_R16G16B16A16_FLOAT
+            },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: usage,
+            CPUAccessFlags: cpu_access,
+            ..Default::default()
+        }
+    }
+
+    unsafe fn create_texture(
         &self,
-        frame: &windows::Graphics::Capture::Direct3D11CaptureFrame,
-    ) -> Result<Vec<u8>, Failure> {
+        desc: &D3D11_TEXTURE2D_DESC,
+    ) -> Result<ID3D11Texture2D, Failure> {
+        let mut texture = None;
+        self.device
+            .CreateTexture2D(desc, None, Some(&mut texture))?;
+        texture.ok_or_else(|| Failure::new("native_error", "D3D11 texture was not returned"))
+    }
+
+    unsafe fn snapshot(&mut self, frame: &Direct3D11CaptureFrame) -> Result<(), Failure> {
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
         let texture: ID3D11Texture2D = access.GetInterface()?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        texture.GetDesc(&mut desc);
-        let bgra = self.color.format() == DirectXPixelFormat::B8G8R8A8UIntNormalized;
-        let expected = if bgra {
-            DXGI_FORMAT_B8G8R8A8_UNORM
-        } else {
-            DXGI_FORMAT_R16G16B16A16_FLOAT
-        };
-        if desc.Format != expected
-            || desc.Width < self.size.Width as u32
-            || desc.Height < self.size.Height as u32
+        let mut source_desc = D3D11_TEXTURE2D_DESC::default();
+        texture.GetDesc(&mut source_desc);
+        let desc = self.texture_desc(D3D11_USAGE_DEFAULT, 0);
+        if source_desc.Format != desc.Format
+            || source_desc.Width < desc.Width
+            || source_desc.Height < desc.Height
+            || source_desc.SampleDesc.Count != desc.SampleDesc.Count
+            || source_desc.SampleDesc.Quality != desc.SampleDesc.Quality
+            || texture.GetDevice()? != self.device
         {
             return Err(Failure::new(
                 "invalid_texture",
-                "Unexpected native capture texture format or extent",
+                "Unexpected native capture texture device, format or extent",
             ));
         }
-        desc.Width = self.size.Width as u32;
-        desc.Height = self.size.Height as u32;
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        desc.MiscFlags = 0;
-        let mut staging = None;
-        self.device
-            .CreateTexture2D(&desc, None, Some(&mut staging))?;
-        let staging = staging.ok_or_else(|| Failure::new("native_error", "No staging texture"))?;
+        if self.snapshot.is_none() {
+            self.snapshot = Some(self.create_texture(&desc)?);
+        }
+        let snapshot = self.snapshot.as_ref().unwrap();
         let area = D3D11_BOX {
-            left: 0,
-            top: 0,
-            front: 0,
             right: desc.Width,
             bottom: desc.Height,
             back: 1,
+            ..Default::default()
         };
         self.context
-            .CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&area));
+            .CopySubresourceRegion(snapshot, 0, 0, 0, 0, &texture, 0, Some(&area));
+        Ok(())
+    }
+
+    unsafe fn readback(&mut self) -> Result<Vec<u8>, Failure> {
+        let desc = self.texture_desc(D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32);
+        if self.staging.is_none() {
+            self.staging = Some(self.create_texture(&desc)?);
+        }
+        let staging = self.staging.as_ref().unwrap();
+        let snapshot = self.snapshot.as_ref().unwrap();
+        self.context.CopyResource(staging, snapshot);
+        let bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         self.context
-            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
         let length = (mapped.RowPitch as usize).checked_mul(desc.Height as usize);
         let result = match length {
             Some(length)
@@ -736,7 +972,7 @@ impl Native {
                 "Mapped native RowPitch exceeds safe extent",
             )),
         };
-        self.context.Unmap(&staging, 0);
+        self.context.Unmap(staging, 0);
         result
     }
 }
@@ -802,7 +1038,7 @@ unsafe fn geometry(
     target: &Target,
     process: Option<HANDLE>,
     process_created: u64,
-) -> Result<([i32; 4], [i32; 4]), Failure> {
+) -> Result<Geometry, Failure> {
     match *target {
         Target::Window { window_id, pid } => {
             let window = HWND(window_id as usize as *mut _);
@@ -871,10 +1107,34 @@ unsafe fn geometry(
     }
 }
 
+unsafe fn capture_layout(
+    target: &Target,
+    process: Option<HANDLE>,
+    process_created: u64,
+) -> Result<Layout, Failure> {
+    let geometry = geometry(target, process, process_created)?;
+    let monitor = target_monitor(target).0 as usize;
+    let dpi = match *target {
+        Target::Window { window_id, .. } => {
+            let window = HWND(window_id as usize as *mut _);
+            let dpi = GetDpiForWindow(window);
+            if dpi == 0 {
+                return Err(window_error(
+                    window,
+                    Failure::new("native_error", "Selected window DPI is unavailable"),
+                ));
+            }
+            dpi
+        }
+        Target::Display { .. } => 0,
+    };
+    Ok(Layout::new(geometry, monitor, dpi))
+}
+
 unsafe fn validate_cached(
     target: &Target,
     process_created: u64,
-    metadata: &Value,
+    frame: &mut Frame,
 ) -> Result<(), Failure> {
     let process = match target {
         Target::Window { pid, .. } => {
@@ -882,21 +1142,18 @@ unsafe fn validate_cached(
         }
         _ => None,
     };
-    let result = geometry(target, process, process_created);
+    let result = capture_layout(target, process, process_created);
     if let Some(handle) = process {
         let _ = CloseHandle(handle);
     }
-    let (surface, client) = result?;
-    let width = metadata["width"].as_i64().unwrap_or(0) as i32;
-    let height = metadata["height"].as_i64().unwrap_or(0) as i32;
-    if metadata["desktop_bounds"] != json!(surface)
-        || metadata["content_rect"] != json!(pixels::client_rect(surface, client, width, height)?)
-    {
+    let current = result?;
+    if current.key != frame.layout {
         return Err(Failure::new(
             "layout_changed",
             "Cached frame no longer matches target layout",
         ));
     }
+    frame.metadata["desktop_bounds"] = json!(current.surface);
     Ok(())
 }
 
@@ -975,12 +1232,164 @@ mod tests {
     }
 
     #[test]
+    fn same_monitor_translation_preserves_the_native_pixel_layout() {
+        let original = Layout::new(([0, 0, 640, 480], [4, 20, 632, 456]), 1, 96);
+        let moved_geometry = ([180, -240, 640, 480], [184, -220, 632, 456]);
+        let moved = Layout::new(moved_geometry, 1, 96);
+        let monitor_changed = Layout::new(moved_geometry, 2, 96);
+        let dpi_changed = Layout::new(moved_geometry, 1, 120);
+        let client_changed = Layout::new(([180, -240, 640, 480], [184, -219, 632, 455]), 1, 96);
+        let resized = Layout::new(([180, -240, 650, 480], [184, -220, 642, 456]), 1, 96);
+        assert_eq!(original.key, moved.key);
+        assert_ne!(original.surface, moved.surface);
+        assert_ne!(original.key, monitor_changed.key);
+        assert_ne!(original.key, dpi_changed.key);
+        assert_ne!(original.key, client_changed.key);
+        assert_ne!(original.key, resized.key);
+    }
+
+    #[test]
+    fn recording_reads_available_frames_at_the_cap_without_a_waiting_request() {
+        let now = Instant::now();
+        let ready_at = now + Duration::from_millis(100);
+        let worker = Worker::for_recording();
+        let state = State {
+            candidate_ready_at: Some(ready_at),
+            ..State::default()
+        };
+        assert!(!state.readback_ready(now, worker.mode));
+        assert!(state.readback_ready(ready_at, worker.mode));
+        assert!(!state.readback_ready(ready_at, Worker::default().mode));
+    }
+
+    #[test]
+    fn static_frame_repeats_until_a_new_candidate_is_eligible() {
+        let source = stopped_source();
+        let now = Instant::now();
+        let original = Frame {
+            metadata: json!({"frame_sequence": 7, "source_time": 3.0, "acquired_at": 4.0}),
+            pixels: Arc::new(vec![1, 2, 3, 255]),
+            layout: LayoutKey::default(),
+        };
+        {
+            let mut state = source.shared.0.lock().unwrap();
+            state.latest = Some(original.clone());
+            state.candidate_ready_at = Some(now + Duration::from_secs(10));
+            assert!(!state.readback_ready(now, ReadbackMode::OnDemand));
+        }
+        let repeated = source
+            .wait_frame(Duration::from_secs(1), |_| Ok(()))
+            .unwrap();
+        assert_eq!(repeated.metadata, original.metadata);
+        assert!(Arc::ptr_eq(&repeated.pixels, &original.pixels));
+        let state = source.shared.0.lock().unwrap();
+        assert!(matches!(state.demand, CaptureDemand::Idle));
+        assert!(!state.readback_ready(now + Duration::from_secs(11), ReadbackMode::OnDemand));
+    }
+
+    #[test]
+    fn capture_requests_readback_instead_of_returning_the_previous_frame() {
+        let source = stopped_source();
+        let shared = source.shared.clone();
+        let (stop, closed) = (source.stop.clone(), source.closed.clone());
+        {
+            let mut state = shared.0.lock().unwrap();
+            state.latest = Some(Frame {
+                metadata: json!({"frame_sequence": 1}),
+                pixels: Arc::new(vec![1]),
+                layout: LayoutKey::default(),
+            });
+            state.candidate_ready_at = Some(Instant::now());
+        }
+        let producer = thread::spawn(move || {
+            let state = shared.0.lock().unwrap();
+            let mut state = shared
+                .1
+                .wait_timeout_while(state, Duration::from_secs(2), |state| {
+                    !state.readback_ready(Instant::now(), ReadbackMode::OnDemand)
+                })
+                .unwrap()
+                .0;
+            assert!(state.readback_ready(Instant::now(), ReadbackMode::OnDemand));
+            state
+                .replace_live(
+                    Some(Frame {
+                        metadata: json!({"frame_sequence": 2}),
+                        pixels: Arc::new(vec![2]),
+                        layout: LayoutKey::default(),
+                    }),
+                    None,
+                    &closed,
+                    &stop,
+                )
+                .unwrap();
+            // Another frame can arrive before the reader wakes. It belongs to the next request.
+            let now = Instant::now();
+            state.candidate_ready_at = Some(now);
+            assert!(!state.readback_ready(now, ReadbackMode::OnDemand));
+            shared.1.notify_all();
+        });
+        let frame = source
+            .wait_frame(Duration::from_secs(2), |_| Ok(()))
+            .unwrap();
+        producer.join().unwrap();
+        assert_eq!(frame.metadata["frame_sequence"], 2);
+        assert_eq!(*frame.pixels, vec![2]);
+        let state = source.shared.0.lock().unwrap();
+        assert!(matches!(state.demand, CaptureDemand::Idle));
+        assert!(state.candidate_ready(Instant::now()));
+    }
+
+    #[test]
+    fn expired_capture_request_does_not_consume_a_retained_candidate() {
+        let source = stopped_source();
+        let now = Instant::now();
+        {
+            let mut state = source.shared.0.lock().unwrap();
+            state.candidate_ready_at = Some(now);
+            state.demand = CaptureDemand::Waiting(now);
+            assert!(!state.readback_ready(now, ReadbackMode::OnDemand));
+        }
+        let error = source
+            .wait_frame(Duration::from_millis(1), |_| Ok(()))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "capture_timeout");
+        let state = source.shared.0.lock().unwrap();
+        assert!(state.candidate_ready(Instant::now()));
+        assert!(matches!(state.demand, CaptureDemand::Idle));
+        assert!(!state.readback_ready(Instant::now(), ReadbackMode::OnDemand));
+    }
+
+    #[test]
+    fn readback_finishing_after_deadline_cannot_fulfill_the_request() {
+        let source = stopped_source();
+        let deadline = Instant::now();
+        let mut state = source.shared.0.lock().unwrap();
+        state.demand = CaptureDemand::Waiting(deadline);
+        state
+            .replace_live(
+                Some(Frame {
+                    metadata: json!({"frame_sequence": 1}),
+                    pixels: Arc::new(vec![1]),
+                    layout: LayoutKey::default(),
+                }),
+                None,
+                &source.closed,
+                &source.stop,
+            )
+            .unwrap();
+        assert!(matches!(state.demand, CaptureDemand::Waiting(value) if value == deadline));
+    }
+
+    #[test]
     fn layout_transition_waits_for_a_new_frame_without_ending_the_source() {
         let source = stopped_source();
         let shared = source.shared.clone();
         shared.0.lock().unwrap().latest = Some(Frame {
             metadata: json!({"layout_epoch": 1}),
             pixels: Arc::new(vec![1]),
+            layout: LayoutKey::default(),
         });
         let producer = thread::spawn(move || {
             // Publication must follow invalidation, including when it races the waiter.
@@ -990,6 +1399,7 @@ mod tests {
                     state.latest = Some(Frame {
                         metadata: json!({"layout_epoch": 2}),
                         pixels: Arc::new(vec![2]),
+                        layout: LayoutKey::default(),
                     });
                     shared.1.notify_all();
                     break;
@@ -999,8 +1409,8 @@ mod tests {
             }
         });
         let frame = source
-            .wait_frame(Duration::from_secs(2), |metadata| {
-                if metadata["layout_epoch"] == 1 {
+            .wait_frame(Duration::from_secs(2), |frame| {
+                if frame.metadata["layout_epoch"] == 1 {
                     Err(Failure::new("layout_changed", "window resized"))
                 } else {
                     Ok(())
@@ -1018,6 +1428,7 @@ mod tests {
             source.shared.0.lock().unwrap().latest = Some(Frame {
                 metadata: json!({}),
                 pixels: Arc::new(vec![1]),
+                layout: LayoutKey::default(),
             });
             let error = source
                 .wait_frame(Duration::from_millis(1), |_| {
@@ -1058,10 +1469,11 @@ mod tests {
         shared.0.lock().unwrap().latest = Some(Frame {
             metadata: json!({}),
             pixels: Arc::new(vec![1, 2, 3, 255]),
+            layout: LayoutKey::default(),
         });
         let mut worker = Worker {
             session: Some(source),
-            must_exit: false,
+            ..Worker::default()
         };
         assert!(worker.close());
         assert!(stop.load(Ordering::Acquire));
@@ -1075,6 +1487,7 @@ mod tests {
         source.shared.0.lock().unwrap().latest = Some(Frame {
             metadata: json!({}),
             pixels: Arc::new(vec![1, 2, 3, 255]),
+            layout: LayoutKey::default(),
         });
         source.closed.store(true, Ordering::Release);
         match source.frame(Duration::from_millis(1)) {
@@ -1090,13 +1503,15 @@ mod tests {
             let mut state = State {
                 latest: None,
                 error: Some(Failure::new("target_closed", "terminal")),
+                ..State::default()
             };
             assert!(state.replace_live(None, None, &closed, &stop).is_err());
             assert!(state
                 .replace_live(
                     Some(Frame {
                         metadata: json!({}),
-                        pixels: Arc::new(vec![1, 2, 3, 255])
+                        pixels: Arc::new(vec![1, 2, 3, 255]),
+                        layout: LayoutKey::default(),
                     }),
                     None,
                     &closed,
@@ -1114,6 +1529,7 @@ mod tests {
         state.latest = Some(Frame {
             metadata: json!({}),
             pixels: Arc::new(vec![1, 2, 3, 255]),
+            layout: LayoutKey::default(),
         });
         state.error = Some(Failure::new("device_lost", "removed"));
         drop(state);
@@ -1126,7 +1542,7 @@ mod tests {
     fn mismatched_session_cannot_close_an_owned_source() {
         let mut worker = Worker {
             session: Some(stopped_source()),
-            must_exit: false,
+            ..Worker::default()
         };
         let request = Request::parse(br#"{"version":2,"id":1,"op":"close","session_id":"00000000-0000-0000-0000-000000000000"}"#).unwrap();
         assert_eq!(worker.execute(request).unwrap_err().code, "invalid_session");

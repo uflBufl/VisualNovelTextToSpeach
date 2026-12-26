@@ -204,7 +204,10 @@ class CaptionLayoutTest(unittest.TestCase):
         with patch("vntts.capture.targets.NativeCaptureSession", return_value=backend):
             try:
                 frame = capture_live_frame(
-                    "unused", target, region=DialogRegion(0, 0.5, 1, 0.5)
+                    "unused",
+                    target,
+                    region=DialogRegion(0, 0.5, 1, 0.5),
+                    scene_region=DialogRegion(0, 0, 1, 1),
                 )
             finally:
                 target.close()

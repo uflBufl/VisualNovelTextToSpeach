@@ -182,7 +182,7 @@ class LiveReplayCaptureTest(unittest.TestCase):
                 ),
                 patch.object(
                     live_replay_capture, "capture_live_frame", return_value=captured
-                ),
+                ) as capture,
                 patch.object(
                     live_replay_capture,
                     "cached_text_detection_models",
@@ -199,6 +199,10 @@ class LiveReplayCaptureTest(unittest.TestCase):
             ):
                 profiles.return_value.get.return_value = None
                 self.assertEqual(live_replay_capture.main([str(output)]), 0)
+            self.assertEqual(
+                [c.kwargs["scene_region"] for c in capture.call_args_list],
+                [allowed, next_allowed],
+            )
             self.assertEqual(
                 worker.detect.call_args_list,
                 [

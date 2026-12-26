@@ -290,6 +290,7 @@ def capture_live_frame(
     provenance_handler: Callable[[CaptureProvenance], object] | None = None,
     layout_session: DialogLayoutSession | None = None,
     layout_context: object = None,
+    scene_region: DialogRegion | None = None,
 ) -> CapturedDialogFrame:
     region, ocr_regions = _capture_regions(region, ocr_regions)
     capture_started = clock()
@@ -309,7 +310,9 @@ def capture_live_frame(
         keep_open=True,
         run_id=run_id,
         provenance_handler=captured,
-        canonical_handler=canonical_frames.append,
+        # Scene analysis uses the window coordinate system. Plain dialogue
+        # only needs its own pixels, including in replay capture.
+        canonical_handler=canonical_frames.append if scene_region is not None else None,
     )
     frame = CapturedDialogFrame(
         image=image,

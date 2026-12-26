@@ -13,6 +13,7 @@ from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
+from weakref import ref
 
 from vntts.capture.native import (
     CaptureError,
@@ -262,6 +263,13 @@ class NativeCaptureTest(unittest.TestCase):
         for name in (first_name, second_name):
             with self.assertRaises(FileNotFoundError):
                 SharedMemory(name=name, track=False)
+
+    def test_session_keeps_no_reference_to_returned_frame(self):
+        with session() as owner:
+            frame = owner.capture()
+            reference = ref(frame)
+            del frame
+            self.assertIsNone(reference())
 
     def test_initialization_failure_releases_shared_buffer_and_started_process(self):
         real_shared = SharedMemory

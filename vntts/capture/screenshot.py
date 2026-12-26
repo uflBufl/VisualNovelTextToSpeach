@@ -172,12 +172,23 @@ def capture_dialog(
             keep_open=keep_open and capture_target is not None, cancel=cancel
         )
         x, y, width, height = frame.content_rect
-        canonical = frame.to_image().crop((x, y, x + width, y + height))
+        canonical = None
         if canonical_handler is not None:
+            canonical = frame.to_image(rect=frame.content_rect)
             canonical_handler(canonical)
         region = region or get_dialog_region()
         dialog_box = region.capture_box({"width": width, "height": height})
-        image = region.crop(canonical)
+        if canonical is not None:
+            image = region.crop(canonical)
+        else:
+            image = frame.to_image(
+                rect=(
+                    x + dialog_box["left"],
+                    y + dialog_box["top"],
+                    dialog_box["width"],
+                    dialog_box["height"],
+                )
+            )
     except Exception as error:
         raise _capture_failure(error, provenance(error), provenance_handler) from error
 
