@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypeGuard
 
 from vntts.dialog_capture import TTSInitializationError
@@ -13,14 +12,11 @@ from vntts.release_backends import FISH_DRAMA_CHOICE
 from vntts.runtime_config import get_tts_configuration
 from vntts.speech.backends.coqui.backend import XTTSVoiceRouterBackend
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
-from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.contracts import SpeechBackend
 from vntts.speech.errors import SpeechRuntimeError
 from vntts.voices import (
-    CharacterVoice,
     CharacterVoiceRegistry,
     VoiceEngine,
-    pocket_tts_preset_voices,
 )
 
 if TYPE_CHECKING:
@@ -86,56 +82,6 @@ def _loading_message(settings: AppSettings) -> str:
     }[settings.speech_backend]
 
 
-def _filter_pocket_voices(
-    registry: CharacterVoiceRegistry, *, voice_cloning_ready: bool
-) -> None:
-    def unavailable(voice: CharacterVoice) -> bool:
-        if voice.references:
-            return not voice_cloning_ready
-        return voice.speaker not in pocket_tts_preset_voices
-
-    # A saved choice takes precedence over the same role in the manifest.
-    for name, voice in registry.voices.items():
-        if name not in registry.assignments and unavailable(voice):
-            registry.assignments[name] = None
-    for name, assigned_voice in registry.assignments.items():
-        if assigned_voice is not None and unavailable(assigned_voice):
-            registry.assignments[name] = None
-
-
-def _narrator_reference(
-    settings: AppSettings, registry: CharacterVoiceRegistry
-) -> str | Path | None:
-    pocket = settings.speech_backend == "pocket-tts"
-    # Filter bindings and select the narrator from the same model snapshot.
-    cloning = not pocket or pocket_model.pocket_model_ready(
-        settings.effective_tts_model
-    )
-    if pocket:
-        _filter_pocket_voices(registry, voice_cloning_ready=cloning)
-    reference: str | Path | None = settings.tts_speaker_wav
-    narrator = registry.resolve("Narrator")
-    if narrator is not None:
-        if narrator.references:
-            reference = narrator.references[0]
-        elif pocket:
-            reference = narrator.speaker
-    if (
-        not cloning
-        and reference is not None
-        and str(reference) not in pocket_tts_preset_voices
-    ):
-        return next(
-            (
-                name
-                for name in (settings.narrator_speaker, settings.tts_speaker)
-                if name in pocket_tts_preset_voices
-            ),
-            "alba",
-        )
-    return reference
-
-
 class ReadingSpeechStartup:
     """Bind the engine to the controller before any fallible routing or warm-up."""
 
@@ -157,15 +103,20 @@ class ReadingSpeechStartup:
         """Acquire the engine. A separate XTTS router adapts its native API."""
         app = self._app
         try:
-            if app.settings.speech_backend != "coqui-xtts":
+            use_xtts = app.settings.speech_backend == "coqui-xtts"
+            if use_xtts:
+                app.model_assets.configure_environment()
+            else:
+                app.model_assets.configure_huggingface_environment()
+            if app.shutdown_requested.is_set():
+                return False
+            app.voice_assignments.configure_model()
+            if not use_xtts:
                 backend = self._worker_backend()
                 if backend is None:
                     return False
                 app.tts = app.voice_router = app.speech_backend = backend
                 return not app.shutdown_requested.is_set()
-            app.model_assets.configure_environment()
-            if app.shutdown_requested.is_set():
-                return False
             xtts = self._xtts_engine()
             app.tts = xtts
         except Exception as error:
@@ -197,7 +148,6 @@ class ReadingSpeechStartup:
     def _worker_backend(self) -> _LiveBackend | None:
         app = self._app
         settings = app.settings
-        app.model_assets.configure_huggingface_environment()
         if app.shutdown_requested.is_set():
             return None
         registry = app.voice_registry_initializer(settings, app.error_handler)
@@ -226,7 +176,7 @@ class ReadingSpeechStartup:
         app = self._app
         settings = app.settings
         options: dict[str, object] = {
-            "narrator_reference": _narrator_reference(settings, registry),
+            "narrator_reference": app.voice_assignments.prepare_worker_voices(registry),
             "volume": settings.output_volume_percent / 100,
         }
         if not app.allow_model_downloads:

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from vntts.audio.cache import PersistentAudioCache
-from vntts.controller import AppController
+from vntts.reading.voice_assignments import ReadingVoiceAssignments
 from vntts.speech.backends.chatterbox.backend import ChatterboxNanoVoiceRouterBackend
 from vntts.speech.backends.fish.backend import FishTTSVoiceRouterBackend
 from vntts.speech.backends.moss.backend import MossTTSVoiceRouterBackend
@@ -32,16 +32,17 @@ class NarratorVoiceTest(unittest.TestCase):
                 settings=SimpleNamespace(tts_speaker_wav=fallback),
             )
             voice = CharacterVoice("Narrator", "Custom", references=(source,))
-            AppController._apply_narrator_voice(controller, voice)
+            assignments = ReadingVoiceAssignments(controller)
+            assignments._apply_narrator_voice(voice)
             selected = router._voice_prompt("Narrator")
             self.assertEqual(selected.source, source)
             prompt = object()
             router.conditionals = {selected.state_key: prompt}
-            AppController._apply_narrator_voice(controller, None)
+            assignments._apply_narrator_voice(None)
             default = router._voice_prompt("Narrator")
             self.assertEqual(default.source, fallback)
             self.assertNotIn(default.state_key, router.conditionals)
-            AppController._apply_narrator_voice(controller, voice)
+            assignments._apply_narrator_voice(voice)
             restored = router._voice_prompt("Narrator")
             self.assertIs(router._resolve_conditionals(restored), prompt)
 
@@ -73,16 +74,17 @@ class NarratorVoiceTest(unittest.TestCase):
                         voice_router=router,
                         settings=SimpleNamespace(tts_speaker_wav=fallback),
                     )
-                    AppController._apply_narrator_voice(controller, voice)
+                    assignments = ReadingVoiceAssignments(controller)
+                    assignments._apply_narrator_voice(voice)
                     selected = router._resolve_conditioning("Narrator")
                     self.assertEqual(selected.source, source.resolve())
                     prompt = object()
                     router.prompt_audio_codes = {selected.cache_identity: prompt}
-                    AppController._apply_narrator_voice(controller, None)
+                    assignments._apply_narrator_voice(None)
                     default = router._resolve_conditioning("Narrator")
                     self.assertEqual(default.source, fallback.resolve())
                     self.assertNotIn(default.cache_identity, router.prompt_audio_codes)
-                    AppController._apply_narrator_voice(controller, voice)
+                    assignments._apply_narrator_voice(voice)
                     restored = router._resolve_conditioning("Narrator")
                     self.assertIs(
                         router.prompt_audio_codes[restored.cache_identity], prompt

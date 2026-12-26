@@ -2907,7 +2907,7 @@ class MainTest(unittest.TestCase):
             ["Narrator", "Lucy", "Marcus"],
         )
         controller.speech_executor.submit.assert_called_once_with(
-            controller._preview_voice,
+            controller.voice_assignments._preview_voice,
             "Marcus",
             "Hello.",
         )
@@ -2918,7 +2918,9 @@ class MainTest(unittest.TestCase):
             PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
         )
 
-        self.assertIs(controller._preview_voice("Marcus", "Hello."), False)
+        self.assertIs(
+            controller.voice_assignments._preview_voice("Marcus", "Hello."), False
+        )
 
     def test_controller_lists_pocket_presets_and_assigns_one_immediately(self):
         voice_root = TemporaryDirectory()

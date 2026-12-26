@@ -7,7 +7,7 @@ from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import replace
 from functools import partial
 from threading import Event
-from typing import Literal, Protocol, TypeGuard
+from typing import Protocol, TypeGuard
 
 from PIL import Image
 
@@ -30,7 +30,6 @@ from vntts.capture.window import (
 from vntts.controller_components import (
     DiagnosticTools,
     RuntimeLifecycleComponent,
-    VoiceAssignmentComponent,
 )
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
 from vntts.dialog_capture import (
@@ -114,6 +113,7 @@ from vntts.reading.speech import (
 from vntts.reading.speech import speak_live_chunk as speak_live_chunk
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.speech_startup import ReadingSpeechStartup, VoiceRouter
+from vntts.reading.voice_assignments import ReadingVoiceAssignments
 from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
 from vntts.reading.voice_warmup import VoiceWarmup
 from vntts.runtime_config import (
@@ -139,8 +139,6 @@ from vntts.speech.worker.factories import (
 )
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
-    VOICE_PREVIEW_CHARACTER,
-    CharacterVoice,
     VoiceChoice,
     VoiceEngine,
     application_voice_library,
@@ -352,7 +350,7 @@ class AppController:
         self._initialize_runtime_state()
         self.runtime_lifecycle = RuntimeLifecycleComponent(self)
         self.live_session = LiveSessionCommands(self)
-        self.voice_assignments = VoiceAssignmentComponent(self)
+        self.voice_assignments = ReadingVoiceAssignments(self)
         self.diagnostic_tools = DiagnosticTools(self)
 
     @property
@@ -998,37 +996,6 @@ class AppController:
             saved is not None and draft is not None and saved.identity == draft.identity
         )
 
-    def _preview_voice(
-        self, character: str, text: str
-    ) -> tuple[str, str] | Literal[False]:
-        try:
-            completed = self._speak_with_live_backend(character, text)
-        finally:
-            self.diagnostics.refresh()
-        return (character, text) if completed else False
-
-    def _preview_voice_choice(self, choice: VoiceChoice, text: str) -> tuple[str, str]:
-        voice_router = self.voice_router
-        if voice_router is None:
-            raise RuntimeError("The speech engine is not ready")
-        registry = voice_router.registry
-        preview_character = VOICE_PREVIEW_CHARACTER
-        preview_key = normalize_character_name(preview_character)
-        had_assignment = preview_key in registry.assignments
-        previous = registry.assignments.get(preview_key)
-        registry.set_assignment(preview_character, choice.id)
-        self._clear_voice_runtime_cache()
-        try:
-            self._speak_with_live_backend(preview_character, text)
-        finally:
-            if had_assignment:
-                registry.assignments[preview_key] = previous
-            else:
-                registry.assignments.pop(preview_key, None)
-            self._clear_voice_runtime_cache()
-            self.diagnostics.refresh()
-        return choice.label, text
-
     def _speak_with_live_backend(
         self,
         character: str,
@@ -1042,26 +1009,6 @@ class AppController:
         if not _is_typed_playback_backend(live_backend):
             raise TypeError("Live backend does not implement typed playback")
         return play_typed_text(live_backend, character, text, playback_guard)
-
-    def _apply_narrator_voice(self, voice: CharacterVoice | None) -> None:
-        voice_router = self.voice_router
-        if voice_router is None:
-            return
-        set_narrator_voice = getattr(voice_router, "set_narrator_voice", None)
-        if callable(set_narrator_voice):
-            set_narrator_voice(voice, self.settings.tts_speaker_wav)
-        else:
-            setattr(voice_router, "narrator_voice", voice)
-
-    def _clear_voice_runtime_cache(self) -> None:
-        clear_runtime_cache = getattr(self.voice_router, "clear_runtime_cache", None)
-        if callable(clear_runtime_cache):
-            clear_runtime_cache()
-            return
-        cache = getattr(self.voice_router, "audio_cache", None)
-        clear = getattr(cache, "clear", None)
-        if callable(clear):
-            clear()
 
     def _create_uncertain_frame_recorder(self) -> UncertainFrameRecorder | None:
         if not self.settings.retain_uncertain_frames:

@@ -14,9 +14,7 @@ from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayba
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo, WindowNotFoundError
 from vntts.controller import AppController
-from vntts.controller_components import (
-    RuntimeLifecycleComponent,
-)
+from vntts.controller_components import RuntimeLifecycleComponent
 from vntts.game_audio_decoder import DecoderSetupCancelled
 from vntts.games.reverse1999.voices import LiveGameVoiceReferences
 from vntts.ocr.corrections import OCRCorrectionStore
@@ -240,7 +238,9 @@ class ControllerComponentsTest(unittest.TestCase):
         controller.voice_router = Mock()
         controller.live_reader = Mock(is_running=False)
         observed = Mock()
-        controller._preview_voice = lambda *_args: playback_started_context.get()()
+        controller._speak_with_live_backend = lambda *_args: (
+            playback_started_context.get()()
+        )
         with ThreadPoolExecutor(max_workers=1) as executor:
             controller.speech_executor = executor
             with observe_playback_start(observed):

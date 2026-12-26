@@ -9,8 +9,8 @@ from unittest.mock import Mock, patch
 
 import soundfile
 
-from vntts.controller_components import VoiceAssignmentComponent
 from vntts.current_voice import CurrentVoiceSnapshot, RecordedReferenceSources
+from vntts.reading.voice_assignments import ReadingVoiceAssignments
 from vntts.settings import AppSettings
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry, remember_voice_binding
@@ -227,31 +227,26 @@ class CurrentVoiceTests(unittest.TestCase):
                 conditionals={"old": object()},
                 clear_runtime_cache=Mock(),
             ),
-            _apply_narrator_voice=Mock(),
-            _clear_voice_runtime_cache=Mock(),
         )
         self.library.select("Ada", route="voice", source_id="preset:marius")
         self.library.select("Narrator", route="voice", source_id="preset:alba")
-        component = VoiceAssignmentComponent(controller)
+        component = ReadingVoiceAssignments(controller)
         snapshot = self.library.read_snapshot()
         projection = component.project_current_voices(snapshot)
         self.assertEqual(registry.resolve("Ada").speaker, "alba")
         with patch(
-            "vntts.controller_components.registry_with_voice_library",
+            "vntts.reading.voice_assignments.registry_with_voice_library",
             side_effect=AssertionError("Projection must happen before commit"),
         ):
             component.refresh_current_voices(snapshot, projection=projection)
         self.assertEqual(registry.resolve("Ada").speaker, "marius")
         self.assertIsNone(registry.resolve("Removed alias"))
-        self.assertEqual(
-            controller._apply_narrator_voice.call_args.args[0].speaker, "alba"
-        )
+        self.assertEqual(controller.voice_router.narrator_voice.speaker, "alba")
         self.library.clear("Ada")
         self.library.clear("Narrator")
         component.refresh_current_voices(self.library.read_snapshot())
         self.assertIsNone(registry.resolve("Ada"))
-        controller._apply_narrator_voice.assert_called_with(None)
-        controller._clear_voice_runtime_cache.assert_not_called()
+        self.assertIsNone(controller.voice_router.narrator_voice)
         controller.voice_router.clear_runtime_cache.assert_not_called()
         for name in (
             "audio_cache",
