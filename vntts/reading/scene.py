@@ -8,6 +8,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.dialog_capture import CapturedDialogFrame
+from vntts.games import create_anecdote_reading
 from vntts.games.captions import select_caption
 from vntts.ocr.detection import SCENE_DETECTION_MAX_SIDE
 from vntts.ocr.result import OCRResult
@@ -47,6 +48,10 @@ class SceneRequest:
 class ReadingScene:
     def __init__(self, app: AppController) -> None:
         self._app = app
+        self.anecdotes = create_anecdote_reading(app)
+
+    def reset(self) -> None:
+        self.anecdotes.script = None
 
     def begin(
         self,
@@ -107,7 +112,7 @@ class ReadingScene:
             frame,
             calibration,
             request=request,
-            documents=self._app.anecdotes.pending_documents() if enabled else (),
+            documents=self.anecdotes.pending_documents() if enabled else (),
         )
         if not isinstance(selected, CapturedDialogFrame):
             return selected
@@ -123,13 +128,13 @@ class ReadingScene:
         cancelled = partial(app.recognition.observation_cancelled, request.lease)
         enabled = request.settings.detect_anecdotes
         if enabled:
-            app.anecdotes.observe(frame, cancelled=cancelled)
+            self.anecdotes.observe(frame, cancelled=cancelled)
         if held := update_document_playback(
             app, request.reader, frame, cancelled=cancelled
         ):
             return held
         if enabled:
-            frame = app.anecdotes.hold_action(frame, cancelled=cancelled)
+            frame = self.anecdotes.hold_action(frame, cancelled=cancelled)
         return frame
 
     def select(
@@ -315,7 +320,7 @@ class ReadingScene:
                 detection,
                 minimum,
                 prepare_matcher=partial(app.recognition.caption_matcher, request),
-                silent_reply=app.anecdotes.silent_reply,
+                silent_reply=self.anecdotes.silent_reply,
             )
         except StoryMatchingCancelled:
             raise OCRPreviewCancelled("Story caption selection cancelled") from None

@@ -119,8 +119,7 @@ def _profile_evidence_errors(
             "auto advance was not acknowledged by the fixture",
         ),
         (
-            report.get("auto_advance_controller")
-            == "AppController._auto_advance_dialog",
+            report.get("auto_advance_controller") == "AdvanceDispatch.dialogue",
             "auto advance bypassed the production controller",
         ),
     )

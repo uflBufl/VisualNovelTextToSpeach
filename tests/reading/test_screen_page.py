@@ -162,10 +162,12 @@ class ScreenPageTests(unittest.TestCase):
             patch.object(app.recognition, "resolve_text", side_effect=AssertionError)
         )
         self.enterContext(
-            patch.object(app.anecdotes, "pending_documents", side_effect=AssertionError)
+            patch.object(
+                app.scene.anecdotes, "pending_documents", side_effect=AssertionError
+            )
         )
         self.enterContext(
-            patch.object(app.anecdotes, "observe", side_effect=AssertionError)
+            patch.object(app.scene.anecdotes, "observe", side_effect=AssertionError)
         )
 
     def test_page_precedes_game_routes_and_cannot_advance(self):

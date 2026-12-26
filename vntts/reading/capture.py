@@ -33,6 +33,7 @@ from vntts.reading.live import LiveDialogReader
 from vntts.settings import capture_target_identity
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from threading import Event
 
     from PIL import Image
@@ -222,6 +223,23 @@ class ReadingCapture:
         target = self._app.capture_target
         if isinstance(target, DisplayCaptureTarget):
             target.close()
+
+    def input_guard(self) -> Callable[[], bool]:
+        """Bind an input to the selected source, including a title-resolved window."""
+        app = self._app
+        target = app.capture_target
+        source = self.identity()
+        window = observed_window(app.settings, target)
+
+        def current() -> bool:
+            return (
+                target is app.capture_target
+                and source == self.identity()
+                # A first focus probe may resolve an as-yet unknown title.
+                and (window is None or window == observed_window(app.settings, target))
+            )
+
+        return current
 
     def is_game_focused(self) -> bool:
         target = self._app.capture_target

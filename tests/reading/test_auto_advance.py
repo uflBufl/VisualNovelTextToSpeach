@@ -311,7 +311,7 @@ class DialogueAdvancerTest(unittest.TestCase):
                     platform=platform,
                     controller_factory=Mock(side_effect=error),
                     diagnostic_handler=reports.append,
-                    diagnostic_probe=probe,
+                    focus_probe=probe,
                 )
 
                 with patch(
@@ -384,7 +384,7 @@ class DialogueAdvancerTest(unittest.TestCase):
 
                 def probe():
                     events.append("probe")
-                    return {"before_foreground_pid": 123}
+                    return {"foreground_pid": 123}
 
                 def report(details):
                     events.append("handler")
@@ -395,7 +395,7 @@ class DialogueAdvancerTest(unittest.TestCase):
                     controller_factory=lambda: setup(controller),
                     quartz_module=quartz,
                     diagnostic_handler=report,
-                    diagnostic_probe=probe,
+                    focus_probe=probe,
                 )
                 with patch(
                     "vntts.reading.auto_advance._windows_input",
@@ -410,6 +410,34 @@ class DialogueAdvancerTest(unittest.TestCase):
                 )
                 self.assertEqual(reports[0]["before_foreground_pid"], 123)
 
+    def test_refusal_after_native_setup_sends_neither_key_down_nor_key_up(self):
+        for platform in ("linux", "win32", "darwin", "custom"):
+            with self.subTest(platform=platform):
+                controller, user32, quartz, custom = Mock(), Mock(), Mock(), Mock()
+                reports = []
+                advancer = DialogueAdvancer(
+                    platform="win32" if platform == "custom" else platform,
+                    controller_factory=lambda: controller,
+                    quartz_module=quartz,
+                    windows_sender=custom if platform == "custom" else None,
+                    diagnostic_handler=reports.append,
+                    focus_probe=lambda: {"focused": False},
+                    authorize_press=lambda snapshot: snapshot["focused"],
+                )
+                with patch(
+                    "vntts.reading.auto_advance._windows_input", return_value=user32
+                ):
+                    self.assertFalse(advancer.advance())
+                controller.press.assert_not_called()
+                controller.release.assert_not_called()
+                user32.SendInput.assert_not_called()
+                quartz.CGEventPost.assert_not_called()
+                custom.assert_not_called()
+                self.sleep.assert_not_called()
+                self.assertFalse(reports[0]["success"])
+                self.assertNotIn("press_started_monotonic", reports[0])
+                self.assertNotIn("release_started_monotonic", reports[0])
+
     def test_interrupted_focus_probe_does_not_block_the_configured_key_pair(self):
         controller = Mock()
         reports = []
@@ -418,7 +446,7 @@ class DialogueAdvancerTest(unittest.TestCase):
             platform="linux",
             controller_factory=lambda: controller,
             diagnostic_handler=reports.append,
-            diagnostic_probe=Mock(side_effect=KeyboardInterrupt()),
+            focus_probe=Mock(side_effect=KeyboardInterrupt()),
         )
 
         self.assertTrue(advancer.advance())

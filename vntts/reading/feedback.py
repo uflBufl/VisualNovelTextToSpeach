@@ -171,7 +171,7 @@ class ReadingFeedback:
         if isinstance(reader, LiveDialogReader):
             with reader.state_lock:
                 scope = reader.notices.scope_locked(allow_stopped=preparation_failed)
-            if scope is None or app.anecdotes.notice(reader, generation, state):
+            if scope is None or app.scene.anecdotes.notice(reader, generation, state):
                 return
         elif preparation_failed:
             return

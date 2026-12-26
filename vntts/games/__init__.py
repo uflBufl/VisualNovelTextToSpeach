@@ -11,7 +11,9 @@ from vntts.prepared_audio import PregenerationSetupError
 if TYPE_CHECKING:
     from PIL import Image
 
+    from vntts.controller import AppController
     from vntts.games.reverse1999.anecdote_ocr import AnecdoteParagraph
+    from vntts.games.reverse1999.anecdote_reading import AnecdoteReading
     from vntts.games.reverse1999.importer import Reverse1999GameImporter
     from vntts.ocr.regions import DialogRegion
     from vntts.settings import AppSettings
@@ -55,6 +57,13 @@ def reading_layout_for_target(
             detect_anecdotes=detect_anecdotes, read_map_content=read_map_content
         )
     return DEFAULT_READING_LAYOUT
+
+
+def create_anecdote_reading(app: AppController) -> AnecdoteReading:
+    # Scene entries can be identified by pixels, even without a game title.
+    from vntts.games.reverse1999.anecdote_reading import AnecdoteReading
+
+    return AnecdoteReading(app)
 
 
 def find_scene_entry(

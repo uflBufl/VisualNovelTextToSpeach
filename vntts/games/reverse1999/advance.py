@@ -1,4 +1,4 @@
-"""Decide when a game layout replaces the configured dialogue key."""
+"""Click only a confirmed map conversation or a visible anecdote in the game."""
 
 from collections.abc import Callable
 
@@ -9,30 +9,14 @@ from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.advance_click import ClickContinueResult, click_continue
 
 
-def advance_for_layout(
-    latest: object,
+def advance_page(
+    frame: CapturedDialogFrame,
     target: object,
     *,
-    confirmed_document: CapturedDialogFrame | None,
-    detect_anecdotes: bool,
     dispatch_id: str,
     report: Callable[[dict[str, object]], None],
-) -> AutoAdvanceAttempt | None:
-    """Only None permits the story key. A declined click is a final result."""
-    if confirmed_document is not None:
-        # Document playback confirms a fresh capture before publishing it as latest.
-        frame = confirmed_document
-    elif not isinstance(latest, CapturedDialogFrame):
-        return None
-    elif latest.layout_id == "map":
-        return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-    elif not latest.uses_click:
-        return None
-    elif not detect_anecdotes:
-        return AutoAdvanceAttempt(False, "layout-navigation-disabled")
-    else:
-        frame = latest
-
+    refusal: Callable[[], str | None],
+) -> AutoAdvanceAttempt:
     if not isinstance(target, WindowCaptureTarget):
         return AutoAdvanceAttempt(False, "layout-navigation-disabled")
     if not click_window_matches(target):
@@ -49,6 +33,7 @@ def advance_for_layout(
             frame.provenance,
             frame.continue_point,
             content_size=frame.canonical_image.size,
+            refusal=refusal,
         )
     report(
         {

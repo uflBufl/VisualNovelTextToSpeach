@@ -3,8 +3,7 @@
 import logging
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, ExitStack, nullcontext
-from dataclasses import replace
+from contextlib import AbstractContextManager
 from functools import partial
 from threading import Event
 from typing import Protocol, TypeGuard
@@ -30,8 +29,6 @@ from vntts.dialog_capture import (
     CapturedDialogFrame,
     report_runtime_error,
 )
-from vntts.games.reverse1999.advance import advance_for_layout
-from vntts.games.reverse1999.anecdote_reading import AnecdoteReading
 from vntts.history import DialogueHistory
 from vntts.history_playback import HistoryAudioPlayer
 from vntts.model_assets import ModelAssetManager
@@ -41,14 +38,11 @@ from vntts.ocr.result import OCRResult
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.profiles import GameProfileStore
-from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.announcements import ReadingSpeakerAnnouncements
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_diagnostics import ReadingAudioDiagnostics
 from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.audio_routing import ReadingAudioRouting
-from vntts.reading.auto_advance import DialogueAdvancer
-from vntts.reading.auto_advance_policy import auto_advance_allowed
 from vntts.reading.capture import CaptureTarget, ReadingCapture
 from vntts.reading.commands import LiveSessionCommands, ReadingCommandTarget
 from vntts.reading.commands import create_live_toggle as create_live_toggle
@@ -72,7 +66,6 @@ from vntts.reading.one_shot import DialogReadScheduler
 from vntts.reading.one_shot import (
     create_dialog_read_scheduler as create_dialog_read_scheduler,
 )
-from vntts.reading.pipeline.input import InputReport
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
 from vntts.reading.runtime_settings import ReadingRuntimeSettings
@@ -311,7 +304,6 @@ class AppController:
         self.navigation.load_plan()
         self.capture = ReadingCapture(self)
         self.capture_target = self.capture.create_target()
-        self.anecdotes = AnecdoteReading(self)
         self.scene = ReadingScene(self)
         self.ocr = ReadingOCR(self)
         self.uncertain_frame_recorder = self._create_uncertain_frame_recorder()
@@ -916,71 +908,6 @@ class AppController:
 
     def _resolve_voice_label(self, character: str) -> str:
         return str(resolve_voice_label(self.voice_router, character))
-
-    def _auto_advance_dialog(
-        self, *, focus_verified: bool = False, reports: ExitStack | None = None
-    ) -> bool | AutoAdvanceAttempt:
-        if (
-            not self.settings.auto_advance_enabled
-            or not auto_advance_allowed(
-                self.settings.capture_mode,
-                self.settings.live_sequence_mode,
-                read_screen_pages=self.settings.read_screen_pages,
-            )
-            or (not focus_verified and not self.capture.is_game_focused())
-        ):
-            return False
-        if focus_verified:
-            # SequenceAdvance already holds both locks and verified this request.
-            assert reports is not None
-            return self._send_advance_input(reports)
-        reader = self.live_reader
-        visual_guard = self.navigation.advance.visual_guard(reader)
-        with (
-            ExitStack() as reports,
-            reader.state_lock if reader is not None else nullcontext(),
-        ):
-            refusal = self.navigation.advance.refusal_locked(reader)
-            if refusal is not None:
-                return refusal
-            if reader is not self.live_reader or not visual_guard():
-                return AutoAdvanceAttempt(False, "visual-wait")
-            return replace(
-                self._send_advance_input(reports), retry=self._auto_advance_dialog
-            )
-
-    def _send_advance_input(
-        self, reports: ExitStack, *, document_frame: CapturedDialogFrame | None = None
-    ) -> AutoAdvanceAttempt:
-        reader = self.live_reader
-        report = InputReport(
-            self,
-            reader,
-            reports,
-            document=document_frame.document if document_frame is not None else None,
-        )
-        attempt = advance_for_layout(
-            reader.frames.latest.frame
-            if isinstance(reader, LiveDialogReader)
-            else None,
-            self.capture_target,
-            confirmed_document=document_frame,
-            detect_anecdotes=self.settings.detect_anecdotes,
-            dispatch_id=report.dispatch_id,
-            report=report,
-        )
-        if attempt is not None:
-            return attempt
-        advanced = DialogueAdvancer(
-            self.settings.auto_advance_key,
-            diagnostic_handler=report,
-            diagnostic_probe=report.before,
-        ).advance()
-        return AutoAdvanceAttempt(
-            bool(advanced),
-            "dispatched" if advanced else "dispatch-disabled",
-            report.dispatch_id,
-        )
 
     def _interrupt_speech(self) -> bool | None:
         stop = getattr(self.speech_backend, "stop", None)

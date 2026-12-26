@@ -23,6 +23,7 @@ from vntts.ocr.result import OCRResult
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.confirmation import PendingAdvance
+from vntts.reading.advance.input import InputRequest
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.anecdote_documents import visible_document
 from vntts.reading.dialogue import ChapterDialogue
@@ -89,7 +90,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_confirmation_requires_exact_result_and_completed_predecessor(self):
         label = "Choice Completed: New Seeds"
-        script = self.controller.anecdotes.script = anecdote_script(
+        script = self.controller.scene.anecdotes.script = anecdote_script(
             [
                 [10, 1, "aside", "", "", "", 0, ""],
                 [11, 1, "options", "", "", "options", 0, ""],
@@ -130,7 +131,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertFalse(select(row).navigation_allowed)
 
     def test_repeated_narration_dots_cannot_infer_a_second_transition(self):
-        self.controller.anecdotes.script = anecdote_script(
+        self.controller.scene.anecdotes.script = anecdote_script(
             [
                 [10, 1, "aside", "", "", "", 0, ""],
                 [11, 1, "aside", "", "", "pause", 0, ""],
@@ -147,7 +148,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         detected = ScreenTextDetection((dots,), anecdote="ellipsis")
         earlier = replace(dots, box=replace(dots.box, top=0.56))
         pair = replace(detected, lines=(earlier, dots))
-        match = self.controller.anecdotes.silent_reply
+        match = self.controller.scene.anecdotes.silent_reply
         self.assertIsNone(match(pair))
         self.assertIsNone(match(replace(detected, anecdote="narration")))
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
@@ -192,20 +193,20 @@ class AnecdoteActionsTest(unittest.TestCase):
         ]
         dots = TextLine(DialogRegion(0.35, 0.6, 0.02, 0.01), "...", 100)
         detected = ScreenTextDetection((dots,), anecdote="ellipsis")
-        match = self.controller.anecdotes.silent_reply
+        match = self.controller.scene.anecdotes.silent_reply
         language = {"title": "At home.", "pause": "..."}
         for other in ("...", "... wait", ""):
-            self.controller.anecdotes.script = anecdote_script(
+            self.controller.scene.anecdotes.script = anecdote_script(
                 rows, dict(language, other=other)
             )
             self.assertIsNone(match(detected))
         language["other"] = "Dawn breaks."
         option = [22, 2, "options", "", "", "choice", 0, ""]
-        self.controller.anecdotes.script = anecdote_script(
+        self.controller.scene.anecdotes.script = anecdote_script(
             rows[:-1] + [option, rows[-1]], language
         )
         self.assertIsNone(match(detected))
-        self.controller.anecdotes.script = anecdote_script(rows, language)
+        self.controller.scene.anecdotes.script = anecdote_script(rows, language)
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
         self.assertIsNone(tracker.canonical_line_id)
         self.assertIsNone(self.controller.dialogue_matcher.current_match)
@@ -239,7 +240,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
 
     def test_silent_step_requires_the_complete_scripted_reply_and_preceding_line(self):
-        self.controller.anecdotes.script = anecdote_script(
+        self.controller.scene.anecdotes.script = anecdote_script(
             [
                 [12, 1, "aside", "", "", "intro", 0, ""],
                 [13, 1, "control", "", "", "", 0, "2"],
@@ -255,7 +256,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         name = TextLine(DialogRegion(0.35, 0.4, 0.1, 0.03), "Ada", 98)
         reply = TextLine(DialogRegion(0.35, 0.45, 0.05, 0.03), '"...!"', 98)
         detected = ScreenTextDetection((name, reply), anecdote="dialogue")
-        match = self.controller.anecdotes.silent_reply
+        match = self.controller.scene.anecdotes.silent_reply
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:14")
         # A silent reply must still supply OCR evidence for the fresh click.
         controller = self.controller
@@ -316,8 +317,8 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.reader.reading_session.select(ReadingLayout("anecdote", "anecdote"))
         self.reader.active_generation = 1
         self.finish_entry(SpeechChunk(1, "Ada", "Look here.", line_id="line"))
-        self.controller.anecdotes.script = AnecdoteScript()
-        self.controller.anecdotes.script.hints = {"line": "Tap the map."}
+        self.controller.scene.anecdotes.script = AnecdoteScript()
+        self.controller.scene.anecdotes.script.hints = {"line": "Tap the map."}
         self.frame = CapturedDialogFrame(Image.new("RGB", (200, 80)), 0)
 
     def hold(self, frame):
@@ -333,7 +334,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             session.finish_part(replace(chunk, ordinal=1, anecdote=True))
 
     def test_invalidated_script_load_cannot_attach_the_old_script(self):
-        self.controller.anecdotes.script = None
+        self.controller.scene.anecdotes.script = None
 
         def load():
             self.controller.recognition.invalidate()
@@ -347,7 +348,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.assertRaises(OCRPreviewCancelled),
         ):
             self.hold(self.frame.as_pending("anecdote"))
-        self.assertIsNone(self.controller.anecdotes.script)
+        self.assertIsNone(self.controller.scene.anecdotes.script)
         self.assertFalse(self.playback.jobs)
 
     def test_stale_action_check_cannot_queue_a_hint(self):
@@ -357,7 +358,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
         with (
             patch.object(
-                self.controller.anecdotes,
+                self.controller.scene.anecdotes,
                 "_ordinary_story_resumed",
                 side_effect=resumed,
             ),
@@ -386,7 +387,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             speak_anecdote_hints=False
         )
         self.reader.advance.callback = Mock()
-        self.controller.anecdotes.script.hints.clear()
+        self.controller.scene.anecdotes.script.hints.clear()
         self.controller.reading_feedback.advance_changed("failed", 1, 1)
         self.assertIn(
             "highlighted object",
@@ -416,7 +417,7 @@ class AnecdoteActionsTest(unittest.TestCase):
                 self.finish_entry(completed)
                 self.assertIs(self.hold(dialogue), dialogue)
         self.ambiguous_heading()
-        self.controller.anecdotes.script.hints = {"second": "Tap the map."}
+        self.controller.scene.anecdotes.script.hints = {"second": "Tap the map."}
         self.assertIs(self.hold(dialogue), dialogue)
         self.assertFalse(self.playback.jobs)
 
@@ -454,7 +455,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertIsNone(self.controller.dialogue_matcher.current_match)
 
     def test_normal_typing_only_prompts_for_unknown_action_after_timeout(self):
-        self.controller.anecdotes.script.hints = {}
+        self.controller.scene.anecdotes.script.hints = {}
         self.reader.advance.confirmation.pending = PendingAdvance(
             1, dispatched_at=100.0
         )
@@ -494,10 +495,10 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_ambiguous_heading_only_suggests_a_unique_action_after_a_stall(self):
         self.ambiguous_heading()
-        self.controller.anecdotes.script.hints = {"second": "Swipe left."}
+        self.controller.scene.anecdotes.script.hints = {"second": "Swipe left."}
         self.controller.reading_feedback.advance_changed("dispatched", 1, 1)
         self.assertFalse(self.playback.jobs)
-        self.controller.anecdotes.notice(self.reader, 1, "interaction")
+        self.controller.scene.anecdotes.notice(self.reader, 1, "interaction")
         self.playback.run_next().result()
         self.assertEqual(
             self.announce.call_args.args[1], "Possible action. Swipe left."
@@ -507,11 +508,11 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_ambiguous_heading_never_guesses_between_conflicting_actions(self):
         self.ambiguous_heading()
-        self.controller.anecdotes.script.hints = {
+        self.controller.scene.anecdotes.script.hints = {
             "first": "Pick A.",
             "second": "Pick B.",
         }
-        self.controller.anecdotes.notice(self.reader, 1, "interaction")
+        self.controller.scene.anecdotes.notice(self.reader, 1, "interaction")
         self.playback.run_next().result()
         self.assertIn("highlighted object", self.announce.call_args.args[1])
 
@@ -524,7 +525,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             ],
             {},
         )
-        self.controller.anecdotes.script.hints = {
+        self.controller.scene.anecdotes.script.hints = {
             "second": next(iter(script.hints.values()))
         }
         for _ in range(2):
@@ -535,7 +536,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertIn("Open the letter", self.announce.call_args.args[1])
         self.assertFalse(self.playback.jobs)
         self.assertIsNone(self.reader.reading_session.tracker.canonical_line_id)
-        self.controller.anecdotes.script.hints.clear()
+        self.controller.scene.anecdotes.script.hints.clear()
         self.assertIs(self.hold(self.frame), self.frame)
 
     def test_open_document_requires_a_unique_heading_and_visible_body(self):
@@ -569,11 +570,11 @@ class AnecdoteActionsTest(unittest.TestCase):
         document = ReadingDocument(
             "one", "Letter", "Dear Ada,\n\nThe flowers look lovely this summer."
         )
-        self.controller.anecdotes.script.hints = {"second": "Open the letter."}
-        self.controller.anecdotes.script.documents_after = {"second": (document,)}
+        self.controller.scene.anecdotes.script.hints = {"second": "Open the letter."}
+        self.controller.scene.anecdotes.script.documents_after = {"second": (document,)}
         self.hold(self.frame)
         self.assertFalse(self.playback.jobs)
-        candidates = self.controller.anecdotes.pending_documents()
+        candidates = self.controller.scene.anecdotes.pending_documents()
         self.assertEqual(candidates, (document,))
         detector = Mock()
         detector.detect.return_value = ScreenTextDetection(
@@ -622,7 +623,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         body = "The roses behind the house are in bloom again."
         later = "I hope to hear from you in the spring."
         document = ReadingDocument("one", "Letter", f"{body}\n\n{later}")
-        self.controller.anecdotes.script.documents_after = {"line": (document,)}
+        self.controller.scene.anecdotes.script.documents_after = {"line": (document,)}
         image_frame = replace(self.frame, canonical_image=self.frame.image)
         title = TextLine(DialogRegion(0.3, 0.1, 0.2, 0.06), "Letter", 99)
         line = TextLine(DialogRegion(0.3, 0.2, 0.5, 0.06), body, 95)
@@ -634,7 +635,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             frame = self.controller.scene.select(
                 image_frame,
                 story_region=DialogRegion(0, 0, 1, 1),
-                documents=self.controller.anecdotes.pending_documents(),
+                documents=self.controller.scene.anecdotes.pending_documents(),
             )
             return self.hold(frame)
 
@@ -792,7 +793,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.reader.advance.callback.assert_not_called()
 
     def test_choice_notice_survives_timeout_without_suggesting_a_key(self):
-        self.controller.anecdotes.script.hints = {
+        self.controller.scene.anecdotes.script.hints = {
             "line": 'Select "Left" or "Right" in the game.'
         }
         completed = self.reader.playback.last_completed
@@ -838,7 +839,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             ],
             {"call": "Connect to caller"},
         )
-        self.controller.anecdotes.script = hints
+        self.controller.scene.anecdotes.script = hints
         self.reader.reading_session.tracker.canonical_line_id = next(iter(hints.hints))
         self.reader.speech.max_jobs = 1
         successor = SpeechChunk(2, "Ada", "Hello.")
@@ -888,7 +889,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_click_failure_never_falls_back_to_key(self):
         target = self.controller.capture_target = Mock(spec=WindowCaptureTarget)
-        target.window_title = "Reverse: 1999"
+        target.window_title = "Reverse"
         target.selected_window = None
         target.last_window = SimpleNamespace(title=" reverse: 1999 ")
         image = self.frame.image
@@ -909,29 +910,32 @@ class AnecdoteActionsTest(unittest.TestCase):
                     False, "click-window-list-unavailable", retryable=True
                 ),
             ) as click,
-            patch("vntts.controller.DialogueAdvancer") as key,
+            patch("vntts.reading.advance.input.DialogueAdvancer") as key,
             ExitStack() as reports,
         ):
-            attempt = self.controller._send_advance_input(reports)
+            request = InputRequest(
+                reports, self.reader, self.controller.capture_target, lambda: None
+            )
+            attempt = self.controller.navigation.advance.input(request)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-window-list-unavailable")
             self.assertTrue(attempt.retryable_before_dispatch)
             click.assert_called_once()
             target.selected_window = SimpleNamespace(title="Another window")
-            attempt = self.controller._send_advance_input(reports)
+            attempt = self.controller.navigation.advance.input(request)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-game-window-mismatch")
             target.selected_window.title = "Reverse: 1999"
             self.reader.frames.latest = FrameSnapshot(
                 replace(self.reader.frames.latest.frame, provenance=None)
             )
-            attempt = self.controller._send_advance_input(reports)
+            attempt = self.controller.navigation.advance.input(request)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "click-incomplete-frame")
             self.controller.settings = self.controller.settings.updated(
                 detect_anecdotes=False
             )
-            attempt = self.controller._send_advance_input(reports)
+            attempt = self.controller.navigation.advance.input(request)
             self.assertFalse(attempt)
             self.assertEqual(attempt.reason, "layout-navigation-disabled")
             click.assert_called_once()
@@ -939,6 +943,6 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.reader.frames.latest = FrameSnapshot(
                 replace(self.frame, layout_kind="dialogue")
             )
-            self.assertTrue(self.controller._send_advance_input(reports))
+            self.assertTrue(self.controller.navigation.advance.input(request))
             key.return_value.advance.assert_called_once_with()
             click.assert_called_once()

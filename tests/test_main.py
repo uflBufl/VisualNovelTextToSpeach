@@ -66,6 +66,7 @@ from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
@@ -3422,8 +3423,8 @@ class MainTest(unittest.TestCase):
         )
         self.assertEqual(controller.get_live_sequence_status().actual_audio_route, "-")
         self.assertIsNone(controller.navigation.advance.callback())
-        with patch("vntts.controller.DialogueAdvancer") as advancer:
-            self.assertFalse(controller._auto_advance_dialog())
+        with patch("vntts.reading.advance.input.DialogueAdvancer") as advancer:
+            self.assertFalse(controller.navigation.advance.dialogue())
         advancer.assert_not_called()
         live_backend = Mock()
         live_backend.name = "typed-test"
@@ -3503,7 +3504,7 @@ class MainTest(unittest.TestCase):
             "canonical-line-integrity-failed",
         )
 
-    def _sequence_controller(self):
+    def _sequence_controller(self, *, capture_mode="screen"):
         lines = tuple(
             ChapterDialogue(
                 f"reverse1999:1:{index}",
@@ -3527,6 +3528,7 @@ class MainTest(unittest.TestCase):
                 story_index="story.jsonl",
                 live_sequence_plan="plan.json",
                 live_sequence_mode="audio-auto",
+                capture_mode=capture_mode,
             ),
             tts_factory=Mock(),
             dialogue_matcher=DialogueMatcher(lines),
@@ -3593,7 +3595,9 @@ class MainTest(unittest.TestCase):
     def test_sequence_dispatch_rechecks_controls_after_the_reader_visual_gate(self):
         for barrier in ("uncertain", "clear", "pause", "stop", "shutdown", "new-frame"):
             with self.subTest(barrier=barrier):
-                controller, _lines, _pipeline = self._sequence_controller()
+                controller, _lines, _pipeline = self._sequence_controller(
+                    capture_mode="window"
+                )
                 reader = self._sequence_reader(controller)
                 reader.active_generation = 1
                 reader.frames.latest = reader.frames.routed = FrameSnapshot(
@@ -3606,7 +3610,9 @@ class MainTest(unittest.TestCase):
                 cursor.finish_playback()
                 lease = SequenceEventLease("event-1", cursor.occurrence_id)
                 controller.navigation.terminal_routes[lease] = "generated"
-                controller._auto_advance_dialog = Mock(return_value=True)
+                controller.navigation.advance.input = Mock(
+                    return_value=AutoAdvanceAttempt(True, "dispatched")
+                )
 
                 def focus_with_intervening_control():
                     if barrier == "uncertain":
@@ -3637,12 +3643,12 @@ class MainTest(unittest.TestCase):
                     if barrier in {"uncertain", "new-frame"}
                     else "reading-control-barrier",
                 )
-                controller._auto_advance_dialog.assert_not_called()
+                controller.navigation.advance.input.assert_not_called()
                 self.assertNotIn(lease, controller.navigation.advance_leases)
                 self.assertEqual(cursor.state, StoryCursorState.LOCKED)
 
     def _ready_for_sequence_advance(self):
-        controller, _lines, _pipeline = self._sequence_controller()
+        controller, _lines, _pipeline = self._sequence_controller(capture_mode="window")
         reader = self._sequence_reader(controller)
         reader.active_generation = 1
         reader.frames.latest = reader.frames.routed = FrameSnapshot(
@@ -3655,7 +3661,9 @@ class MainTest(unittest.TestCase):
         cursor.finish_playback()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
         controller.navigation.terminal_routes[lease] = "generated"
-        controller._auto_advance_dialog = Mock(return_value=True)
+        controller.navigation.advance.input = Mock(
+            return_value=AutoAdvanceAttempt(True, "dispatched")
+        )
         controller.capture.is_game_focused = lambda: True
         return controller, cursor, lease
 
@@ -3670,7 +3678,22 @@ class MainTest(unittest.TestCase):
                 attempt = controller.navigation.advance.dispatch()
                 self.assertTrue(attempt.dispatched)
                 self.assertIsNone(attempt.retry)
-                controller._auto_advance_dialog.assert_called_once()
+                controller.navigation.advance.input.assert_called_once()
+
+    def test_retry_cannot_use_permission_revoked_during_the_focus_probe(self):
+        controller, cursor, _lease = self._ready_for_sequence_advance()
+        attempt = controller.navigation.advance.dispatch()
+
+        def revoke_retry():
+            controller.navigation.revoke_dispatch()
+            return True
+
+        controller.capture.is_game_focused = revoke_retry
+        retry = attempt.retry()
+        self.assertFalse(retry.dispatched)
+        self.assertEqual(retry.reason, "dispatch-lease-not-current")
+        self.assertEqual(cursor.state, StoryCursorState.WAITING_TRANSITION)
+        controller.navigation.advance.input.assert_called_once()
 
     def test_retry_reuses_one_sequence_transition_and_rejects_a_new_occurrence(self):
         controller, cursor, lease = self._ready_for_sequence_advance()
@@ -3687,10 +3710,10 @@ class MainTest(unittest.TestCase):
         controller.navigation.terminal_routes[new_lease] = "generated"
         self.assertTrue(controller.navigation.advance.dispatch().dispatched)
         self.assertFalse(attempt.retry().dispatched)
-        self.assertEqual(controller._auto_advance_dialog.call_count, 3)
+        self.assertEqual(controller.navigation.advance.input.call_count, 3)
 
     def test_sequence_final_dispatch_accepts_equivalent_frame_offset_after_focus(self):
-        controller, _lines, _pipeline = self._sequence_controller()
+        controller, _lines, _pipeline = self._sequence_controller(capture_mode="window")
         reader = self._sequence_reader(controller)
         reader.active_generation = 1
         reader.frames.latest = reader.frames.routed = FrameSnapshot(
@@ -3704,7 +3727,9 @@ class MainTest(unittest.TestCase):
         controller.navigation.terminal_routes[
             SequenceEventLease("event-1", cursor.occurrence_id)
         ] = "generated"
-        controller._auto_advance_dialog = Mock(return_value=True)
+        controller.navigation.advance.input = Mock(
+            return_value=AutoAdvanceAttempt(True, "dispatched")
+        )
 
         def focus_with_equivalent_capture():
             reader.frames.latest = replace(
@@ -3722,9 +3747,7 @@ class MainTest(unittest.TestCase):
         reader.frame_equivalent.assert_called_once_with(
             reader.frames.routed.frame, reader.frames.latest.frame
         )
-        controller._auto_advance_dialog.assert_called_once_with(
-            focus_verified=True, reports=ANY
-        )
+        controller.navigation.advance.input.assert_called_once_with(ANY)
 
     def test_ordinary_final_dispatch_rechecks_changed_and_equivalent_frames(self):
         for equivalent in (False, True):
@@ -3750,8 +3773,8 @@ class MainTest(unittest.TestCase):
                     return True
 
                 controller.capture.is_game_focused = capture_before_dispatch
-                with patch("vntts.controller.DialogueAdvancer") as advancer:
-                    attempt = controller._auto_advance_dialog()
+                with patch("vntts.reading.advance.input.DialogueAdvancer") as advancer:
+                    attempt = controller.navigation.advance.dialogue()
                 self.assertEqual(bool(attempt), equivalent)
                 self.assertEqual(
                     advancer.return_value.advance.call_count, int(equivalent)
@@ -3762,7 +3785,7 @@ class MainTest(unittest.TestCase):
     def test_uncertain_canonical_occurrence_rechecks_then_advances_without_replay(self):
         from tests.reading.test_live import ManualTimerScheduler
 
-        controller, lines, _pipeline = self._sequence_controller()
+        controller, lines, _pipeline = self._sequence_controller(capture_mode="window")
         line = lines[0]
         tracker = IncrementalDialogTracker()
         chunk = tracker.observe_canonical(line.speaker, line.text, line.line_id)[0]
@@ -3784,7 +3807,9 @@ class MainTest(unittest.TestCase):
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
         controller.navigation.terminal_routes[lease] = "generated"
         controller.capture.is_game_focused = Mock(return_value=True)
-        controller._auto_advance_dialog = Mock(return_value=True)
+        controller.navigation.advance.input = Mock(
+            return_value=AutoAdvanceAttempt(True, "dispatched")
+        )
         stopped_worker = Event()
 
         def recognize(_frame):
@@ -3805,7 +3830,7 @@ class MainTest(unittest.TestCase):
             self.assertIs(reader.advance.timers.current, timer)
             timer.fire()
             self.assertEqual(reader.advance.frame_request.generation, chunk.generation)
-            controller._auto_advance_dialog.assert_not_called()
+            controller.navigation.advance.input.assert_not_called()
             self.assertEqual(
                 controller.navigation.transitions.ocr_purpose(),
                 "current-canonical-recheck",
@@ -3814,7 +3839,7 @@ class MainTest(unittest.TestCase):
             self.assertFalse(reader.frames.uncertain)
             self.assertEqual(reader.active_generation, chunk.generation)
             self.assertIsNone(reader.advance.timers.current)
-            controller._auto_advance_dialog.assert_not_called()
+            controller.navigation.advance.input.assert_not_called()
             reader.frames.latest = replace(
                 reader.frames.latest,
                 frame=object(),
@@ -3825,9 +3850,7 @@ class MainTest(unittest.TestCase):
             reader.ocr.run(stopped_worker)
 
         reader.speech_executor.submit.assert_not_called()
-        controller._auto_advance_dialog.assert_called_once_with(
-            focus_verified=True, reports=ANY
-        )
+        controller.navigation.advance.input.assert_called_once_with(ANY)
         self.assertIn(lease, controller.navigation.advance_leases)
         self.assertEqual(cursor.state, StoryCursorState.WAITING_TRANSITION)
         reader.report_error.assert_not_called()
@@ -4954,7 +4977,9 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
         controller.capture_target.is_focused.return_value = True
         controller._offer_unknown_speaker_mapping = Mock(return_value=False)
-        controller._auto_advance_dialog = Mock(return_value=True)
+        controller.navigation.advance.input = Mock(
+            return_value=AutoAdvanceAttempt(True, "dispatched")
+        )
         self._complete_sequence_event(controller, "event-1")
 
         callback = controller.navigation.advance.callback()
@@ -4965,9 +4990,7 @@ class MainTest(unittest.TestCase):
             StoryCursorState.WAITING_TRANSITION,
         )
         self.assertFalse(callback())
-        controller._auto_advance_dialog.assert_called_once_with(
-            focus_verified=True, reports=ANY
-        )
+        controller.navigation.advance.input.assert_called_once_with(ANY)
         self.assertEqual(pipeline[-1][0][0], "sequence-key-dispatch-authorized")
 
         self.assertFalse(
@@ -5008,14 +5031,14 @@ class MainTest(unittest.TestCase):
         self._complete_sequence_event(controller, "event-1")
         controller.capture_target = Mock()
         controller.capture_target.is_focused.return_value = False
-        controller._auto_advance_dialog.reset_mock()
+        controller.navigation.advance.input.reset_mock()
 
         refusal = callback()
 
         self.assertFalse(refusal)
         self.assertEqual(refusal.reason, "focus-wait")
         controller.capture_target.is_focused.assert_called_once_with()
-        controller._auto_advance_dialog.assert_not_called()
+        controller.navigation.advance.input.assert_not_called()
 
     def test_symbols_route_once_and_respect_manual_advance(self):
         image = Image.new("RGB", (200, 80), "#202020")
@@ -5052,7 +5075,9 @@ class MainTest(unittest.TestCase):
                 controller.live_reader.state_lock = RLock()
                 controller.capture_target = Mock()
                 controller.capture_target.is_focused.return_value = True
-                controller._auto_advance_dialog = Mock(return_value=True)
+                controller.navigation.advance.input = Mock(
+                    return_value=AutoAdvanceAttempt(True, "dispatched")
+                )
                 self._complete_sequence_event(controller, "event-1")
 
                 self.assertEqual(
@@ -5075,11 +5100,11 @@ class MainTest(unittest.TestCase):
                 if mode == "audio-auto":
                     self.assertTrue(callback())
                     self.assertFalse(callback())
-                    controller._auto_advance_dialog.assert_called_once()
+                    controller.navigation.advance.input.assert_called_once()
                 else:
                     self.assertIsNone(callback)
                     self.assertFalse(controller.navigation.advance.dispatch())
-                    controller._auto_advance_dialog.assert_not_called()
+                    controller.navigation.advance.input.assert_not_called()
 
     def test_sequence_audio_auto_confirms_unique_immediate_silent_ellipsis(self):
         rows = [
@@ -5336,7 +5361,9 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
         controller.capture_target.is_focused.return_value = True
         controller._offer_unknown_speaker_mapping = Mock(return_value=False)
-        controller._auto_advance_dialog = Mock(return_value=True)
+        controller.navigation.advance.input = Mock(
+            return_value=AutoAdvanceAttempt(True, "dispatched")
+        )
         controller.navigation.cursor.anchor_event("event-1")
         controller.navigation.cursor.begin_playback()
         controller.navigation.cursor.finish_playback()
@@ -5984,7 +6011,9 @@ class MainTest(unittest.TestCase):
             "queue-cleared",
         ):
             with self.subTest(condition=condition):
-                controller, lines, _pipeline = self._sequence_controller()
+                controller, lines, _pipeline = self._sequence_controller(
+                    capture_mode="window"
+                )
                 backend = GeneratedAudioFallbackBackend(
                     Mock(),
                     Mock(),
@@ -6008,7 +6037,9 @@ class MainTest(unittest.TestCase):
                 lease = SequenceEventLease("event-1", cursor.occurrence_id)
                 controller.navigation.terminal_routes[lease] = "generated"
                 controller.capture.is_game_focused = Mock(return_value=True)
-                controller._auto_advance_dialog = Mock(return_value=True)
+                controller.navigation.advance.input = Mock(
+                    return_value=AutoAdvanceAttempt(True, "dispatched")
+                )
                 controller.live_reader.state_lock = RLock()
                 self.assertTrue(controller.navigation.advance.dispatch())
                 self.assertEqual(controller.navigation.prefix_dispatch_lease, lease)
@@ -8629,8 +8660,8 @@ class MainTest(unittest.TestCase):
             status_handler=statuses.append,
         )
 
-        with patch("vntts.controller.DialogueAdvancer") as advancer:
-            self.assertTrue(controller._auto_advance_dialog())
+        with patch("vntts.reading.advance.input.DialogueAdvancer") as advancer:
+            self.assertTrue(controller.navigation.advance.dialogue())
 
         advancer.return_value.advance.assert_called_once_with()
         self.assertEqual(statuses, [])
@@ -8650,8 +8681,8 @@ class MainTest(unittest.TestCase):
     def test_screen_capture_never_authorizes_auto_advance(self):
         controller = AppController(AppSettings(auto_advance_enabled=True))
 
-        with patch("vntts.controller.DialogueAdvancer") as advancer:
-            self.assertFalse(controller._auto_advance_dialog())
+        with patch("vntts.reading.advance.input.DialogueAdvancer") as advancer:
+            self.assertFalse(controller.navigation.advance.dialogue())
 
         advancer.assert_not_called()
 

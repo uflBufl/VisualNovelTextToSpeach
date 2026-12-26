@@ -82,8 +82,10 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                     ("screen", None), self.region, None, self.story
                 ),
             ),
-            patch.object(self.controller.anecdotes, "pending_documents") as documents,
-            patch.object(self.controller.anecdotes, "hold_action") as hold,
+            patch.object(
+                self.controller.scene.anecdotes, "pending_documents"
+            ) as documents,
+            patch.object(self.controller.scene.anecdotes, "hold_action") as hold,
         ):
             caption = self.controller.capture.live_frame()
             dialogue = self.controller.capture.live_frame()
@@ -542,7 +544,9 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
 
                 self.worker.detect.side_effect = detect
                 with (
-                    patch.object(self.controller.anecdotes, "silent_reply") as silent,
+                    patch.object(
+                        self.controller.scene.anecdotes, "silent_reply"
+                    ) as silent,
                     patch.object(DialogueMatcher, "matching_snapshot") as snapshot,
                     self.assertRaises(OCRPreviewCancelled),
                 ):
@@ -617,7 +621,9 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
 
                 with (
                     patch.object(
-                        self.controller.anecdotes, "silent_reply", side_effect=reply
+                        self.controller.scene.anecdotes,
+                        "silent_reply",
+                        side_effect=reply,
                     ),
                     self.assertRaises(OCRPreviewCancelled),
                 ):
@@ -645,7 +651,9 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
 
                     with (
                         patch.object(
-                            self.controller.anecdotes, "silent_reply", side_effect=reply
+                            self.controller.scene.anecdotes,
+                            "silent_reply",
+                            side_effect=reply,
                         ) as silent,
                         patch.object(self.matcher, "matching_snapshot") as snapshot,
                     ):

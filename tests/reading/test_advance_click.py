@@ -407,6 +407,13 @@ class AdvanceClickTest(unittest.TestCase):
 
         quartz.CGEventPost.assert_not_called()
 
+    def test_macos_does_not_press_when_the_reader_changes_after_hover(self):
+        target, quartz = self._use_macos()
+        current = Mock(side_effect=[None, "reading-control-barrier"])
+        result = click_continue(target, self.provenance, (0.5, 0.75), refusal=current)
+        self.assertEqual(result, ClickContinueResult(False, "reading-control-barrier"))
+        quartz.CGEventPost.assert_called_once_with(0, "move")
+
     def test_macos_refuses_if_focus_changes_after_hover(self):
         target, quartz = self._use_macos()
         target.backend.get_foreground_process_id.side_effect = [
@@ -568,6 +575,20 @@ class AdvanceClickTest(unittest.TestCase):
             [message.args[1] for message in user32.PostMessageW.call_args_list],
             [0x0201, 0x0202],
         )
+
+    def test_windows_skips_both_messages_if_the_request_changed_during_hit_testing(
+        self,
+    ):
+        target, user32 = self._use_windows()
+        result = click_continue(
+            target,
+            self.provenance,
+            (0.5, 0.75),
+            refusal=lambda: "reading-control-barrier",
+        )
+        self.assertEqual(result, ClickContinueResult(False, "reading-control-barrier"))
+        user32.WindowFromPoint.assert_called_once()
+        user32.PostMessageW.assert_not_called()
 
     def test_windows_does_not_release_after_rejected_press(self):
         target, user32 = self._use_windows()

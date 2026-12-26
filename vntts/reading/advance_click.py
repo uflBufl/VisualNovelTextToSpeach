@@ -3,6 +3,7 @@
 import ctypes
 import logging
 import sys
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass, replace
 from typing import Any
@@ -34,6 +35,7 @@ def click_continue(
     point: tuple[float, float],
     *,
     content_size: tuple[int, int] | None = None,
+    refusal: Callable[[], str | None] | None = None,
 ) -> ClickContinueResult:
     """Send one left click at a normalized point in the frame's canonical content."""
     if sys.platform not in ("darwin", "win32"):
@@ -107,9 +109,9 @@ def click_continue(
     try:
         if isinstance(native_backend, Win32WindowBackend):
             return _click_windows(
-                native_backend, current, geometry, point, content_size
+                native_backend, current, geometry, point, content_size, refusal
             )
-        return _click_macos(native_backend, current, geometry, point)
+        return _click_macos(native_backend, current, geometry, point, refusal)
     except Exception:
         _LOG.debug("Continue click failed", exc_info=True)
         return ClickContinueResult(False, "click-native-error")
@@ -120,6 +122,7 @@ def _click_macos(
     window: WindowInfo,
     geometry: WindowGeometry,
     point: tuple[float, float],
+    input_refusal: Callable[[], str | None] | None,
 ) -> ClickContinueResult:
     from ApplicationServices import AXIsProcessTrusted
 
@@ -159,6 +162,8 @@ def _click_macos(
     refusal = _macos_hit_refusal(backend, window, geometry, location)
     if refusal is not None:
         return refusal
+    if input_refusal is not None and (reason := input_refusal()):
+        return ClickContinueResult(False, reason)
     tap = quartz.kCGHIDEventTap
     # Games can use pointer motion to update which control receives the click.
     try:
@@ -176,6 +181,8 @@ def _click_macos(
             False, "click-button-held-after-hover", retryable=True
         )
 
+    if input_refusal is not None and (reason := input_refusal()):
+        return ClickContinueResult(False, reason)
     # A post can fail after submitting an event. Release the button but do not retry.
     posting = "mouse-down"
     try:
@@ -366,6 +373,7 @@ def _click_windows(
     geometry: WindowGeometry,
     point: tuple[float, float],
     content_size: tuple[int, int] | None,
+    input_refusal: Callable[[], str | None] | None,
 ) -> ClickContinueResult:
     handle = window.handle
     dwm = getattr(ctypes, "WinDLL")("dwmapi", use_last_error=True)
@@ -423,6 +431,8 @@ def _click_windows(
     physical_button = vk_rbutton if system_metric(sm_swapbutton) else vk_lbutton
     if key_state(physical_button) & 0x8000:
         return ClickContinueResult(False, "click-button-held", retryable=True)
+    if input_refusal is not None and (reason := input_refusal()):
+        return ClickContinueResult(False, reason)
     # Target the HWND directly and preserve the user's physical pointer position.
     coordinates = (y << 16) | x
     wm_lbuttondown, wm_lbuttonup = 0x0201, 0x0202

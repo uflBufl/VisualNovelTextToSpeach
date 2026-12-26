@@ -190,7 +190,7 @@ class ReadingRuntimeSettings:
         # Preserve the detection worker, including a reading request's warm-up.
         if not target.run_while_current(app.ocr.retry_scene):
             return False
-        app.anecdotes.script = None
+        app.scene.reset()
         reader = target.reader
         if reader is None:
             return None

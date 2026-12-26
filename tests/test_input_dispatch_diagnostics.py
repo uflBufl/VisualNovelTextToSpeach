@@ -1,16 +1,21 @@
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID
 
+from PIL import Image
 from pynput import keyboard
 
 from tests import test_controller_transition_observation as sequence_fixtures
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
+from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
+from vntts.dialog_capture import CapturedDialogFrame
 from vntts.reading.auto_advance import DialogueAdvancer
+from vntts.reading.frames import FrameSnapshot
 from vntts.settings import AppSettings
 from vntts.support import GenerationTimelineLog
 
@@ -73,14 +78,14 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             input_focus_snapshot=snapshot, is_focused=lambda: True
         )
         controller.live_reader = harness.reader
-        harness.reader.advance.callback = controller._auto_advance_dialog
+        harness.reader.advance.callback = controller.navigation.advance.dialogue
         harness.reader.pipeline.handler = record
         with (
             patch(
                 "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
-            patch("vntts.controller.DialogueAdvancer", side_effect=advancer),
+            patch("vntts.reading.advance.input.DialogueAdvancer", side_effect=advancer),
         ):
             harness.start()
             try:
@@ -126,6 +131,102 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
                 in {"key-input", "key-dispatch", "confirmed-next-dialogue"}
             ]
             self.assertEqual({e["dispatch_id"] for e in stored}, ids)
+            self.assertEqual(harness.errors, [])
+
+    def test_lost_focus_before_key_down_waits_for_a_new_frame_and_sends_once(self):
+        with self.ordinary() as (controller, harness, events, keys, _):
+            target = controller.capture_target
+            snapshot = target.input_focus_snapshot
+            target.input_focus_snapshot = lambda: {"focused": False}
+            harness.fire_advance()
+            self.assertEqual(keys, [])
+            self.assertFalse(harness.reader.advance.confirm_pending())
+            self.assertTrue(
+                any(state == "focus-wait" for state, _, _ in harness.states)
+            )
+            blocked = next(data for stage, _, data in events if stage == "key-input")
+            self.assertFalse(blocked["before_focused"])
+            self.assertFalse(blocked["success"])
+            self.assertNotIn("press_started_monotonic", blocked)
+            self.assertNotIn("release_started_monotonic", blocked)
+            target.input_focus_snapshot = snapshot
+            # The delay already expired. Only a fresh OCR observation is missing.
+            self.assertIsNotNone(harness.reader.advance.frame_request)
+            self.assertFalse(harness.timer_scheduler.pending("request"))
+            frame = harness.reader.frames.latest.frame
+            harness.push(frame["character"], frame["text"], background="refocused")
+            self.assertEqual(
+                keys, [("press", keyboard.Key.enter), ("release", keyboard.Key.enter)]
+            )
+            self.assertTrue(harness.reader.advance.confirm_pending())
+            self.assertEqual(harness.errors, [])
+
+    def test_final_focus_snapshot_cannot_transfer_permission_to_a_new_target(self):
+        with self.ordinary() as (controller, harness, _, keys, _):
+
+            def reselect():
+                controller.capture_target = SimpleNamespace(is_focused=lambda: True)
+                return {"focused": True}
+
+            controller.capture_target.input_focus_snapshot = reselect
+            harness.fire_advance()
+            self.assertEqual(keys, [])
+            self.assertFalse(harness.reader.advance.confirm_pending())
+            self.assertEqual(harness.errors, [])
+
+    def test_title_lookup_must_still_resolve_the_original_window_at_key_down(self):
+        first = WindowInfo(11, "Game", 1)
+        other = WindowInfo(22, "Game", 1)
+        for final in (first, other, None):
+            with (
+                self.subTest(final=final),
+                self.ordinary() as (controller, harness, _, keys, _),
+            ):
+                backend = Mock()
+                backend.list_windows.side_effect = [[first], [other] if final else []]
+                backend.get_window.return_value = first if final == first else None
+                backend.get_foreground_handle.side_effect = [
+                    first.handle,
+                    final.handle if final else 0,
+                    0,
+                ]
+                controller.capture_target = WindowCaptureTarget("Game", backend)
+                harness.fire_advance()
+                self.assertEqual(bool(keys), final == first)
+                self.assertEqual(
+                    harness.reader.advance.confirm_pending(), final == first
+                )
+                self.assertEqual(harness.errors, [])
+
+    def test_equivalent_text_in_a_different_window_does_not_authorize_a_press(self):
+        with self.ordinary() as (controller, harness, _, keys, _):
+            window = WindowInfo(22, "Game", 1)
+            backend = Mock()
+            backend.get_window.return_value = window
+            backend.get_foreground_handle.return_value = window.handle
+            target = controller.capture_target = WindowCaptureTarget("Game", backend)
+            target.bind_window(window)
+            reader = harness.reader
+            reader.frame_equivalent = lambda _a, _b: True
+
+            def captured(handle):
+                return FrameSnapshot(
+                    CapturedDialogFrame(
+                        Image.new("RGB", (32, 24)),
+                        1.0,
+                        provenance=SimpleNamespace(
+                            window_id=handle, owner_pid=window.process_id
+                        ),
+                    ),
+                    visible=True,
+                )
+
+            for routed, latest in ((11, 22), (22, 11)):
+                reader.frames.routed = captured(routed)
+                reader.frames.latest = captured(latest)
+                result = controller.navigation.advance.dialogue()
+                self.assertEqual(result.reason, "reading-control-barrier")
+            self.assertEqual(keys, [])
             self.assertEqual(harness.errors, [])
 
     def test_confirmation_keeps_dispatch_when_a_new_line_listener_resets_advance(self):
@@ -263,7 +364,9 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
 
             return SimpleNamespace(advance=advance)
 
-        with patch("vntts.controller.DialogueAdvancer", side_effect=construct):
+        with patch(
+            "vntts.reading.advance.input.DialogueAdvancer", side_effect=construct
+        ):
             outcome = controller.navigation.advance.dispatch()
         self.assertTrue(outcome)
         matching = [

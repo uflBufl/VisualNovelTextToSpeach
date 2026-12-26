@@ -297,7 +297,7 @@ class RuntimeLifecycleComponent:
     def _finish_shutdown(self, *, reader_stop_confirmed: bool) -> None:
         controller = self.controller
         self._shutdown_executors(wait=True)
-        controller.anecdotes.script = None
+        controller.scene.reset()
         if reader_stop_confirmed and self._stop_backend():
             controller.live_reader = None
             controller.shutdown_complete.set()

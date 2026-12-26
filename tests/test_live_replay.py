@@ -18,9 +18,11 @@ from vntts_artifacts.generated_audio import text_sha256, write_generated_audio_m
 from vntts_artifacts.live_sequence import write_live_sequence_plan
 
 from tests.ocr import test_adaptive as ocr_fixtures
+from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from tests.replay_fixtures import write_sequence_replay_corpus
 from tests.story_fixtures import write_verified_source_story
 from tests.symlink_support import symlink_or_skip
+from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.live_replay import (
     LiveReplayRunner,
@@ -41,6 +43,7 @@ from vntts.live_replay_capture import LiveReplayCaptureSession
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.settings import AppSettings
 
 
 class LiveReplayTest(unittest.TestCase):
@@ -803,6 +806,12 @@ class LiveReplayTest(unittest.TestCase):
         )
 
     def test_tracked_sequence_rollout_corpora_pass(self):
+        native_input = self.enterContext(
+            patch(
+                "vntts.reading.advance.dispatch.send_input",
+                side_effect=AssertionError("Replay must not control a real window"),
+            )
+        )
         root = Path(__file__).resolve().parents[1] / "samples"
         reports = []
         for corpus_name in (
@@ -817,6 +826,7 @@ class LiveReplayTest(unittest.TestCase):
                 interval_seconds=0.002,
                 timeout_seconds=30,
             ).run()
+            native_input.assert_not_called()
             reports.append(report)
             recognized_dialogues = {
                 frame["dialogue_index"]
@@ -1255,6 +1265,51 @@ class LiveReplayTest(unittest.TestCase):
         )
         self.assertEqual(report["advance_requests"], 2)
 
+    def test_shadow_input_releases_reader_until_the_last_frame_is_consumed(self):
+        with TemporaryDirectory() as directory:
+            corpus = load_live_replay_corpus(self.create_corpus(directory))
+        source = ReplayFrameSource(corpus.dialogue)
+        controller = AppController(
+            AppSettings(
+                capture_mode="window",
+                live_sequence_mode="shadow",
+                auto_advance_enabled=True,
+            ),
+            capture_target_factory=lambda _title: source,
+        )
+        controller.navigation.advance.input = source.dispatch_input
+        harness = AutoAdvanceFakeFrameHarness()
+        reader = controller.live_reader = harness.reader
+        reader.advance.callback = controller.navigation.advance.callback()
+        reader.advance.require_visible = False
+        with (
+            patch(
+                "vntts.reading.advance.timers.Timer",
+                side_effect=harness.timer_scheduler.create,
+            ),
+            patch.object(
+                source.condition,
+                "wait",
+                side_effect=AssertionError("waiting under reader lock"),
+            ),
+        ):
+            harness.start()
+            try:
+                source.acknowledge(source.capture())
+                harness.prepare_ready_dialogue()
+                harness.finish_playback()
+                harness.timer_scheduler.fire_next("request")
+                self.assertEqual(source.advance_requests, 0)
+                self.assertIsNone(reader.advance.failed_generation)
+                self.assertEqual(harness.errors, [])
+                source.acknowledge(source.capture())
+                harness.timer_scheduler.fire_next("request")
+                self.assertEqual(source.advance_requests, 1)
+                self.assertEqual(source.dialogue_index, 1)
+                self.assertEqual(harness.errors, [])
+            finally:
+                harness.stop()
+
     def test_advance_waits_until_every_declared_frame_is_acknowledged(self):
         with TemporaryDirectory() as temporary_directory:
             corpus = load_live_replay_corpus(self.create_corpus(temporary_directory))
@@ -1439,7 +1494,7 @@ class LiveReplayTest(unittest.TestCase):
 
             with (
                 patch("vntts.live_replay.ReplayFrameSource.stop", stop_frames),
-                patch("vntts.live_replay.ReplayAppController.shutdown", shutdown),
+                patch("vntts.live_replay.AppController.shutdown", shutdown),
                 patch("vntts.live_replay.LiveDialogReader", return_value=Mock()),
                 patch(
                     "vntts.live_replay.ThreadPoolExecutor",

@@ -165,7 +165,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
 
         with (
             patch("vntts.reading.advance.timers.Timer"),
-            patch("vntts.controller.DialogueAdvancer") as advancer,
+            patch("vntts.reading.advance.input.DialogueAdvancer") as advancer,
         ):
             advancer.return_value.advance.return_value = True
             self.assertEqual(

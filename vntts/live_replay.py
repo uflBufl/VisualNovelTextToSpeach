@@ -54,6 +54,8 @@ from vntts.numeric_values import optional_finite_number
 from vntts.ocr.regions import DialogRegion, OCRRegions
 from vntts.ocr.result import OCRResult
 from vntts.path_safety import ensure_separate_output, open_regular_candidate
+from vntts.reading.advance.input import InputRequest
+from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import AudioRouteTrace, RouteDecision, SourceAudioRoute
 from vntts.reading.dialogue import ChapterDialogue
@@ -482,6 +484,18 @@ class ReplayFrameSource:
     def advance(self) -> bool:
         return self._advance(manual=False)
 
+    def dispatch_input(self, _request: InputRequest) -> AutoAdvanceAttempt:
+        """Capture needs the reader lock held by dispatch to publish the next frame."""
+        with self.condition:
+            if (
+                not self.stopped
+                and not self.completed.is_set()
+                and not self._current_dialogue_consumed()
+            ):
+                return AutoAdvanceAttempt(False, "visual-wait")
+            sent = self._advance_locked(manual=False)
+        return AutoAdvanceAttempt(sent, "dispatched" if sent else "dispatch-disabled")
+
     def manual_advance(self) -> bool:
         return self._advance(manual=True)
 
@@ -502,18 +516,21 @@ class ReplayFrameSource:
                 return False
             while not self._current_dialogue_consumed() and not self.stopped:
                 self.condition.wait()
-            if self.stopped or self.completed.is_set():
-                return False
-            if manual:
-                self.manual_advance_requests += 1
-            else:
-                self.advance_requests += 1
-            if self.dialogue_index + 1 >= len(self.dialogue):
-                self.completed.set()
-                return False
-            self.dialogue_index += 1
-            self.frame_index = 0
-            return True
+            return self._advance_locked(manual=manual)
+
+    def _advance_locked(self, *, manual: bool) -> bool:
+        if self.stopped or self.completed.is_set():
+            return False
+        if manual:
+            self.manual_advance_requests += 1
+        else:
+            self.advance_requests += 1
+        if self.dialogue_index + 1 >= len(self.dialogue):
+            self.completed.set()
+            return False
+        self.dialogue_index += 1
+        self.frame_index = 0
+        return True
 
     def focus_probe(self) -> bool:
         with self.condition:
@@ -648,15 +665,6 @@ class ReplayPipelineRecorder:
     def sequence_snapshot(self) -> list[JsonObject]:
         with self.lock:
             return list(self.events)
-
-
-class ReplayAppController(AppController):
-    replay_frame_source: ReplayFrameSource
-
-    def _auto_advance_dialog(
-        self, *, focus_verified: bool = False, reports: ExitStack | None = None
-    ) -> bool:
-        return self.replay_frame_source.advance()
 
 
 class _ReplaySnapshots:
@@ -1291,7 +1299,7 @@ class LiveReplayRunner:
             live_min_chunk_characters=1,
             warm_up_voices=False,
         )
-        controller = ReplayAppController(
+        controller = AppController(
             settings,
             status_handler=statuses.append,
             dialog_handler=lambda _character, _text: None,
@@ -1309,7 +1317,7 @@ class LiveReplayRunner:
         controller.tts = live_backend
         controller.voice_router = live_backend
         controller.speech_backend = router
-        controller.replay_frame_source = frame_source
+        controller.navigation.advance.input = frame_source.dispatch_input
 
         executors = [
             ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"replay-{name}")

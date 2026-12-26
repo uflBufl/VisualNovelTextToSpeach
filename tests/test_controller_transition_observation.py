@@ -26,6 +26,7 @@ from vntts.controller import AppController
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.generated_audio import GeneratedAudioLibrary, PreparedGeneratedAudio
 from vntts.ocr.result import OCRResult
+from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
@@ -509,7 +510,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     successors=("event-2",) if control == "automatic" else (),
                 )
                 controller.navigation.cursor.anchor_event("event-1")
-                controller._auto_advance_dialog = Mock()
+                controller.navigation.advance.input = Mock()
                 controller.navigation.playback.schedule_prefetch = Mock()
                 with patch.object(
                     controller.dialogue_matcher,
@@ -557,7 +558,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 )
                 self.assertFalse(controller.navigation.cursor.can_auto_advance)
                 self.assertEqual(controller.navigation.advance_leases, set())
-                controller._auto_advance_dialog.assert_not_called()
+                controller.navigation.advance.input.assert_not_called()
                 controller.navigation.playback.schedule_prefetch.assert_not_called()
 
     def test_original_game_audio_wait_expires_when_visible_event_changes(self):
@@ -729,7 +730,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertFalse(fuzzy.exact_match)
         self.assertFalse(fuzzy.allow_unheard_replacement)
 
-    def reader_harness(self, controller):
+    def reader_harness(self, controller, *, mock_input=True):
         harness = AutoAdvanceFakeFrameHarness(
             dialog_observed=controller._dialog_observed,
             ocr_purpose=controller.navigation.transitions.ocr_purpose,
@@ -751,7 +752,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader.recognize_frame = controller.recognition.recognize_frame
         reader.advance.callback = controller.navigation.advance.dispatch
         reader.advance.require_visible = True
-        controller._auto_advance_dialog = Mock(return_value=True)
+        if mock_input:
+            controller.navigation.advance.input = Mock(
+                return_value=AutoAdvanceAttempt(True, "dispatched")
+            )
         return harness
 
     def test_single_full_sequence_frame_allows_its_short_successor(self):
@@ -885,7 +889,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             self.assertEqual(
                                 controller.navigation.cursor.snapshot(), visible
                             )
-                        controller._auto_advance_dialog.assert_not_called()
+                        controller.navigation.advance.input.assert_not_called()
                         self.assertEqual(played, [lines[0].text])
                         self.assertEqual(harness.errors, [])
                     finally:
@@ -1122,9 +1126,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             [len(pcm) for pcm, *_ in output.plays], [480, 720]
                         )
                         self.assertFalse(harness.speech_executor.jobs)
-                        controller._auto_advance_dialog.assert_called_once_with(
-                            focus_verified=True, reports=ANY
-                        )
+                        controller.navigation.advance.input.assert_called_once_with(ANY)
                         self.assertEqual(harness.errors, [])
                     finally:
                         harness.stop()
@@ -1143,7 +1145,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         self.assertEqual(controller.navigation.prefix_confirmation_event_id, "event-2")
         self.assertFalse(controller.navigation.advance.dispatch())
-        controller._auto_advance_dialog.assert_not_called()
+        controller.navigation.advance.input.assert_not_called()
 
     def test_bounded_prefix_cannot_bypass_revoked_dispatch_lease(self):
         controller, _, _ = self.expected_prefix_harness(
@@ -1367,7 +1369,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     self.assertFalse(
                         controller.navigation.advance.dispatch().dispatched
                     )
-                    self.assertEqual(controller._auto_advance_dialog.call_count, index)
+                    self.assertEqual(
+                        controller.navigation.advance.input.call_count, index
+                    )
                     self.assertEqual(len(harness.played), index)
                     if line is previous:
                         weak = OCRResult("Narrator", "zzzzzzz", 10, "fixture", 1)
@@ -1440,15 +1444,13 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertEqual(silent.current_event_id, "event-2")
                 harness.timer_scheduler.fire_next("request")
                 symbols("", "...")
-                controller._auto_advance_dialog.assert_not_called()
+                controller.navigation.advance.input.assert_not_called()
                 symbols("Ada", "...")
                 self.assertEqual(controller.navigation.cursor.snapshot(), silent)
                 harness.timer_scheduler.fire_next("request")
                 symbols("Ada", "...")
                 symbols("Ada", "...")
-                controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True, reports=ANY
-                )
+                controller.navigation.advance.input.assert_called_once_with(ANY)
                 self.assertFalse(harness.speech_executor.jobs)
                 self.assertEqual(harness.played, [])
                 harness.push("Ada", lines[2].text, background="next")
@@ -1513,7 +1515,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         controller.navigation.prefix_confirmation_event_id, "event-2"
                     )
                     self.assertFalse(controller.navigation.advance.dispatch())
-                controller._auto_advance_dialog.assert_not_called()
+                controller.navigation.advance.input.assert_not_called()
                 confirmed = controller.recognition.resolve_result(
                     OCRResult(
                         "Ada", lines[1].text, 42, "fixture", 1, speaker_confidence=95
@@ -1533,9 +1535,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 harness.push(
                     "Ada", lines[1].text, background="full", fingerprint="full"
                 )
-                controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True, reports=ANY
-                )
+                controller.navigation.advance.input.assert_called_once_with(ANY)
                 self.assertEqual(harness.played, [lines[1].text])
                 controller.audio_routing.reserve_prefix.assert_called_once_with(
                     lines[1]
@@ -1585,9 +1585,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 harness.playback_executor.run_next()
                 self.assertEqual(harness.played, [lines[1].text])
                 self.assertTrue(controller.navigation.advance.dispatch())
-                controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True, reports=ANY
-                )
+                controller.navigation.advance.input.assert_called_once_with(ANY)
                 self.assertEqual(harness.errors, [])
             finally:
                 harness.stop()
@@ -1690,7 +1688,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertFalse(worker.is_alive())
                         reader.advance.request(reader.active_generation)
                         self.assertFalse(controller.navigation.advance.dispatch())
-                        controller._auto_advance_dialog.assert_not_called()
+                        controller.navigation.advance.input.assert_not_called()
 
                         reader.recognize_frame = harness._recognize
                         harness.push(
@@ -1756,7 +1754,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         )
                         reader.advance.request(reader.active_generation)
                         self.assertFalse(controller.navigation.advance.dispatch())
-                        controller._auto_advance_dialog.assert_not_called()
+                        controller.navigation.advance.input.assert_not_called()
                 self.assertFalse(reader.speech.accepted)
                 self.assertEqual(len(controller.navigation.terminal_routes), 3)
                 self.assertFalse(controller.navigation.playback_leases)
@@ -1764,9 +1762,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertFalse(tuple(reader.speech.waiting_locked()))
                 self.assertIsNone(reader.playback.current)
                 self.assertTrue(controller.navigation.advance.dispatch())
-                controller._auto_advance_dialog.assert_called_once_with(
-                    focus_verified=True, reports=ANY
-                )
+                controller.navigation.advance.input.assert_called_once_with(ANY)
                 self.assertEqual(harness.errors, [])
             finally:
                 harness.stop()
@@ -1776,11 +1772,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller.settings = controller.settings.updated(
             live_sequence_mode="off", capture_mode="window", auto_advance_enabled=True
         )
-        harness = self.reader_harness(controller)
+        harness = self.reader_harness(controller, mock_input=False)
         reader = harness.reader
-        controller._auto_advance_dialog = AppController._auto_advance_dialog.__get__(
-            controller, AppController
-        )
         controller.capture.is_game_focused = lambda: True
         reader.advance.callback = controller.navigation.advance.callback()
         reader.prepare_chunk = lambda chunk: chunk.text
@@ -1802,7 +1795,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
-            patch("vntts.controller.DialogueAdvancer") as advancer,
+            patch("vntts.reading.advance.input.DialogueAdvancer") as advancer,
         ):
             harness.start()
             try:
@@ -1850,7 +1843,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
-            patch("vntts.controller.DialogueAdvancer") as advancer,
+            patch("vntts.reading.advance.input.DialogueAdvancer") as advancer,
         ):
             harness.start()
             try:
@@ -1923,7 +1916,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
-            patch("vntts.controller.DialogueAdvancer") as advancer,
+            patch("vntts.reading.advance.input.DialogueAdvancer") as advancer,
         ):
             harness.start()
             try:
@@ -1950,7 +1943,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
-            patch("vntts.controller.DialogueAdvancer") as advancer,
+            patch("vntts.reading.advance.input.DialogueAdvancer") as advancer,
         ):
             harness.start()
             try:

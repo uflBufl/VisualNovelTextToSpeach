@@ -4,7 +4,7 @@ from copy import copy
 from dataclasses import replace
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 from PIL import Image
 
@@ -19,6 +19,7 @@ from vntts.games.reverse1999.anecdote_actions import AnecdoteScript
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import ScreenTextDetection
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.advance.input import InputRequest
 from vntts.reading.advance_click import ClickContinueResult
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
@@ -142,9 +143,9 @@ class MapPlaybackTest(unittest.TestCase):
             detect_anecdotes=True
         )
         letter = ReadingDocument("letter", "Journal", self.note[1].text)
-        self.controller.anecdotes.script = AnecdoteScript()
+        self.controller.scene.anecdotes.script = AnecdoteScript()
         with patch.object(
-            self.controller.anecdotes, "pending_documents", return_value=(letter,)
+            self.controller.scene.anecdotes, "pending_documents", return_value=(letter,)
         ):
             frame = self.capture(line(letter.title, y=0.2), line(letter.text, y=0.82))
         self.assertEqual(frame.layout_id, "anecdote")
@@ -224,7 +225,7 @@ class MapPlaybackTest(unittest.TestCase):
             return ScreenTextDetection(visible)
 
         with patch.object(
-            self.controller.anecdotes, "pending_documents", return_value=(letter,)
+            self.controller.scene.anecdotes, "pending_documents", return_value=(letter,)
         ):
             self.assert_stale_document_discarded(detect)
             fresh = self.capture(*visible)
@@ -564,7 +565,9 @@ class MapPlaybackTest(unittest.TestCase):
         )
         self.capture_frame.return_value = replace(self.frame, provenance=self.source)
         self.enterContext(patch("vntts.reading.notices.monotonic", return_value=10.0))
-        self.key = self.enterContext(patch("vntts.controller.DialogueAdvancer"))
+        self.key = self.enterContext(
+            patch("vntts.reading.advance.input.DialogueAdvancer")
+        )
         self.click = self.enterContext(
             patch(
                 "vntts.games.reverse1999.advance.click_continue",
@@ -577,7 +580,10 @@ class MapPlaybackTest(unittest.TestCase):
         frame = self.capture(line(self.pilot.speaker, y=0.4), line(self.pilot.text))
         self.reader.frames.latest = FrameSnapshot(frame)
         with ExitStack() as reports, self.reader.state_lock:
-            attempt = self.controller._send_advance_input(reports)
+            request = InputRequest(
+                reports, self.reader, self.controller.capture_target, lambda: None
+            )
+            attempt = self.controller.navigation.advance.input(request)
         self.assertFalse(attempt)
         self.assertEqual(attempt.reason, "layout-navigation-disabled")
         self.click.assert_not_called()
@@ -617,6 +623,7 @@ class MapPlaybackTest(unittest.TestCase):
             fresh_source,
             (0.5, 0.515),
             content_size=self.frame.canonical_image.size,
+            refusal=ANY,
         )
         self.key.assert_not_called()
         [(locked, details)] = inputs

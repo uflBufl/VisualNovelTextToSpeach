@@ -21,7 +21,7 @@ class ReleaseSmokeTest(unittest.TestCase):
     def test_production_advance_preserves_dispatch_error_during_shutdown(self):
         primary = RuntimeError("key dispatch failed")
         controller = Mock()
-        controller._auto_advance_dialog.side_effect = primary
+        controller.navigation.advance.dialogue.side_effect = primary
         controller.shutdown.side_effect = OSError("shutdown failed")
         with (
             patch("vntts.controller.AppController", return_value=controller),
@@ -32,12 +32,12 @@ class ReleaseSmokeTest(unittest.TestCase):
         self.assertEqual(
             primary.__notes__, ["Smoke controller shutdown failed: shutdown failed"]
         )
-        controller._auto_advance_dialog.assert_called_once_with()
+        controller.navigation.advance.dialogue.assert_called_once_with()
         controller.shutdown.assert_called_once_with()
 
     def test_production_advance_propagates_standalone_shutdown_failure(self):
         controller = Mock()
-        controller._auto_advance_dialog.return_value = True
+        controller.navigation.advance.dialogue.return_value = True
         controller.shutdown.side_effect = OSError("shutdown failed")
         with (
             patch("vntts.controller.AppController", return_value=controller),
@@ -322,7 +322,7 @@ class ReleaseSmokeTest(unittest.TestCase):
         self.assertTrue(report["auto_advance_acknowledged"])
         self.assertEqual(
             report["auto_advance_controller"],
-            "AppController._auto_advance_dialog",
+            "AdvanceDispatch.dialogue",
         )
         auto_advance.assert_called_once_with()
         self.assertEqual(capture.call_count, 2)

@@ -163,7 +163,7 @@ keeps the fixture focused, so the release probe exercises the same focus guard
 as ordinary live mode rather than bypassing it.
 
 The installed application first captures, recognizes and speaks the initial
-dialog. It then calls the production `AppController._auto_advance_dialog` path,
+dialog. It then calls the production `AdvanceDispatch.dialogue` path,
 recaptures the selected window and requires confident OCR of the second dialog.
 Dispatch without the visual acknowledgement fails the smoke test. Elevated-game
 profiles launch both the fixture and installed smoke process elevated; normal

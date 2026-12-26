@@ -231,7 +231,7 @@ if ($SmokeTestWindowTitle) {
             $SmokeEvidence.auto_advance_dispatched -ne $true -or
             $SmokeEvidence.auto_advance_acknowledged -ne $true -or
             $SmokeEvidence.auto_advance_controller -ne
-                "AppController._auto_advance_dialog"
+                "AdvanceDispatch.dialogue"
         ) {
             throw "Portable production auto advance was not acknowledged."
         }

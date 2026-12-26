@@ -64,7 +64,7 @@ def send_windows_key(
     *,
     user32: WindowsInput | None = None,
     _diagnostics: dict[str, object] | None = None,
-    _diagnostic_probe: Callable[[], dict[str, object]] | None = None,
+    _before_press: Callable[[], bool] | None = None,
 ) -> bool:
     class KeyboardInput(ctypes.Structure):
         _fields_ = (
@@ -125,16 +125,16 @@ def send_windows_key(
                     _diagnostics.setdefault("native_error_code", get_last_error())
             raise OSError("Windows SendInput could not post the auto-advance key")
 
-    _send_key_pair(
+    sent = _send_key_pair(
         lambda: send_event(0),
         lambda: send_event(1),
         _diagnostics,
-        _diagnostic_probe,
+        _before_press,
         hold_seconds=native_key_hold_seconds,
     )
     if _diagnostics is not None:
-        _diagnostics["input_events_sent"] = len(events)
-    return True
+        _diagnostics["input_events_sent"] = len(events) if sent else 0
+    return sent
 
 
 def _record_input_call[T](
@@ -158,14 +158,16 @@ def _send_key_pair(
     press: Callable[[], object],
     release: Callable[[], object],
     diagnostics: dict[str, object] | None = None,
-    diagnostic_probe: Callable[[], dict[str, object]] | None = None,
+    before_press: Callable[[], bool] | None = None,
     *,
     hold_seconds: float = 0.0,
-) -> None:
+) -> bool:
     def release_key() -> object:
         return _record_input_call(release, "release", diagnostics)
 
-    _collect_input_probe(diagnostics, diagnostic_probe)
+    # A refusal before key-down must not release a key held by the player.
+    if before_press is not None and not before_press():
+        return False
     try:
         _record_input_call(press, "press", diagnostics)
         if hold_seconds:
@@ -179,18 +181,16 @@ def _send_key_pair(
         raise
     else:
         release_key()
+    return True
 
 
-def _collect_input_probe(
-    diagnostics: dict[str, object] | None,
-    probe: Callable[[], dict[str, object]] | None,
-) -> None:
-    if diagnostics is None or probe is None:
-        return
+def _probe_focus(probe: Callable[[], dict[str, object]] | None) -> dict[str, object]:
+    if probe is None:
+        return {}
     try:
-        diagnostics.update(probe())
+        return probe()
     except BaseException as error:
-        diagnostics["before_focus_error_type"] = type(error).__name__
+        return {"focus_error_type": type(error).__name__}
 
 
 def _report_diagnostic(
@@ -216,7 +216,8 @@ class DialogueAdvancer:
         accessibility_probe: Callable[[], object] | None = None,
         windows_sender: Callable[[int], bool] | None = None,
         diagnostic_handler: Callable[[dict[str, object]], object] | None = None,
-        diagnostic_probe: Callable[[], dict[str, object]] | None = None,
+        focus_probe: Callable[[], dict[str, object]] | None = None,
+        authorize_press: Callable[[dict[str, object]], bool] | None = None,
     ) -> None:
         if key not in advance_keys:
             choices = ", ".join(sorted(advance_keys))
@@ -228,7 +229,8 @@ class DialogueAdvancer:
         self.accessibility_probe = accessibility_probe
         self.windows_sender = windows_sender or send_windows_key
         self.diagnostic_handler = diagnostic_handler
-        self.diagnostic_probe = diagnostic_probe
+        self.focus_probe = focus_probe
+        self.authorize_press = authorize_press
 
     def advance(self) -> bool:
         mechanism = "pynput"
@@ -263,28 +265,35 @@ class DialogueAdvancer:
                 _report_diagnostic(self.diagnostic_handler, diagnostics)
 
     def _advance(self, diagnostics: dict[str, object]) -> bool:
+        def before_press() -> bool:
+            focus = _probe_focus(self.focus_probe)
+            diagnostics.update({f"before_{key}": value for key, value in focus.items()})
+            return self.authorize_press is None or self.authorize_press(focus)
+
         if self.platform == "darwin":
-            return self._advance_macos(diagnostics)
+            return self._advance_macos(diagnostics, before_press)
         if self.platform == "win32":
             if self.windows_sender is send_windows_key:
                 return send_windows_key(
                     windows_virtual_keys[self.key],
                     _diagnostics=diagnostics,
-                    _diagnostic_probe=self.diagnostic_probe,
+                    _before_press=before_press,
                 )
-            _collect_input_probe(diagnostics, self.diagnostic_probe)
-            return self.windows_sender(windows_virtual_keys[self.key])
+            return before_press() and self.windows_sender(
+                windows_virtual_keys[self.key]
+            )
         controller = self.controller_factory()
         key = advance_keys[self.key]
-        _send_key_pair(
+        return _send_key_pair(
             lambda: controller.press(key),
             lambda: controller.release(key),
             diagnostics,
-            self.diagnostic_probe,
+            before_press,
         )
-        return True
 
-    def _advance_macos(self, diagnostics: dict[str, object]) -> bool:
+    def _advance_macos(
+        self, diagnostics: dict[str, object], before_press: Callable[[], bool]
+    ) -> bool:
         # pynput asks Text Input Services for the current keyboard layout.
         # macOS asserts when that API is reached from live mode's timer thread.
         # Quartz posts virtual-key events directly and is safe from this worker.
@@ -309,11 +318,10 @@ class DialogueAdvancer:
         )
         if any(event is None for event in events):
             raise RuntimeError("macOS could not create an auto-advance key event")
-        _send_key_pair(
+        return _send_key_pair(
             lambda: quartz.CGEventPost(quartz.kCGHIDEventTap, events[0]),
             lambda: quartz.CGEventPost(quartz.kCGHIDEventTap, events[1]),
             diagnostics,
-            self.diagnostic_probe,
+            before_press,
             hold_seconds=native_key_hold_seconds,
         )
-        return True

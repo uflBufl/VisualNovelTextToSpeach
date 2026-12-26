@@ -293,7 +293,7 @@ def run_release_smoke_test(
         "confidence": confidence,
         "auto_advance_dispatched": auto_advance_dispatched,
         "auto_advance_acknowledged": auto_advance_acknowledged,
-        "auto_advance_controller": "AppController._auto_advance_dialog",
+        "auto_advance_controller": "AdvanceDispatch.dialogue",
         "checks": checks,
     }
     atomic_write_json(report_path, report)
@@ -313,4 +313,4 @@ def _production_auto_advance(window_title: str) -> bool:
         )
     )
     with cleanup_on_exit(controller.shutdown, description="Smoke controller shutdown"):
-        return bool(controller._auto_advance_dialog())
+        return bool(controller.navigation.advance.dialogue())

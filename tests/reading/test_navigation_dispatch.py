@@ -9,6 +9,8 @@ from tests import test_controller_transition_observation as sequence_fixtures
 from tests.audio.output_fixtures import FakeAudioOutput
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness, FakeDialogueFrame
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus
+from vntts.capture.targets import WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import SourceAudioRoute
 from vntts.reading.frames import FrameSnapshot
@@ -19,7 +21,9 @@ from vntts.reading.tracking import IncrementalDialogTracker
 
 class NavigationDispatchTest(unittest.TestCase):
     def setUp(self):
-        advancer = self.enterContext(patch("vntts.controller.DialogueAdvancer"))
+        advancer = self.enterContext(
+            patch("vntts.reading.advance.input.DialogueAdvancer")
+        )
         self.send_key = advancer.return_value.advance
         self.send_key.return_value = True
 
@@ -91,6 +95,81 @@ class NavigationDispatchTest(unittest.TestCase):
             dialog=RecognizedDialog(line.speaker, line.text, line.line_id),
         )
         self.assertEqual(harness.errors, [])
+
+    def test_focus_authority_stays_with_the_original_window_and_reader(self):
+        for mode in ("off", "audio-auto"):
+            for change in ("target", "binding", "reader", "disabled"):
+                with self.subTest(mode=mode, change=change):
+                    controller, harness, _ = self.session()
+                    controller.settings = controller.settings.updated(
+                        live_sequence_mode=mode, game_window_title="Game"
+                    )
+                    first = WindowInfo(11, "Game", 1)
+                    backend = Mock()
+                    backend.get_window.return_value = first
+                    target = WindowCaptureTarget("Game", backend)
+                    controller.capture_target = target
+                    controller.select_game_window(first, bind_current=True)
+                    callback = controller.navigation.advance.callback()
+
+                    def foreground():
+                        self.assertFalse(harness.reader.state_lock._is_owned())
+                        if change == "target":
+                            controller.capture_target = SimpleNamespace(
+                                is_focused=lambda: False
+                            )
+                        elif change == "binding":
+                            controller.select_game_window(
+                                WindowInfo(22, "Game", 2), bind_current=True
+                            )
+                        elif change == "reader":
+                            controller.live_reader = None
+                        else:
+                            controller.settings = controller.settings.updated(
+                                auto_advance_enabled=False
+                            )
+                        return first.handle
+
+                    backend.get_foreground_handle.side_effect = foreground
+                    result = callback()
+                    self.assertFalse(result)
+                    self.assertEqual(result.reason, "reading-control-barrier")
+                    backend.get_foreground_handle.assert_called_once_with()
+                    self.send_key.assert_not_called()
+                    self.assertFalse(controller.navigation.advance_leases)
+                    self.assertTrue(controller.navigation.cursor.can_auto_advance)
+
+    def test_title_lookup_cannot_authorize_another_window_of_the_same_process(self):
+        controller, _, _ = self.session()
+        first = WindowInfo(11, "Game", 1)
+        replacement = WindowInfo(22, "Game", 1)
+        backend = Mock()
+        backend.list_windows.side_effect = [[first], [replacement]]
+        backend.get_foreground_handle.side_effect = [first.handle, replacement.handle]
+        backend.get_window.return_value = None
+        target = controller.capture_target = WindowCaptureTarget("Game", backend)
+        self.assertTrue(target.is_focused())
+        self.assertIsNone(target.selected_window)
+        result = controller.navigation.advance.dispatch()
+        self.assertIs(target.last_window, replacement)
+        self.assertEqual(result.reason, "reading-control-barrier")
+        self.assertFalse(controller.navigation.advance_leases)
+        self.send_key.assert_not_called()
+
+    def test_saved_ordinary_callback_cannot_skip_sequence_or_page_controls(self):
+        controller, _, _ = self.session()
+        ordinary = controller.settings.updated(live_sequence_mode="off")
+        controller.settings = ordinary
+        callback = controller.navigation.advance.callback()
+        for settings in (
+            ordinary.updated(live_sequence_mode="audio-auto"),
+            ordinary.updated(live_sequence_mode="audio-manual"),
+            ordinary.updated(read_screen_pages=True),
+            ordinary.updated(capture_mode="screen"),
+        ):
+            controller.settings = settings
+            self.assertFalse(callback())
+        self.send_key.assert_not_called()
 
     def test_control_cancellation_does_not_rearm_confirmation_after_a_key(self):
         for action in ("toggle_speech_pause", "stop_live"):

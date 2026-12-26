@@ -42,7 +42,7 @@ class ReleaseMatrixTest(unittest.TestCase):
             "smoke_test_process_level": profile["game_process_level"],
             "auto_advance_dispatched": True,
             "auto_advance_acknowledged": True,
-            "auto_advance_controller": "AppController._auto_advance_dialog",
+            "auto_advance_controller": "AdvanceDispatch.dialogue",
         }
 
     def test_accepts_complete_matching_signed_evidence(self):
@@ -204,7 +204,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         profile = self.profiles[0]
         report = self.evidence_for(profile)
         report["auto_advance_acknowledged"] = False
-        report["auto_advance_controller"] = "legacy-smoke"
+        report["auto_advance_controller"] = "AppController._auto_advance_dialog"
 
         errors = validate_release_evidence(
             [profile], [(Path("false-green.json"), report)]

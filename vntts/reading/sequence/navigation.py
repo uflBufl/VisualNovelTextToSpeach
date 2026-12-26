@@ -9,10 +9,10 @@ from time import monotonic
 from typing import TYPE_CHECKING, TypeGuard
 from weakref import ReferenceType
 
+from vntts.reading.advance.dispatch import AdvanceDispatch
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live import LiveDialogReader
-from vntts.reading.sequence.advance import SequenceAdvance
 from vntts.reading.sequence.contracts import (
     SequenceCursor,
     SequenceEventLease,
@@ -70,7 +70,7 @@ class ReadingNavigation:
         self.continuation_line_ids: dict[str, tuple[str, ...]] = {}
         self.transitions = SequenceTransitions(self, app)
         self.playback = SequencePlayback(self, app)
-        self.advance = SequenceAdvance(self, app)
+        self.advance = AdvanceDispatch(self, app)
 
     def revoke_dispatch(self) -> None:
         with self.lock:

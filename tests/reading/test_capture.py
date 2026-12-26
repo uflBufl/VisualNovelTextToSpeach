@@ -127,7 +127,7 @@ class ReadingCaptureTest(unittest.TestCase):
             self.assertTrue(factory.call_args.kwargs["focus_probe"]())
         self.assertIsNone(factory.call_args.kwargs["auto_advance"])
         self.assertFalse(controller.capture.is_game_focused())
-        self.assertFalse(controller._auto_advance_dialog())
+        self.assertFalse(controller.navigation.advance.dialogue())
         controller.settings = controller.settings.updated(capture_mode="window")
         with patch.object(
             controller.capture, "is_game_focused", return_value=False
