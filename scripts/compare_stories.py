@@ -35,7 +35,7 @@ from vntts.authoring.generation_state import (
     generation_state_items,
 )
 from vntts.document_identity import sha256_file
-from vntts.generation_database import state_path, write_state
+from vntts.generation_database import measure_generation_run, state_path, write_state
 from vntts.generation_profile import (
     FISH_SCALAR_PREFETCH,
     PROFILE_DIRECTORY,
@@ -67,8 +67,7 @@ class _TimedWorker(OfflineGenerationWorker):
         )
         self.pending = pending
         self.checks: dict[str, deque[str]] = defaultdict(deque)
-        self.times: list[int] = []
-        self.started = 0
+        self.publications_ns: list[int] = []
 
     def _verifier(self) -> Callable[[bytes], str]:
         whisper = _load_whisper()
@@ -87,7 +86,7 @@ class _TimedWorker(OfflineGenerationWorker):
         for item in event.items:
             if item.status == "approved" and item.queue_id in self.pending:
                 self.pending.remove(item.queue_id)
-                self.times.append((perf_counter_ns() - self.started) // 1000)
+                self.publications_ns.append(perf_counter_ns())
 
 
 def _copy_input(
@@ -154,8 +153,13 @@ def _trial(
     worker = _TimedWorker(set(pending))
     scheduler = OfflineRecoveryWorker(worker)
     plan = replace(plan, voice_manifest=str(source.voice_manifest))
-    worker.started = perf_counter_ns()
-    result = scheduler.generate_and_recover(source, plan)
+    # Keep profiler setup and export outside the comparison. The scheduler
+    # and every publication must share the same start, even after preemption.
+    with measure_generation_run():
+        started = perf_counter_ns()
+        result = scheduler.generate_and_recover(source, plan)
+        total_us = (perf_counter_ns() - started) // 1000
+    times = [(stamp - started) // 1000 for stamp in worker.publications_ns]
     state = source.load_state(result.generation.state, validate_files=True)
     records = generation_state_items(state)
     if (
@@ -224,9 +228,10 @@ def _trial(
         overlap=mode,
         lines=len(pending),
         preserved=len(saved),
-        first_us=worker.times[0],
-        last_us=worker.times[-1],
-        max_gap_us=max(b - a for a, b in pairwise(worker.times)),
+        total_us=total_us,
+        first_us=times[0],
+        last_us=times[-1],
+        max_gap_us=max(b - a for a, b in pairwise(times)),
         audio_us=audio_us,
         retries=retries,
         recovery_actions=result.attempted_actions,

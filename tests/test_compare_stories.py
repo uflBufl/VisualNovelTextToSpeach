@@ -135,6 +135,32 @@ class StoriesComparisonTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.check_trial(cached, report.CACHED, 1, 9)
 
+    def test_publications_and_total_share_the_scheduler_clock(self):
+        template, plan = runner.prepare_sample(self.work)
+        trial = self.work / "pilot"
+        trial.mkdir()
+        source = runner._copy_input(template, trial, pilot=True)
+        # A long delay before the first publication must count towards the
+        # same total, independently of the inner phase profiler's duration.
+        with patch.object(
+            runner,
+            "perf_counter_ns",
+            side_effect=(1_000_000_000, 6_000_000_000, 6_002_000_000, 6_003_000_000),
+        ):
+            row, _ = runner._trial(source, plan, report.PROBE, 0, {})
+        self.assertEqual(row["first_us"], 5_000_000)
+        self.assertEqual(row["last_us"], 5_002_000)
+        self.assertEqual(row["total_us"], 5_003_000)
+        self.assertEqual(row["max_gap_us"], 2_000)
+        report.check_trial(row, report.PROBE, 0, template.queue_items - 2)
+        with self.assertRaisesRegex(ValueError, "Unusable"):
+            report.check_trial(
+                row | {"total_us": row["last_us"] - 1},
+                report.PROBE,
+                0,
+                template.queue_items - 2,
+            )
+
     def test_missing_whisper_stops_before_timed_generation(self):
         self.whisper.side_effect = ManagedAsrModelError("unavailable")
         with self.assertRaisesRegex(RuntimeError, "Whisper"):
