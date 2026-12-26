@@ -121,25 +121,33 @@ class ReadingFeedback:
         reader = app.live_reader
         if not self._current(reader, session_id):
             return
-        if isinstance(reader, LiveDialogReader) and app.anecdotes.notice(
-            reader, generation, state
-        ):
+        preparation_failed = state == "preparation-failed"
+        if isinstance(reader, LiveDialogReader):
+            with reader.state_lock:
+                scope = reader.notices.scope_locked(allow_stopped=preparation_failed)
+            if scope is None or app.anecdotes.notice(reader, generation, state):
+                return
+        elif preparation_failed:
             return
+
+        # Looking up a manual successor can wait for navigation. The same
+        # reader can move on or clear its queue while the lock is unavailable.
         message = self._message(state, attempt)
         if message is None or not self._current(reader, session_id):
             return
-        # Confirmation describes the previous line. Only preparation failure
-        # requires the original line to be both current and still blocked.
-        if state == "preparation-failed" and not isinstance(reader, LiveDialogReader):
-            return
-        if message.notice is not None and isinstance(reader, LiveDialogReader):
+        if isinstance(reader, LiveDialogReader):
             with reader.state_lock:
-                if state == "preparation-failed" and (
+                if scope != reader.notices.scope_locked(
+                    allow_stopped=preparation_failed
+                ):
+                    return
+                if preparation_failed and (
                     generation != reader.active_generation
                     or generation != reader.advance.blocked_generation
                 ):
                     return
-                reader.notices.set_message(generation, message.notice)
+                if message.notice is not None:
+                    reader.notices.set_message(generation, message.notice)
         if self._current(reader, session_id):
             app.status_handler(message.status)
 

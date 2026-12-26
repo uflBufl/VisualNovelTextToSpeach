@@ -415,8 +415,9 @@ class LiveAdvance:
                 routed_frame_equivalent=request.routed_frame_equivalent,
                 frame_equivalence_ms=request.frame_equivalence_ms,
             )
+            notify = self.state_report_locked("dispatched", generation, attempt)
         report()
-        self.report_state("dispatched", generation, attempt)
+        notify()
         timer.start()
 
     def wait_locked(
@@ -433,13 +434,31 @@ class LiveAdvance:
         reports.callback(self.maybe_schedule)
         if state not in self._waits:
             self._waits.add(state)
-            reports.callback(self.report_state, state, generation, 0)
+            reports.callback(self.state_report_locked(state, generation, 0))
         self._reader.pipeline.advance.withheld_locked(
             reports, generation, reason, focused=focused, timer_serial=timer_serial
         )
 
-    def report_state(self, state: str, generation: int, attempt: int) -> None:
-        try:
-            self.state_changed(state, generation, attempt)
-        except Exception as error:
-            self._reader.report_error(error)
+    def state_report_locked(
+        self, state: str, generation: int, attempt: int
+    ) -> Callable[[], None]:
+        """A pipeline listener can replace the line before the status is delivered."""
+        reader = self._reader
+        # Confirmation refers to the previous line. Bind the line active when
+        # the decision was made, independently of the reported generation.
+        # Already admitted audio can still fail after capture stops.
+        allow_stopped = state == "preparation-failed"
+        scope = reader.notices.scope_locked(allow_stopped=allow_stopped)
+
+        def report() -> None:
+            with reader.state_lock:
+                if scope is None or scope != reader.notices.scope_locked(
+                    allow_stopped=allow_stopped
+                ):
+                    return
+            try:
+                self.state_changed(state, generation, attempt)
+            except Exception as error:
+                reader.report_error(error)
+
+        return report

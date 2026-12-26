@@ -93,15 +93,19 @@ class SpeechWorkers:
                 chunk.generation,
                 "Audio preparation failed after retry; restart reading to retry this dialogue",
             )
-        reader.pipeline.report(
-            "auto-advance-withheld",
-            chunk.generation,
-            attempt=2,
-            outcome="failed",
-            reason="audio-preparation-failed",
-            chunk_id=chunk_id,
-        )
-        reader.advance.report_state("preparation-failed", chunk.generation, 2)
+            report = reader.pipeline.event_locked(
+                "auto-advance-withheld",
+                chunk.generation,
+                attempt=2,
+                outcome="failed",
+                reason="audio-preparation-failed",
+                chunk_id=chunk_id,
+            )
+            notify = reader.advance.state_report_locked(
+                "preparation-failed", chunk.generation, 2
+            )
+        report()
+        notify()
         return None
 
     def play(self, chunk: SpeechChunk, prepared: object) -> None:

@@ -157,5 +157,5 @@ class AdvanceSender:
         advance = self._reader.advance
         advance.failed_generation = generation
         advance.cancel_locked()
-        reports.callback(advance.report_state, "blocked", generation, 0)
+        reports.callback(advance.state_report_locked("blocked", generation, 0))
         self._reader.pipeline.advance.withheld_locked(reports, generation, reason)

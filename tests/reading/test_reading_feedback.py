@@ -37,6 +37,8 @@ class ReadingFeedbackTest(unittest.TestCase):
     def test_retired_reader_cannot_change_feedback_for_the_same_generation(self):
         retired = self.construct_reader()
         retired._set_generation(1)
+        with retired.state_lock:
+            delayed_failure = retired.advance.state_report_locked("failed", 1, 2)
         current = self.construct_reader()
         current._set_generation(retired.active_generation)
         generation = current.active_generation
@@ -47,7 +49,7 @@ class ReadingFeedbackTest(unittest.TestCase):
         snapshot = diagnostics.publish(DiagnosticSnapshot(image=None), notify=False)
 
         retired.capture.notify_state(False, 1.6)
-        retired.advance.report_state("failed", generation, 2)
+        delayed_failure()
 
         self.assertIs(diagnostics.latest(), snapshot)
         self.assertTrue(diagnostics.focused)
@@ -58,7 +60,11 @@ class ReadingFeedbackTest(unittest.TestCase):
         self.diagnostic_handler.assert_not_called()
         self.status.assert_not_called()
 
-        current.advance.report_state("failed", generation, 2)
+        with current.state_lock:
+            report_failure = current.advance.state_report_locked(
+                "failed", generation, 2
+            )
+        report_failure()
         self.assertIn("after two attempts", self.status.call_args.args[0])
         self.assertIn(
             "Advance manually", current.runtime_control_snapshot()["reading_notice"]
@@ -120,3 +126,32 @@ class ReadingFeedbackTest(unittest.TestCase):
             "could not be prepared", reader.runtime_control_snapshot()["reading_notice"]
         )
         self.assertEqual(lock_states, [(False, False)])
+
+    def test_clear_while_resolving_a_choice_suppresses_the_old_prompt(self):
+        reader = self.construct_reader()
+        reader._set_generation(1)
+        cursor = self.controller.navigation.cursor = Mock()
+
+        def find_choice():
+            reader.clear_queue()
+            return None
+
+        cursor.deterministic_manual_successor.side_effect = find_choice
+        with reader.state_lock:
+            report = reader.advance.state_report_locked("failed", 1, 1)
+        report()
+
+        cursor.deterministic_manual_successor.assert_called_once_with()
+        self.assertFalse(reader.notices.has_notice)
+        self.status.assert_not_called()
+        self.errors.assert_not_called()
+
+    def test_stopping_capture_keeps_failure_status_for_already_accepted_speech(self):
+        reader = self.construct_reader()
+        reader.prepare_chunk = Mock(side_effect=RuntimeError("Audio unavailable"))
+        self.assertTrue(reader.requests.enqueue_line("Ada", "Hello."))
+        reader.workers.request_stop()
+        reader.speech_executor.run_next().result()
+
+        self.assertIn("Audio preparation failed", self.status.call_args.args[0])
+        self.assertFalse(reader.notices.has_notice)

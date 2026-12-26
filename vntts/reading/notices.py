@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     type Announce = Callable[[Callable[[], bool]], object]
 
 
-class _Scope(NamedTuple):
+class NoticeScope(NamedTuple):
     run_id: str
     queue_epoch: int
     generation: int
@@ -36,7 +36,7 @@ class _Scope(NamedTuple):
 class _Notice:
     """Each showing has its own identity, even when the text repeats."""
 
-    scope: _Scope
+    scope: NoticeScope
     message: str
     document: ReadingDocument | None = None
     interrupted: bool = False
@@ -54,20 +54,21 @@ class ReadingNotices:
         # A retired notice still occupies its audio slot until the job finishes.
         self.occupies_output = False
 
-    def _scope_locked(self) -> _Scope | None:
+    def scope_locked(self, *, allow_stopped: bool = False) -> NoticeScope | None:
+        """Bind player feedback to the active line, including its queue lifetime."""
         reader = self._reader
         if (
             reader.active_generation == reader.suppressed_generation
-            or reader.stop_event.is_set()
+            or (not allow_stopped and reader.stop_event.is_set())
             or reader.emergency_stopped
             or reader.is_shutting_down
         ):
             return None
-        return _Scope(reader.run_id, reader.speech.epoch, reader.active_generation)
+        return NoticeScope(reader.run_id, reader.speech.epoch, reader.active_generation)
 
     def _current_locked(self) -> _Notice | None:
         notice = self._visible
-        if notice is not None and notice.scope == self._scope_locked():
+        if notice is not None and notice.scope == self.scope_locked():
             return notice
         return None
 
@@ -114,7 +115,7 @@ class ReadingNotices:
         reader = self._reader
         with reader.state_lock:
             check_cancelled(cancelled)
-            scope = self._scope_locked()
+            scope = self.scope_locked()
             if scope is None or generation != scope.generation:
                 return
             previous = self._visible
@@ -145,7 +146,7 @@ class ReadingNotices:
         reader = self._reader
         with reader.state_lock:
             check_cancelled(cancelled)
-            scope = self._scope_locked()
+            scope = self.scope_locked()
             if scope is None:
                 return
             previous = self._visible

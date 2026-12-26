@@ -154,10 +154,9 @@ class AdvanceConfirmation:
         pending, self.pending = self.pending, None
         assert pending is not None
         reports.callback(
-            self._reader.advance.report_state,
-            "confirmed",
-            pending.generation,
-            pending.attempt,
+            self._reader.advance.state_report_locked(
+                "confirmed", pending.generation, pending.attempt
+            )
         )
         reports.callback(
             self._reader.pipeline.confirmed_locked(pending.generation, pending.attempt)
@@ -235,14 +234,16 @@ class AdvanceConfirmation:
             state, timer = self._resolve_locked(
                 pending, terminal=terminal, focused=focused, now=now
             )
+            if state is not None:
+                reports.callback(
+                    reader.advance.state_report_locked(state, generation, attempt)
+                )
             if timer is None:
                 reports.callback(
                     reader.pipeline.event_locked(
                         "auto-advance-timeout", generation, now, attempt=attempt
                     )
                 )
-        if state is not None:
-            reader.advance.report_state(state, generation, attempt)
         if timer is not None:
             timer.start()
 

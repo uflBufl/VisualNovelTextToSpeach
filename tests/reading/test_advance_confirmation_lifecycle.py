@@ -37,6 +37,56 @@ class AdvanceConfirmationLifecycleTest(unittest.TestCase):
     def push_original(self, harness, background):
         harness.push("Rhiannon", "I, erhm ...", background=background)
 
+    def test_withheld_event_cannot_prompt_for_a_cleared_or_replaced_line(self):
+        for action in ("clear", "replace"):
+            with self.subTest(action=action), self.ready_dialogue() as harness:
+                reader = harness.reader
+                reader.advance.set_callback(lambda: False)
+                events = []
+
+                def on_event(stage, generation, _time, **details):
+                    if (
+                        stage != "auto-advance-withheld"
+                        or details["reason"] != "callback-blocked"
+                    ):
+                        return
+                    events.append(generation)
+                    if action == "clear":
+                        reader.clear_queue()
+                    else:
+                        reader.requests.enqueue_line("Ada", "Next line.")
+
+                reader.pipeline.handler = on_event
+                harness.fire_advance()
+
+                self.assertEqual(events, [1])
+                self.assertEqual(harness.states, [])
+                if action == "clear":
+                    self.assertEqual(reader.active_generation, 1)
+                    self.assertFalse(self.pending_timers(harness))
+                else:
+                    self.assertEqual(reader.active_generation, 2)
+
+    def test_timeout_does_not_prompt_after_listener_clears_the_queue(self):
+        with self.ready_dialogue() as harness:
+            reader = harness.reader
+            harness.fire_advance()
+            self.assertTrue(self.current_timer(harness).fire())
+            before_timeout = list(harness.states)
+            self.assertEqual(before_timeout[-1], ("waiting", 1, 1))
+            cleared = []
+
+            def on_event(stage, generation, _time, **_details):
+                if stage == "auto-advance-timeout":
+                    reader.clear_queue()
+                    cleared.append(generation)
+
+            reader.pipeline.handler = on_event
+            self.assertTrue(self.current_timer(harness).fire())
+            self.assertEqual(cleared, [1])
+            self.assertEqual(harness.states, before_timeout)
+            self.assertFalse(self.pending_timers(harness))
+
     def test_duplicate_dispatch_does_not_detach_the_confirmation_timer(self):
         with self.ready_dialogue() as harness:
             harness.fire_advance()
