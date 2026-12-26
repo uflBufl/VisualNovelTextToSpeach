@@ -93,11 +93,13 @@ from vntts.support import (
 )
 from vntts.tts_benchmark import create_backend
 from vntts.voices import (
+    VOICE_PREVIEW_CHARACTER,
     ZONOS_AUTO_SPEAKER,
     CharacterVoice,
     CharacterVoiceRegistry,
     built_in_speakers,
     default_voice_choice_id,
+    is_narrator,
     read_voice_reference_bytes,
 )
 
@@ -772,6 +774,14 @@ class VoiceAuditionPreviewService:
                 "Wait for generation to finish before creating a new preview."
             )
         self.root.mkdir(parents=True, exist_ok=True)
+        voice = _candidate_voice(plan, candidate, registry)
+        assert voice is not None
+        character = voice.character
+        if voice.references and is_narrator(character):
+            # A literal Narrator request uses the live fallback. Audition the
+            # selected recording through the preview's own isolated registry.
+            character = VOICE_PREVIEW_CHARACTER
+            registry.set_assignment(character, candidate.source_id)
         telemetry.stage = "startup"
         self._ensure_preview_backend(plan, registry, cancellation, progress, notify)
         _raise_if_cancelled(cancellation)
@@ -780,11 +790,9 @@ class VoiceAuditionPreviewService:
         telemetry.stage = "render"
         attempt = self._failed_preview_attempts.get(identity, 0)
         telemetry.seed = _preview_seed(plan, attempt)
-        voice = _candidate_voice(plan, candidate, registry)
-        assert voice is not None
         result = self._render_preview(
             plan,
-            voice.character,
+            character,
             preview_text,
             telemetry.seed,
             attempt,
@@ -1401,6 +1409,11 @@ def preview_identity(
         "profile": profile,
         "seed": 0 if supports_generation_seed(backend) else None,
     }
+    if candidate.reference_sha256s and is_narrator(
+        candidate.source_id.removeprefix("character:")
+    ):
+        # Older previews could contain the model's default narrator instead.
+        document["explicit_narrator"] = True
     from vntts.speech.runtime.paths import source_runtime_project
     from vntts.speech.runtime.platform import RUNTIME_ENVIRONMENT_VARIABLES
 

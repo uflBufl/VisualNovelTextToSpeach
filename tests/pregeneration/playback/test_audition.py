@@ -51,6 +51,7 @@ from vntts.speech.synthesis import (
 )
 from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.support import PerformanceLog
+from vntts.voices import resolve_required_voice_reference
 
 
 class VoiceAuditionPreviewServiceTest(unittest.TestCase):
@@ -222,6 +223,54 @@ class VoiceAuditionPreviewServiceTest(unittest.TestCase):
             self.assertEqual(preview.path.read_bytes(), payload)
             self.assertEqual(sidecar.read_bytes(), metadata)
             self.assertEqual(len(backend.requests), 1)
+
+    def test_recorded_narrator_preview_uses_selected_voice_on_a_warm_backend(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = write_manifest(root, rhiannon=clean_wav_bytes())
+            donor = root / "references" / "centurion.wav"
+            donor.write_bytes(clean_wav_bytes(amplitude=0.2))
+            document = json.loads(manifest.read_text())
+            document["voices"][0]["character"] = "Narrator"
+            manifest.write_text(json.dumps(document))
+            settings = AppSettings(speech_backend="moss-tts")
+            backend = FakeBackend("moss-tts")
+            recordings = []
+
+            def start(_name, registry, _cache_root, **_options):
+                backend.registry = registry
+                return backend
+
+            def record_source():
+                reference = resolve_required_voice_reference(
+                    backend.registry,
+                    backend.requests[-1].voice,
+                    None,
+                    backend_name="MOSS-TTS",
+                    missing_message="No narrator fallback",
+                )
+                recordings.append(reference.source)
+
+            backend.on_render = record_source
+            service = VoiceAuditionPreviewService(
+                root / "previews", backend_factory=start
+            )
+            self.addCleanup(service.close)
+            for name in ("centurion", "narrator", "centurion"):
+                source = f"character:{name}"
+                plan = narrator_preview_plan(settings, manifest, source, "A phrase.")
+                service.generate(
+                    plan, plan.groups[0], source, text=f"Phrase {len(recordings)}."
+                )
+            self.assertEqual(
+                recordings,
+                [
+                    donor.resolve(),
+                    (root / "references/rhiannon.wav").resolve(),
+                    donor.resolve(),
+                ],
+            )
+            self.assertEqual(backend.shutdown_count, 0)
 
     def test_qwen_empty_transcript_clears_manifest_conditioning_and_cache_identity(
         self,

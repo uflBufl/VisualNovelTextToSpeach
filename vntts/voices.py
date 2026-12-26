@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from vntts.reference_transcripts import ReferenceTranscriber
 
 default_voice_choice_id = "default"
+VOICE_PREVIEW_CHARACTER = "VNTTS voice preview"
 ZONOS_AUTO_SPEAKER = "ZONOS3-Mini default voice"
 REFERENCE_SELECTION_EXTENSION = "vntts.authoring.reference_selection"
 REFERENCE_SELECTION_SCHEMA_VERSION = 1

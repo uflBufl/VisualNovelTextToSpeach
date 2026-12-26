@@ -156,7 +156,7 @@ class MossTTSVoiceRouterBackend(StreamingVoiceRouterBackend):
             self.narrator_reference,
             backend_name="MOSS-TTS",
             missing_message=(
-                "MOSS-TTS requires a narrator reference recording. Assign an "
+                "MOSS-TTS requires a narrator reference recording. Assign a "
                 "recording to Narrator in Voices."
             ),
             error_type=TTSConfigurationError,

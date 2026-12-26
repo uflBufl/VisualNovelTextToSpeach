@@ -156,6 +156,7 @@ from vntts.speech.worker.factories import (
 )
 from vntts.voice_library import VoiceLibrary
 from vntts.voices import (
+    VOICE_PREVIEW_CHARACTER,
     CharacterVoice,
     CharacterVoiceRegistry,
     VoiceChoice,
@@ -1090,7 +1091,7 @@ class AppController:
         if voice_router is None:
             raise RuntimeError("The speech engine is not ready")
         registry = voice_router.registry
-        preview_character = "VNTTS voice preview"
+        preview_character = VOICE_PREVIEW_CHARACTER
         preview_key = normalize_character_name(preview_character)
         had_assignment = preview_key in registry.assignments
         previous = registry.assignments.get(preview_key)
