@@ -7,7 +7,8 @@ param(
     [string]$StopFile,
     [ValidateSet("windowed", "borderless")]
     [string]$WindowMode = "windowed",
-    [int]$MonitorIndex = 0
+    [int]$MonitorIndex = 0,
+    [string]$RecoveryWave = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,18 +85,40 @@ $Form.Add_KeyDown({
 
 $Timer = New-Object System.Windows.Forms.Timer
 $Timer.Interval = 250
+if ($RecoveryWave) {
+    $Player = [System.Media.SoundPlayer]::new($RecoveryWave)
+    $Player.Load()
+    $Player.PlayLooping()
+    $Deadline = [DateTime]::UtcNow.AddMinutes(2)
+}
 $Timer.Add_Tick({
     if (Test-Path $StopFile -PathType Leaf) {
         $Form.Close()
+    }
+    elseif ($RecoveryWave) {
+        if ([DateTime]::UtcNow -ge $Deadline -or (Test-Path "$ReadyFile.close")) {
+            $Form.Close()
+        }
+        else {
+            $Scene.Text = [DateTime]::UtcNow.ToString("HH:mm:ss.fff")
+        }
     }
     elseif (-not $script:AdvanceAcknowledged) {
         $Form.Activate()
     }
 })
 $Form.Add_Shown({
-    Set-Content -Path $ReadyFile -Value $Form.Handle.ToInt64()
+    Set-Content -LiteralPath "$ReadyFile.tmp" -Value $Form.Handle.ToInt64() -Encoding ASCII
+    Move-Item -LiteralPath "$ReadyFile.tmp" -Destination $ReadyFile
     $Form.Activate()
     $Timer.Start()
 })
 $Form.Add_FormClosed({ $Timer.Stop() })
 [System.Windows.Forms.Application]::Run($Form)
+if ($RecoveryWave) {
+    # Keep process audio alive after the HWND is destroyed.
+    while ([DateTime]::UtcNow -lt $Deadline -and !(Test-Path $StopFile)) {
+        Start-Sleep -Milliseconds 100
+    }
+    $Player.Dispose()
+}

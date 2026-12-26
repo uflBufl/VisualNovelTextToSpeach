@@ -21,35 +21,135 @@
 
 ## Windows verification
 
-### Capture and recovery
+Use PowerShell at the root of a current `main` checkout. Close VNTTS first.
+No portable archive, game or administrator session is needed. Skip a section
+when its prerequisites are missing and leave its boxes open. For an OCR-only
+host without Media Foundation use the [smaller build](#specific-test-environments)
+in place of `scripts/build.py`.
 
-- [ ] During live WASAPI recording, terminate the speech worker mid-phrase.
-  Compare the replacement's first captured phrase with its playback timestamp.
-- [ ] During Windows Graphics Capture, close a disposable window while its
-  process stays alive. Verify `target_closed`, decode the saved MP4 and check
-  that the independent audio tracks remain intact.
-- [ ] Run OCR on Windows without Media Foundation installed.
+```powershell
+git pull --ff-only
+git rev-parse --short HEAD
+uv run --no-project python scripts/build.py
+```
 
-### Separate hardware and model checks
+Continue after a successful [source build](docs/development.md#source-build).
+Keep the revision and the results below. Each `Results folder` is separate.
+Copy its `summary.json` before cleaning temporary files. On failure keep the
+whole folder locally, including logs, until the cause is known.
 
-- [ ] In a fresh profile verify automatic OpenMOSS GGUF selection. Interrupt
-  setup, retry, restart and render without manually choosing Python or CUDA
-  wheels. Compare registered and legacy inline voices and reuse of unchanged
-  references. Measure loaded RAM and VRAM on CPU and Vulkan before adding
-  estimates to Models.
-- [ ] On CUDA with an existing Coqui 0.28 or earlier voice, use Coqui 0.29
-  and pinned XTTS v2 weights. Restart and speak a different line from the
-  same voice. A fresh clone in [the smoke test](scripts/check_windows.py)
-  cannot verify migration.
-- [ ] On BF16-capable CUDA with space for the 8B weights, exercise the
-  [MOSS Delay stack](backends/moss-tts-delay/pyproject.toml) with shared
-  FFmpeg. Verify trusted processor and model loading, revision, dtype,
-  attention, GenerationMixin and custom generation lookup, finite output
-  with a checksum-bound reference, and clean shutdown.
+### Desktop with sound
+
+- [ ] **Playback recovery.** On an unlocked desktop with an active output
+  device and 2 GiB free in TEMP, run the command below. Let the test window
+  close itself. Expect the bundled speech sample to break off and restart
+  from the beginning. Check `speech_recovery: passed` and the measured
+  `dispatch_to_onset_ms` in the summary.
+- [ ] **Window closure, same run.** Check `window_recovery: passed` and
+  `window_stop: target_closed`. The probe keeps the window process alive,
+  decodes the MP4 through the last recorded timestamp and checks both
+  independent audio tracks after closure. The deliberately interrupted
+  source can mark the underlying session incomplete. Use the probe summary.
+
+```powershell
+uv run --no-sync python -m scripts.windows_recovery_check
+```
+
+### Storage
+
+Choose two different, similarly sized regular files per volume. Keep room
+for two temporary copies of the second file on a local disk. For a cold
+client run, restart Windows after the build and use files untouched since
+restart. Enter paths without quotes. Keep both JSON outputs with the storage
+type and cache conditions. Each run times a SHA-256 read and a separate
+copy to local TEMP, then repeats each operation. Mark uncertain cache state
+as first access only. Server cache state is independent of a client restart.
+
+- [ ] **Local disk.** Compare first and repeat timings for each operation.
+- [ ] **Network share, if available.** Repeat on one share. Record whether
+  the server cache was cold or unknown. Keep unverified cold runs open.
+
+```powershell
+uv run --no-sync python -m scripts.windows_storage_check --storage local --read (Read-Host 'Local file A') --copy (Read-Host 'Local file B')
+```
+
+```powershell
+uv run --no-sync python -m scripts.windows_storage_check --storage network --read (Read-Host 'Network file A') --copy (Read-Host 'Network file B')
+```
+
+### OpenMOSS Local on Windows x64
+
+- [ ] **First install, fresh Windows profile only.** Leave existing profiles
+  intact. With VC++ x64 and space for 9.1 GB of weights plus headroom, run
+  `uv run --no-sync vntts-app`. In **Setup > Settings... > Models**, choose
+  **MOSS-TTS Local v1.5 > Download**. During GGUF download select **Cancel
+  download**, then retry. Confirm automatic native setup without choosing
+  Python or CUDA wheels. Select MOSS under **Speech**, quit and relaunch.
+- [ ] **Voice reuse, also possible on an existing installation.** Select
+  MOSS in **Settings... > Speech**. In
+  **Setup > Voice libraries... > Add voice from audio...**, use
+  `samples/speakers/01.wav` or an existing reference. Under **Setup > Choose
+  narrator voice...** select that recording and preview two different new
+  phrases without closing the editor. Save the **MOSS C++** placement and
+  **Support > Support and logs > Export report**. Check `native-speech.json`
+  for `registered` and reuse (`encoded` then `cached-codes` on a fresh
+  reference within one server process). A restart can re-encode the voice.
+- [ ] **Loaded memory.** With the same model and reference, fully quit
+  between runs. In a separate PowerShell set `$env:VNTTS_MOSS_AUX_CPU='1'`
+  and `$env:VNTTS_MOSS_GPU_LAYERS='0'` before launching the app for CPU.
+  Repeat with `$env:VNTTS_MOSS_GPU_LAYERS='-1'` for automatic offload.
+  After the same preview record actual placement, GPU model, working set
+  and dedicated GPU memory for the same server PID in Task Manager > Details.
+  Count Vulkan only with confirmed offload. Keep estimates out of Models
+  until both modes are measured. Close the temporary shell afterwards.
+
+```powershell
+Get-Process -Name moss-tts-server | Select-Object Id, WorkingSet64
+```
+
+### Specific test environments
+
+- [ ] **OCR without Media Foundation.** Only on an existing Windows system
+  without the Media Feature Pack, with working window capture and Tesseract,
+  run the commands below. Check `without_media_foundation: true`,
+  `status: passed`, speaker `Marcus` and the live fixture dialogue.
+  Leave daily Windows features installed. A system with media DLLs returns
+  `skipped` and does not qualify.
+
+```powershell
+uv sync --frozen
+powershell -NoProfile -File scripts/build-windows-capture.ps1
+uv run --no-sync python -m scripts.windows_recovery_check --ocr-only
+```
+
+- [ ] **MOSS Delay 8B.** Only with BF16 CUDA, sufficient memory and storage
+  for 8B weights, and shared FFmpeg DLLs, run the command below.
+  It downloads the pinned model and uses the bundled voice. Keep the results
+  folder with the reference and output hashes, CUDA report, logs and
+  `moss.wav`. Check `moss-delay: passed` and listen to the result.
+
+```powershell
+uv run --locked python -m scripts.check_windows --suite moss --reference .\samples\speakers\01.wav
+```
+
+### Developer follow-up with matching assets
+
+- [ ] Compare registered and legacy inline OpenMOSS voices only with a
+  compatible legacy server and DLLs. Use [the timing probe](scripts/moss_native_pause_probe.py)
+  with `--timing-sequence`, identical model, reference and device and
+  separate output folders. Verify the actual protocol and warm reuse.
+- [ ] On CUDA with an existing Coqui 0.28 or earlier named voice, test a
+  copy of the old cache on Coqui 0.29 with pinned XTTS v2 weights. Confirm
+  the old speaker ID survives restart and reads a different phrase without
+  a reference WAV or recloning. [The smoke test](scripts/check_windows.py)
+  creates a new voice and cannot qualify migration.
+- [ ] Confirm the [Delay stack](backends/moss-tts-delay/pyproject.toml)
+  loads the trusted processor and model at the pinned revision, with the
+  expected dtype, attention, GenerationMixin and custom generation lookup.
+  Verify finite output for the checksum-bound reference and clean worker
+  shutdown before the [corpus comparison](#p2---optional-model-experiments).
 - [ ] Verify the [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini)
   Windows build and local cloning before enabling it there.
-- [ ] Benchmark cold local and network reads and copies separately from
-  warm-cache measurements on systems with those storage configurations.
 
 ## Investigate on recurrence
 
