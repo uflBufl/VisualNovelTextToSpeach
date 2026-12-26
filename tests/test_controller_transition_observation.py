@@ -1058,7 +1058,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     self.generated_transition_harness(next_speaker, next_text)
                 )
                 with patch(
-                    "vntts.reading.advance.coordinator.Timer",
+                    "vntts.reading.advance.timers.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -1325,7 +1325,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             (mixed, ("*whimper™ ... Doris ...",), GeneratedAudioRoute),
         )
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1430,7 +1430,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             )
 
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1484,7 +1484,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             )
         )
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1553,7 +1553,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
     def test_fresh_exact_text_confirms_the_same_accepted_prefix_occurrence(self):
         controller, lines, harness = self.expected_prefix_harness()
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1629,7 +1629,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
                 reader.recognize_frame = recognize
                 with patch(
-                    "vntts.reading.advance.coordinator.Timer",
+                    "vntts.reading.advance.timers.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -1730,7 +1730,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller, lines, harness = self.sequence_playback_harness()
         reader = harness.reader
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1799,7 +1799,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.reading.advance.coordinator.Timer",
+                "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
@@ -1847,7 +1847,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         with (
             patch.object(LiveDialogue, "_track", intercept),
             patch(
-                "vntts.reading.advance.coordinator.Timer",
+                "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
@@ -1920,7 +1920,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         with (
             patch.object(LiveDialogue, "_track", intercept),
             patch(
-                "vntts.reading.advance.coordinator.Timer",
+                "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
@@ -1947,7 +1947,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         with (
             patch(
-                "vntts.reading.advance.coordinator.Timer",
+                "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer") as advancer,
@@ -1985,7 +1985,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         text = "An unnamed unindexed sentence about a harbor and a lost captain."
         reader.recognize_frame = lambda frame: (None, frame["text"])
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -2025,7 +2025,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             else ("Ada", frame["text"])
         )
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()

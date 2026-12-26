@@ -77,7 +77,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
         harness.reader.pipeline.handler = record
         with (
             patch(
-                "vntts.reading.advance.coordinator.Timer",
+                "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
             patch("vntts.controller.DialogueAdvancer", side_effect=advancer),
@@ -168,7 +168,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
             timer = harness.timer_scheduler.pending("request")[0]
             reader.advance.request(
                 reader.active_generation,
-                reader.advance.timer_serial,
+                reader.advance.timers.serial,
                 input_origin="user-diagnostic",
             )
             self.assertTrue(timer.cancelled)

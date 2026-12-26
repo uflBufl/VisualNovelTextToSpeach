@@ -181,8 +181,8 @@ class LiveConfigurationTest(unittest.TestCase):
             auto_advance_terminal_timeout_seconds=TIMEOUT_MAX + 2,
         )
         self.assertEqual(
-            reader.advance.terminal_timeout_seconds
-            - reader.advance.confirmation_timeout_seconds,
+            reader.advance.confirmation.terminal_timeout_seconds
+            - reader.advance.confirmation.interval_seconds,
             TIMEOUT_MAX,
         )
         make_reader(

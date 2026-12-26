@@ -173,7 +173,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                 ocr.assert_called_once()
 
         with (
-            patch("vntts.reading.advance.coordinator.Timer"),
+            patch("vntts.reading.advance.timers.Timer"),
             patch("vntts.controller.DialogueAdvancer") as advancer,
         ):
             advancer.return_value.advance.return_value = True
@@ -505,7 +505,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
             return dispatch()
 
         self.reader.advance.callback = guarded_dispatch
-        with patch("vntts.reading.advance.coordinator.Timer"):
+        with patch("vntts.reading.advance.timers.Timer"):
             self.reader.advance.dispatch(3)
 
         dispatch.assert_called_once_with()

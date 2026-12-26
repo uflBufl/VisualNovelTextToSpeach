@@ -57,7 +57,7 @@ class NavigationDispatchTest(unittest.TestCase):
         reader.play_prepared = finish_sequence_playback
         self.enterContext(
             patch(
-                "vntts.reading.advance.coordinator.Timer",
+                "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             )
         )
@@ -87,7 +87,7 @@ class NavigationDispatchTest(unittest.TestCase):
         reader.advance.request(reader.active_generation)
         reader.advance.dispatch(
             reader.active_generation,
-            reader.advance.timer_serial,
+            reader.advance.timers.serial,
             dialog=RecognizedDialog(line.speaker, line.text, line.line_id),
         )
         self.assertEqual(harness.errors, [])
@@ -111,7 +111,7 @@ class NavigationDispatchTest(unittest.TestCase):
                     harness.timer_scheduler.pending("_confirmation_expired"),
                     [],
                 )
-                self.assertIsNone(harness.reader.advance.retry)
+                self.assertIsNone(harness.reader.advance.confirmation.retry)
                 if action == "stop_live":
                     self.assertIsNone(harness.reader.advance.pending_generation)
                 else:
@@ -123,7 +123,7 @@ class NavigationDispatchTest(unittest.TestCase):
                     self.assertTrue(
                         harness.timer_scheduler.pending("_confirmation_expired")
                     )
-                    self.assertIsNone(harness.reader.advance.retry)
+                    self.assertIsNone(harness.reader.advance.confirmation.retry)
                     self.send_key.assert_called_once_with()
 
     def test_pause_during_original_wait_advances_once_after_resume_and_focus(self):
@@ -320,7 +320,7 @@ class NavigationDispatchTest(unittest.TestCase):
         self.send_key.assert_not_called()
         replacement.assert_not_called()
         self.assertEqual(controller.navigation.cursor.snapshot(), original)
-        self.assertIsNone(reader.advance.pending)
+        self.assertIsNone(reader.advance.confirmation.pending)
         self.assertIsNone(reader.advance.frame_request)
         self.assertTrue(harness.timer_scheduler.pending("request"))
 
@@ -337,7 +337,7 @@ class NavigationDispatchTest(unittest.TestCase):
 
         self.dispatch(controller, harness, lines[0], replace_after_send)
         self.assertEqual(advance.pending_generation, harness.reader.active_generation)
-        self.assertIsNone(advance.retry)
+        self.assertIsNone(advance.confirmation.retry)
         self.assertFalse(harness.timer_scheduler.pending("request"))
         harness.timer_scheduler.fire_next("_confirmation_expired")
         self.assertTrue(advance.confirm_pending())

@@ -455,7 +455,9 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_normal_typing_only_prompts_for_unknown_action_after_timeout(self):
         self.controller.anecdotes.script.hints = {}
-        self.reader.advance.pending = PendingAdvance(1, dispatched_at=100.0)
+        self.reader.advance.confirmation.pending = PendingAdvance(
+            1, dispatched_at=100.0
+        )
         pending = replace(
             self.frame,
             layout_id="anecdote",
@@ -472,7 +474,8 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertFalse(self.playback.jobs)
         with patch(
             "vntts.games.reverse1999.anecdote_reading.monotonic",
-            return_value=100.0 + self.reader.advance.terminal_timeout_seconds,
+            return_value=100.0
+            + self.reader.advance.confirmation.terminal_timeout_seconds,
         ):
             self.hold(pending)
         self.assertIn(

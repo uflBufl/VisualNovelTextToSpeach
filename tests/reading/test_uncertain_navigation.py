@@ -20,7 +20,7 @@ class UncertainNavigationTest(unittest.TestCase):
             harness.reader.invalidate_observation()
         )
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()

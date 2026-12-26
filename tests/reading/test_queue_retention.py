@@ -71,7 +71,7 @@ class SpeechRetentionTest(unittest.TestCase):
         self.assertEqual(reader.playback.last_dispatched.text, "Raw.")
         self.assertEqual(reader.current_canonical_chunk().text, "Corrected.")
 
-        reader.advance.pending = PendingAdvance(reader.active_generation)
+        reader.advance.confirmation.pending = PendingAdvance(reader.active_generation)
         reader._set_generation(reader.active_generation + 1)
         self.assertIsNone(reader.current_canonical_chunk())
         origin = reader.current_canonical_chunk(confirmed_advance_origin=True)

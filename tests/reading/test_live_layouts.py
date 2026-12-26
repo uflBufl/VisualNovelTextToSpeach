@@ -125,16 +125,14 @@ class LiveLayoutsTest(unittest.TestCase):
             return_value=AutoAdvanceAttempt(True, "dispatched", retry=Mock())
         )
         scheduler = ManualTimerScheduler()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=scheduler.create):
             self.reader.advance.dispatch(self.reader.active_generation)
             self.reader.advance.callback.assert_not_called()
             self.speech.run_next()
             self.playback.run_next()
             self.reader.advance.dispatch(self.reader.active_generation)
             self.reader.advance.callback.assert_called_once_with()
-            self.assertIsNone(self.reader.advance.retry)
+            self.assertIsNone(self.reader.advance.confirmation.retry)
             self.push("Select a route", kind="pending", allowed=False)
             self.assertIn(
                 "Select a route.",
@@ -169,7 +167,7 @@ class LiveLayoutsTest(unittest.TestCase):
             return_value=AutoAdvanceAttempt(True, "dispatched")
         )
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=ManualTimerScheduler().create,
         ):
             self.push("First.", kind="anecdote", allowed=True, complete=True)
@@ -237,7 +235,7 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         timers = ManualTimerScheduler()
         self.enterContext(
-            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+            patch("vntts.reading.advance.timers.Timer", side_effect=timers.create)
         )
         original = self.push("First.", kind="anecdote", allowed=True, complete=True)
         self.speech.run_next().result()
@@ -256,7 +254,7 @@ class LiveLayoutsTest(unittest.TestCase):
 
         (replacement,) = timers.pending("request")
         expired.function(*expired.args)
-        self.assertIs(reader.advance.timer, replacement)
+        self.assertIs(reader.advance.timers.current, replacement)
         self.assertTrue(replacement.fire())
         reader.advance.callback.assert_not_called()
         self.push(original.text, kind="anecdote", allowed=True, complete=True)
@@ -282,9 +280,7 @@ class LiveLayoutsTest(unittest.TestCase):
 
     def test_transient_pre_click_refusal_waits_for_fresh_ocr(self):
         timers = ManualTimerScheduler()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=timers.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=timers.create):
             self.start_refused_click(timers)
             self.reader.advance.callback.return_value = AutoAdvanceAttempt(
                 True, "dispatched"
@@ -293,14 +289,12 @@ class LiveLayoutsTest(unittest.TestCase):
             self.reader.advance.callback.assert_called_once_with()
             self.push("First.", kind="anecdote", allowed=True, complete=True)
             self.assertEqual(self.reader.advance.callback.call_count, 2)
-            self.assertEqual(self.reader.advance.pending.attempt, 1)
-            self.assertIsNone(self.reader.advance.retry)
+            self.assertEqual(self.reader.advance.confirmation.pending.attempt, 1)
+            self.assertIsNone(self.reader.advance.confirmation.retry)
 
     def test_persistent_pre_click_refusal_blocks_after_recheck(self):
         timers = ManualTimerScheduler()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=timers.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=timers.create):
             self.start_refused_click(timers)
             timers.fire_next("request")
             self.push("First.", kind="anecdote", allowed=True, complete=True)
@@ -313,9 +307,7 @@ class LiveLayoutsTest(unittest.TestCase):
 
     def test_recheck_does_not_click_a_choice_or_an_unheard_successor(self):
         timers = ManualTimerScheduler()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=timers.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=timers.create):
             self.start_refused_click(timers)
             timers.fire_next("request")
             self.push("Pick one.", kind="pending", allowed=False)
@@ -411,7 +403,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.reader.advance.callback = Mock(return_value=True)
         timers = ManualTimerScheduler()
         self.enterContext(
-            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+            patch("vntts.reading.advance.timers.Timer", side_effect=timers.create)
         )
         text = "The first sentence. The second sentence."
         self.push(text, kind="anecdote", allowed=True, complete=True)
@@ -497,7 +489,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.reader.advance.callback = Mock(return_value=True)
         timers = ManualTimerScheduler()
         self.enterContext(
-            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+            patch("vntts.reading.advance.timers.Timer", side_effect=timers.create)
         )
         text = "The complete anecdote entry."
         self.stable(text, kind="anecdote", allowed=True, complete=True)
@@ -618,9 +610,7 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         scheduler = ManualTimerScheduler()
         self.reader.advance.callback = Mock()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=scheduler.create):
             self.reader.advance.dispatch(self.reader.active_generation)
         self.reader.advance.callback.assert_called_once_with()
         self.assertEqual(self.played, ["The lower dialogue.", "A temporary caption."])
@@ -633,9 +623,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("The lower dialogue.", complete=True)
         self.reader.advance.callback = Mock()
         scheduler = ManualTimerScheduler()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=scheduler.create):
             self.reader.advance.dispatch(self.reader.active_generation)
             self.stable("A temporary caption.", kind="caption")
             self.speech.run_next()
@@ -700,9 +688,7 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         scheduler = ManualTimerScheduler()
         self.enterContext(
-            patch(
-                "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
-            )
+            patch("vntts.reading.advance.timers.Timer", side_effect=scheduler.create)
         )
         origin = self.reader.active_generation
         self.reader.advance.dispatch(origin)
@@ -722,9 +708,11 @@ class LiveLayoutsTest(unittest.TestCase):
     def test_sequence_confirmation_can_still_time_out_after_layout_switch(self):
         scheduler, states = self.switch_layout_after_sequence_dispatch()
         scheduler.fire_next("_confirmation_expired")
-        deadline = monotonic() + self.reader.advance.terminal_timeout_seconds
+        deadline = (
+            monotonic() + self.reader.advance.confirmation.terminal_timeout_seconds
+        )
         with patch(
-            "vntts.reading.advance.coordinator.monotonic", return_value=deadline
+            "vntts.reading.advance.confirmation.monotonic", return_value=deadline
         ):
             scheduler.fire_next("_confirmation_expired")
         self.assertIsNone(self.reader.advance.pending_generation)
@@ -742,7 +730,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.push("The lower dialogue.", complete=True)
         self.reader.advance.callback = Mock(side_effect=OSError("Input result unknown"))
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=ManualTimerScheduler().create,
         ):
             self.reader.advance.dispatch(self.reader.active_generation)
@@ -767,7 +755,7 @@ class LiveLayoutsTest(unittest.TestCase):
             ]
         )
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=ManualTimerScheduler().create,
         ):
             self.reader.advance.dispatch(self.reader.active_generation)
@@ -794,7 +782,7 @@ class LiveLayoutsTest(unittest.TestCase):
 
         self.reader.advance.callback = Mock(side_effect=send)
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=ManualTimerScheduler().create,
         ):
             dispatch = Thread(
@@ -1067,9 +1055,7 @@ class LiveLayoutsTest(unittest.TestCase):
     def test_caption_revokes_delayed_key_without_cancelling_admitted_speech(self):
         self.reader.ocr_purpose = lambda: "legacy"
         scheduler = ManualTimerScheduler()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=scheduler.create):
             self.stable("The lower dialogue.")
             self.speech.run_next()
             self.playback.run_next()
@@ -1091,9 +1077,7 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         scheduler = ManualTimerScheduler()
         text = "The lower dialogue."
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=scheduler.create):
             self.stable(text, complete=True)
             self.speech.run_next().result()
             self.playback.run_next().result()

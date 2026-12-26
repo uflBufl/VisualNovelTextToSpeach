@@ -153,8 +153,7 @@ class PlaybackControls:
             return False
         reader.speech.dispatch()
         if not reader.paused:
-            reader.advance.resume_confirmation()
-            reader.advance.maybe_schedule()
+            reader.advance.resume()
         report()
         return True
 
@@ -165,7 +164,7 @@ class PlaybackControls:
         if interrupted is None:
             reader.notices.interrupt_locked(pause=True)
         reader.frames.invalidate_locked()
-        reader.advance.cancel_locked()
+        reader.advance.cancel_locked(pause=True)
         reader.pause_condition.notify_all()
 
     def mark_output_interrupted(self, chunk: SpeechChunk) -> bool:

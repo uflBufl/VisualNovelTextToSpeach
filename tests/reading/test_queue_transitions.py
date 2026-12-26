@@ -564,7 +564,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                     auto_advance=Mock(),
                 )
                 tracker = IncrementalDialogTracker()
-                with patch("vntts.reading.advance.coordinator.Timer") as timer:
+                with patch("vntts.reading.advance.timers.Timer") as timer:
                     reader.requests.schedule_tracked(
                         tracker, tracker.observe_canonical("Ada", "Hello.", "hello")
                     )
@@ -750,7 +750,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader.requests.enqueue_line("Ada", "Third.", line_id="third")
         timers = live_tests.ManualTimerScheduler()
         self.enterContext(
-            patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
+            patch("vntts.reading.advance.timers.Timer", side_effect=timers.create)
         )
         reader.advance.callback = Mock()
         reader.advance.ready_generation = reader.active_generation

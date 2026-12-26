@@ -140,7 +140,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 "vntts.reading.recognition.recognize_live_frame", side_effect=recognize
             ),
             patch(
-                "vntts.reading.advance.coordinator.Timer",
+                "vntts.reading.advance.timers.Timer",
                 side_effect=harness.timer_scheduler.create,
             ),
         ):

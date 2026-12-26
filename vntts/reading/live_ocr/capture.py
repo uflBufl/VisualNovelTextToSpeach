@@ -160,7 +160,7 @@ class LiveCapture:
         if not focused:
             with reader.state_lock:
                 reader.notices.interrupt_locked()
-                reader.advance.discard_retry_locked()
+                reader.advance.confirmation.discard_retry_locked()
                 reader.frames.invalidate_locked()
         try:
             self.state_changed(focused, interval)
@@ -252,7 +252,7 @@ class LiveCapture:
             if stop_event.is_set() or reader.is_shutting_down:
                 return None
             with reader.state_lock:
-                reader.advance.discard_retry_locked()
+                reader.advance.confirmation.discard_retry_locked()
             if not isinstance(error, OCRPreviewCancelled):
                 reader.report_error(error)
             return self.interval_seconds

@@ -8,9 +8,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from vntts.reading.advance.retry import AdvanceRetry
     from vntts.reading.frames import Frame, FrameContext
     from vntts.reading.live import LiveDialogReader
-    from vntts.reading.live_ocr.contracts import RecognizedDialog
 
 
 @dataclass(frozen=True)
@@ -35,59 +35,6 @@ class FrameRequest:
     generation: int
     requested_at: float
     frame: Frame | None
-
-
-@dataclass
-class AdvanceRetry:
-    """One opportunity to repeat an input for the original visible line."""
-
-    callback: Callable[[], object]
-    dialog: RecognizedDialog
-    owner: str | None
-    capture_context: tuple[object, ...]
-    after: float | None = None
-    first_frame: Frame | None = None
-    first_source: float | None = None
-
-    @staticmethod
-    def context(frame: Frame) -> tuple[object, ...]:
-        provenance = getattr(frame, "provenance", None)
-        return tuple(
-            getattr(provenance, name, None)
-            for name in (
-                "run_id",
-                "session_id",
-                "window_id",
-                "owner_pid",
-                "layout_epoch",
-            )
-        )
-
-    def observe(self, frame: Frame, captured_at: float | None) -> bool:
-        # A capture request can return a cached frame, even with a new capture ID.
-        if self.after is None or captured_at is None or captured_at <= self.after:
-            return False
-        provenance = getattr(frame, "provenance", None)
-        source = getattr(provenance, "source_monotonic", None)
-        if source is None:
-            source = getattr(provenance, "acquired_monotonic", None)
-        if source is None:
-            source = captured_at
-        uncertainty = getattr(provenance, "clock_uncertainty_ms", None) or 0
-        if source - uncertainty / 1000 <= self.after:
-            return False
-        if self.first_source is None:
-            self.first_frame = frame
-            self.first_source = source
-            return False
-        previous = getattr(self.first_frame, "provenance", None)
-        previous_sequence = getattr(previous, "frame_sequence", None)
-        sequence = getattr(provenance, "frame_sequence", None)
-        if source <= self.first_source or frame is self.first_frame:
-            return False
-        if previous_sequence is None or sequence is None:
-            return sequence is previous_sequence
-        return bool(sequence > previous_sequence)
 
 
 @dataclass(slots=True, eq=False)
@@ -126,7 +73,7 @@ class AdvanceRequest:
     def current_locked(self) -> bool:
         return (
             self.owns_dialogue_locked()
-            and self.serial == self.reader.advance.timer_serial
+            and self.serial == self.reader.advance.timers.serial
         )
 
     def can_send_locked(self) -> bool:

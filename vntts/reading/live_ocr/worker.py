@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from threading import Event
 
-    from vntts.reading.advance.request import AdvanceRetry
+    from vntts.reading.advance.retry import AdvanceRetry
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.observation import ReadingLayout, ReadingObservation
     from vntts.reading.tracking import IncrementalDialogTracker
@@ -97,7 +97,7 @@ class OCRFrameConsumer:
                 if stop_event.is_set():
                     return
                 snapshot = reader.frames.latest
-                retry = reader.advance.retry
+                retry = reader.advance.confirmation.retry
                 screen = reader._observe_frame_layout_locked(snapshot.frame)
                 self.dialogue.select_layout_locked(screen.tracked_layout, reports)
                 context = FrameContext.capture_locked(reader)
@@ -115,7 +115,7 @@ class OCRFrameConsumer:
                 with reader.pause_condition:
                     # An unconfirmed retry belongs to this capture alone.
                     if retry is not None and not retry_observed:
-                        reader.advance.discard_retry_locked(retry)
+                        reader.advance.confirmation.discard_retry_locked(retry)
                     reader.frames.processed_version = snapshot.version
                     reader.pause_condition.notify_all()
 
@@ -168,7 +168,7 @@ class OCRFrameConsumer:
         if result.hold_reason is not None:
             return False
         with reader.state_lock:
-            if retry is not reader.advance.retry:
+            if retry is not reader.advance.confirmation.retry:
                 retry = None
             if reader.advance.frame_request is None and retry is None:
                 return False

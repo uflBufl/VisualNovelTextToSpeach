@@ -57,7 +57,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                 (args, details)
             )
         )
-        with patch("vntts.reading.advance.coordinator.Timer"):
+        with patch("vntts.reading.advance.timers.Timer"):
             reader.advance.request(3)
             process_advance_ocr(reader)
         reader.advance.callback.assert_not_called()
@@ -82,7 +82,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
     def test_fresh_equivalent_ocr_compares_original_request_anchor(self):
         reader = self.reader(frame_equivalent=Mock(return_value=True))
         anchor, latest = self.set_distinct_frames(reader)
-        with patch("vntts.reading.advance.coordinator.Timer"):
+        with patch("vntts.reading.advance.timers.Timer"):
             reader.advance.request(3)
             process_advance_ocr(reader)
         reader.frame_equivalent.assert_called_once_with(anchor, latest)
@@ -137,7 +137,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                     return True
 
                 reader.frame_equivalent = compare
-                with patch("vntts.reading.advance.coordinator.Timer"):
+                with patch("vntts.reading.advance.timers.Timer"):
                     reader.advance.request(3)
                     process_advance_ocr(reader)
                 reader.advance.callback.assert_not_called()
@@ -149,7 +149,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             auto_advance=Mock(side_effect=error),
         )
         self.set_distinct_frames(reader)
-        with patch("vntts.reading.advance.coordinator.Timer"):
+        with patch("vntts.reading.advance.timers.Timer"):
             reader.advance.request(3)
             process_advance_ocr(reader)
             process_advance_ocr(reader)
@@ -168,7 +168,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             return True
 
         reader.frame_equivalent = lose_focus
-        with patch("vntts.reading.advance.coordinator.Timer"):
+        with patch("vntts.reading.advance.timers.Timer"):
             reader.advance.request(3)
             process_advance_ocr(reader)
         reader.advance.callback.assert_not_called()
@@ -181,24 +181,24 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             with self.subTest(comparator=comparator):
                 reader = self.reader(frame_equivalent=comparator)
                 self.set_distinct_frames(reader)
-                with patch("vntts.reading.advance.coordinator.Timer"):
+                with patch("vntts.reading.advance.timers.Timer"):
                     reader.advance.request(3)
                     process_advance_ocr(reader)
                 reader.advance.callback.assert_not_called()
 
     def test_stale_timer_keeps_current_timer_without_requesting_ocr(self):
         reader = self.reader()
-        pending = reader.advance.timer = Mock()
-        reader.advance.timer_serial = 6
+        pending = reader.advance.timers.current = Mock()
+        reader.advance.timers.serial = 6
         reader.advance.request(3, 5)
-        self.assertIs(reader.advance.timer, pending)
+        self.assertIs(reader.advance.timers.current, pending)
         reader.advance.callback.assert_not_called()
         self.assertIsNone(reader.advance.frame_request)
 
     def test_scheduler_barrier_reports_why_no_timer_was_created(self):
         reader = self.reader()
         reader.frames.uncertain = True
-        with patch("vntts.reading.advance.coordinator.Timer") as timer:
+        with patch("vntts.reading.advance.timers.Timer") as timer:
             reader.advance.maybe_schedule()
         timer.assert_not_called()
         reader.advance.callback.assert_not_called()
@@ -221,7 +221,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
 
         reader.pipeline.handler = record
         with (
-            patch("vntts.reading.advance.coordinator.Timer"),
+            patch("vntts.reading.advance.timers.Timer"),
             patch("vntts.reading.advance.coordinator.monotonic") as clock,
         ):
             for now in (10.0, 10.1, 10.9, 11.0):
@@ -244,7 +244,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
                     reader.frames.routed, fingerprint=reader.frames.latest.fingerprint
                 )
                 reader.frame_equivalent = lambda *_: True
-                with patch("vntts.reading.advance.coordinator.Timer"):
+                with patch("vntts.reading.advance.timers.Timer"):
                     reader.advance.request(3)
                     process_advance_ocr(reader)
                 self.assertIsNone(reader.advance.pending_generation)
@@ -259,7 +259,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "reading.jsonl"
             log.start_acquisition(path)
-            with patch("vntts.reading.advance.coordinator.Timer"):
+            with patch("vntts.reading.advance.timers.Timer"):
                 reader.advance.request(3)
                 process_advance_ocr(reader)
             log.record("capture", 4, 30.0)
@@ -291,7 +291,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "reading.jsonl"
             log.start_acquisition(path)
-            with patch("vntts.reading.advance.coordinator.Timer"):
+            with patch("vntts.reading.advance.timers.Timer"):
                 reader.advance.request(3)
                 process_advance_ocr(reader)
                 process_advance_ocr(reader)

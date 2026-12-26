@@ -120,7 +120,12 @@ class LiveDialogue:
     ) -> DialogRoute | None:
         reader = self.reader
         ocr = reader.pipeline.ocr
-        ocr.call("observing-transition", reader.advance.observe_text, character, text)
+        ocr.call(
+            "observing-transition",
+            reader.advance.confirmation.observe_text,
+            character,
+            text,
+        )
         if not text:
             ocr.call(
                 "tracking-empty", self.tracker.observe, character or "Narrator", ""

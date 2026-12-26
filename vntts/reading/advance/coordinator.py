@@ -4,22 +4,20 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import ExitStack
-from threading import Timer
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from vntts.reading.advance.confirmation import PendingAdvance
+from vntts.reading.advance.confirmation import AdvanceConfirmation
 from vntts.reading.advance.request import (
     AdvanceRequest,
-    AdvanceRetry,
     AutoAdvanceAttempt,
     FrameRequest,
 )
+from vntts.reading.advance.retry import AdvanceRetry
+from vntts.reading.advance.timers import AdvanceTimers
 from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.limits import (
-    finite_seconds,
     nonnegative_seconds,
-    positive_wait_seconds,
     thread_seconds,
 )
 from vntts.reading.observation import observation_for
@@ -51,20 +49,12 @@ class LiveAdvance:
         self.callback = callback
         self.require_visible = bool(require_visible)
         self.delay_seconds = delay_seconds
-        self.confirmation_timeout_seconds = positive_wait_seconds(
-            confirmation_timeout_seconds, "auto_advance_confirmation_timeout_seconds"
-        )
-        self.terminal_timeout_seconds = finite_seconds(
-            terminal_timeout_seconds, "auto_advance_terminal_timeout_seconds"
-        )
-        if self.terminal_timeout_seconds <= self.confirmation_timeout_seconds:
-            raise ValueError(
-                "auto_advance_terminal_timeout_seconds must be greater than "
-                "auto_advance_confirmation_timeout_seconds"
-            )
-        thread_seconds(
-            self.terminal_timeout_seconds - self.confirmation_timeout_seconds,
-            "auto_advance_terminal_timeout_seconds",
+        self.timers = AdvanceTimers()
+        self.confirmation = AdvanceConfirmation(
+            reader,
+            self.timers,
+            confirmation_timeout_seconds=confirmation_timeout_seconds,
+            terminal_timeout_seconds=terminal_timeout_seconds,
         )
         self.state_changed = state_changed or (
             lambda _state, _generation, _attempt: None
@@ -79,12 +69,8 @@ class LiveAdvance:
         self._focus_wait_generation: int | None = None
         self._visual_wait_generation: int | None = None
         self._gate_reports: dict[str, tuple[object, int, float]] = {}
-        self.timer: Timer | None = None
-        self.timer_serial = 0
         self.frame_request: FrameRequest | None = None
         self._sending: AdvanceRequest | None = None
-        self.pending: PendingAdvance | None = None
-        self.retry: AdvanceRetry | None = None
         self.input_origin = "automatic"
         self._last_dispatch: tuple[int, str] | None = None
 
@@ -99,32 +85,37 @@ class LiveAdvance:
 
     @property
     def pending_generation(self) -> int | None:
-        pending = self.pending
+        pending = self.confirmation.pending
         return pending.generation if pending is not None else None
 
     def dispatch_id_locked(self, generation: int) -> str | None:
         last = self._last_dispatch
         return last[1] if last is not None and last[0] == generation else None
 
-    def _end_wait_locked(self) -> None:
-        self.pending = None
-        self._focus_wait_generation = None
-        self._visual_wait_generation = None
-
-    def cancel_locked(self) -> None:
-        """Revoke unsent input and timers. A pause keeps an already sent input."""
-        self.retry = None
-        timer = self.timer
-        self.timer = None
+    def cancel_locked(self, *, pause: bool = False) -> None:
+        """Revoke permission to send. Pause still needs an in-flight receipt."""
+        self.confirmation.discard_retry_locked()
         self.frame_request = None
-        self._sending = None
+        if not pause:
+            self._sending = None
         self.input_origin = "automatic"
-        self.timer_serial += 1
+        self.timers.cancel_locked()
+
+    def resume(self) -> None:
+        with self._reader.state_lock:
+            # Until the receipt arrives we don't know which attempt to monitor.
+            if self._sending is not None:
+                return
+            timer = self.confirmation.resume_locked()
         if timer is not None:
-            timer.cancel()
+            timer.start()
+        else:
+            self.maybe_schedule()
 
     def stop_locked(self) -> None:
-        self._end_wait_locked()
+        self.confirmation.pending = None
+        self._focus_wait_generation = None
+        self._visual_wait_generation = None
         self.cancel_locked()
 
     def clear_locked(self) -> None:
@@ -152,13 +143,13 @@ class LiveAdvance:
                 self.stop_locked()
                 return False
             if changed:
-                self.retry = None
+                self.confirmation.discard_retry_locked()
                 if self._sending is not None:
                     # The callback can be on either side of the native press.
                     # Revoke permission to send, but still accept its receipt.
                     self._sending.sender_replaced = True
                     return True
-                if self.pending is None:
+                if self.confirmation.pending is None:
                     self.cancel_locked()
         self.maybe_schedule()
         return True
@@ -186,23 +177,14 @@ class LiveAdvance:
             self.block_reason = str(reason).strip() or None
         return True
 
-    def _confirm_locked(self, pending: PendingAdvance, reports: ExitStack) -> None:
-        self._end_wait_locked()
-        reports.callback(
-            self.report_state, "confirmed", pending.generation, pending.attempt
-        )
-        reports.callback(
-            self._reader.pipeline.confirmed_locked(pending.generation, pending.attempt)
-        )
-
     def confirm_pending(self) -> bool:
         """Confirm a sent input from cursor-owned visual evidence."""
         with ExitStack() as reports, self._reader.state_lock:
-            pending = self.pending
+            pending = self.confirmation.pending
             if pending is None:
                 return False
             self.cancel_locked()
-            self._confirm_locked(pending, reports)
+            self.confirmation.confirm_locked(reports)
         return True
 
     def generation_changed_locked(self, previous: int, reports: ExitStack) -> None:
@@ -214,36 +196,31 @@ class LiveAdvance:
         self.ready_generation = None
         self.blocked_generation = None
         self.block_reason = None
-        pending = self.pending
+        pending = self.confirmation.pending
         if pending is not None and pending.requires_cursor_confirmation:
             # Layout trackers can change before the cursor identifies a successor.
             # Keep the confirmation deadline without repeating the original key.
-            self.retry = None
+            self.confirmation.discard_retry_locked()
             return
         if pending is not None and pending.generation == previous:
             self.confirmed_origin_generation = previous
-            self._confirm_locked(pending, reports)
+            self.confirmation.confirm_locked(reports)
         self.cancel_locked()
 
     def invalidate_route_locked(self) -> None:
         self.ready_generation = None
         # A noisy frame can revoke an unsent request. A sent key still needs
         # its confirmation deadline even when this route no longer matches.
-        if self.pending is None:
+        if self.confirmation.pending is None:
             self.cancel_locked()
         else:
-            self.retry = None
+            self.confirmation.discard_retry_locked()
 
     def awaiting_dialogue_locked(self) -> bool:
-        return self.pending is not None or (
+        return self.confirmation.pending is not None or (
             self.last_dispatched_generation == self._reader.active_generation
             and self.failed_generation == self._reader.active_generation
         )
-
-    def observe_text(self, character: str | None, text: str) -> None:
-        with self._reader.state_lock:
-            if self.pending is not None:
-                self.pending.observe_text(character, text, monotonic())
 
     def observe_frame(
         self,
@@ -257,36 +234,22 @@ class LiveAdvance:
             if not snapshot.same_capture(self._reader.frames.latest):
                 return False
             request = self.frame_request
-            serial = self.timer_serial
+            serial = self.timers.serial
         if (
             request is not None
             and snapshot.captured_at is not None
             and snapshot.captured_at >= request.requested_at
         ):
             self.dispatch(request.generation, serial, dialog=dialog)
-        elif (
-            retry is not None
-            and snapshot.visible
-            and retry.context(snapshot.frame) == retry.capture_context
-            and dialog == retry.dialog
-        ):
+        elif retry is not None and retry.matches(snapshot, dialog):
             with self._reader.state_lock:
-                if self.retry is not retry:
+                if self.confirmation.retry is not retry:
                     return False
                 if not retry.observe(snapshot.frame, snapshot.captured_at):
                     return True
                 generation = self._reader.active_generation
             self.dispatch(generation, serial, retry=retry)
         return False
-
-    def discard_retry_locked(self, retry: AdvanceRetry | None = None) -> None:
-        # A late frame cannot discard a retry created by a newer dispatch.
-        if retry is None or self.retry is retry:
-            self.retry = None
-
-    def check_owner_locked(self, owner: str | None) -> None:
-        if self.retry is not None and self.retry.owner != owner:
-            self.retry = None
 
     def update_ready(
         self,
@@ -314,7 +277,7 @@ class LiveAdvance:
                 )
                 else None
             )
-            if self.ready_generation is None and self.pending is None:
+            if self.ready_generation is None and self.confirmation.pending is None:
                 self.cancel_locked()
         self.maybe_schedule()
 
@@ -344,9 +307,9 @@ class LiveAdvance:
             "already_dispatched": (
                 self.last_dispatched_generation == reader.active_generation
             ),
-            "timer_pending": self.timer is not None,
+            "timer_pending": self.timers.current is not None,
             "timer_serial": timer_serial,
-            "current_timer_serial": self.timer_serial,
+            "current_timer_serial": self.timers.serial,
             "frame_version": reader.frames.latest.version,
             "processed_frame_version": reader.frames.processed_version,
             "frame_route_epoch": reader.frames.epoch,
@@ -428,30 +391,17 @@ class LiveAdvance:
         return (
             self.ready_generation == generation
             and self._sending is None
-            and self.pending is None
+            and self.confirmation.pending is None
             and self.frame_request is None
             and self._eligible_locked(generation)
         )
-
-    def _arm_timer_locked(
-        self, delay: float, callback: Callable[..., None], *args: int
-    ) -> Timer:
-        """Publish the new timer under the reader lock, then start it outside."""
-        self.timer_serial += 1
-        timer = Timer(delay, callback, args=(*args, self.timer_serial))
-        timer.daemon = True
-        self.timer = timer
-        return timer
-
-    def _timer_current_locked(self, serial: int | None) -> bool:
-        return serial is None or serial == self.timer_serial
 
     def maybe_schedule(self) -> None:
         reader = self._reader
         with reader.state_lock:
             generation = reader.active_generation
             if (
-                self.timer is not None
+                self.timers.current is not None
                 or reader.frames.uncertain
                 or not self._can_request_locked(generation)
             ):
@@ -461,7 +411,7 @@ class LiveAdvance:
                 timer = None
             else:
                 details = None
-                timer = self._arm_timer_locked(
+                timer = self.timers.arm_locked(
                     self.delay_seconds, self.request, generation
                 )
         if timer is None:
@@ -486,24 +436,20 @@ class LiveAdvance:
             self.dispatch(generation, timer_serial)
             return
         with reader.pause_condition:
-            if not self._timer_current_locked(timer_serial):
-                return
-            # A fired timer is spent even if the latest capture rules out input.
-            # An operator request can refer to a timer that is still pending.
+            # A refused diagnostic may refer to a still-live automatic timer.
             if input_origin == "automatic" and timer_serial is not None:
-                self.timer = None
+                if not self.timers.consume_locked(timer_serial):
+                    return
+            elif not self.timers.matches_locked(timer_serial):
+                return
             if (
                 (input_origin == "user-diagnostic" and generation <= 0)
                 or self.last_dispatched_generation == generation
                 or not self._can_request_locked(generation)
             ):
                 return
-            timer = self.timer
-            self.timer = None
-            if timer is not None:
-                timer.cancel()
-            if input_origin == "user-diagnostic":
-                self.timer_serial += 1
+            if input_origin == "user-diagnostic" or self.timers.current is not None:
+                self.timers.cancel_locked()
             self.input_origin = input_origin
             self.frame_request = FrameRequest(
                 generation, monotonic(), reader.frames.routed.frame
@@ -524,16 +470,7 @@ class LiveAdvance:
                 self.ready_generation == generation
                 and self.last_dispatched_generation != generation
             )
-        return (
-            self.retry is retry
-            and self.pending is not None
-            and self.pending.generation == generation
-            and self.pending.attempt == 1
-            and reader.frames.latest.visible
-            and reader.frames.routed.same_capture(reader.frames.latest)
-            and not self.pending.text
-            and not self.pending.hidden
-        )
+        return self.confirmation.can_retry_locked(generation, retry)
 
     def dispatch(
         self,
@@ -546,13 +483,16 @@ class LiveAdvance:
         reader = self._reader
         reason = None
         with reader.state_lock:
-            if not self._timer_current_locked(timer_serial):
-                reason = "stale-auto-advance-timer"
+            # Visible delays were consumed before requesting fresh OCR.
+            # A direct dispatch must never detach a confirmation deadline.
+            if not self.require_visible and timer_serial is not None and retry is None:
+                current = self.timers.consume_locked(timer_serial)
             else:
-                if retry is None:
-                    self.timer = None
-                if not self.can_dispatch_locked(generation, retry):
-                    reason = "dispatch-precondition"
+                current = self.timers.matches_locked(timer_serial)
+            if not current:
+                reason = "stale-auto-advance-timer"
+            elif not self.can_dispatch_locked(generation, retry):
+                reason = "dispatch-precondition"
             details = (
                 self._gate_details_locked(timer_serial) if reason is not None else None
             )
@@ -562,7 +502,7 @@ class LiveAdvance:
         focused = reader.capture.is_focused()
         with reader.state_lock:
             if (
-                not self._timer_current_locked(timer_serial)
+                not self.timers.matches_locked(timer_serial)
                 or generation != reader.active_generation
                 or reader.paused
                 or reader.stop_event.is_set()
@@ -610,7 +550,7 @@ class LiveAdvance:
         focused = reader.capture.is_focused()
         with reader.state_lock:
             if (
-                not self._timer_current_locked(timer_serial)
+                not self.timers.matches_locked(timer_serial)
                 or context.run_id != reader.run_id
                 or owner != current_owner
                 or (retry is not None and owner != retry.owner)
@@ -628,7 +568,7 @@ class LiveAdvance:
                     generation,
                     context,
                     reader.speech.epoch,
-                    self.timer_serial,
+                    self.timers.serial,
                     owner,
                     retry,
                 )
@@ -655,7 +595,7 @@ class LiveAdvance:
                 if (
                     self.frame_request is not None
                     and self.frame_request.generation == generation
-                    and self._timer_current_locked(timer_serial)
+                    and self.timers.matches_locked(timer_serial)
                 ):
                     self.cancel_locked()
             retain_visual_wait_frames(
@@ -733,8 +673,13 @@ class LiveAdvance:
             self._sent(request, receipt, dialog, same_routed, frame_equivalence_ms)
         finally:
             with reader.state_lock:
+                # A refusal arriving after Pause/Resume releases the last
+                # barrier to scheduling a fresh request.
+                resume = self._sending is request and not request.current_locked()
                 if self._sending is request:
                     self._sending = None
+            if resume:
+                self.resume()
 
     def _declined(
         self,
@@ -788,53 +733,41 @@ class LiveAdvance:
         generation, retry = request.generation, request.retry
         dispatch_id = receipt.dispatch_id
         with reader.state_lock:
-            if self._sending is request:
+            awaiting_receipt = self._sending is request
+            if awaiting_receipt:
                 self._sending = None
             if not request.owns_dialogue_locked():
                 return
-            # A sent key cannot be unsent. If Pause has already been released,
-            # a newly scheduled timer still must not press the same key again.
             self.last_dispatched_generation = generation
-            if not request.current_locked() and not reader.paused:
+            # Pause invalidates permission to send, not a key already sent.
+            # Only the original sender may resume monitoring after that barrier.
+            current = request.current_locked()
+            if not current and not awaiting_receipt:
                 return
             self._focus_wait_generation = None
             self._visual_wait_generation = None
             attempt = 2 if retry is not None else 1
-            if self.timer is not None:
-                self.timer.cancel()
             self._last_dispatch = (
                 (generation, dispatch_id) if dispatch_id is not None else None
             )
             self.frame_request = None
-            self.retry = None
-            if (
-                not reader.paused
-                and not request.sender_replaced
-                and attempt == 1
-                and dialog is not None
-                and self.input_origin == "automatic"
-                and not observation_for(reader.frames.latest.frame).uses_click
-                and receipt.retry is not None
-            ):
-                self.retry = AdvanceRetry(
-                    receipt.retry,
-                    dialog,
-                    request.owner,
-                    AdvanceRetry.context(reader.frames.latest.frame),
-                )
             dispatched_at = monotonic()
-            self.pending = PendingAdvance(
+            timer = self.confirmation.begin_locked(
                 generation,
                 attempt,
                 requires_cursor_confirmation=receipt.requires_cursor_confirmation,
-                origin=reader.last_observation,
+                retry=AdvanceRetry.for_input(
+                    request,
+                    receipt,
+                    dialog,
+                    automatic=current
+                    and not reader.paused
+                    and self.input_origin == "automatic",
+                ),
                 dispatched_at=dispatched_at,
             )
-            reader.pipeline.dispatched_locked(dispatched_at)
-            if reader.paused:
-                # Resume monitors the existing press without retrying it.
+            if timer is None:
                 return
-            timer = self._arm_confirmation_locked(self.pending)
             report = reader.pipeline.event_locked(
                 "key-dispatch",
                 generation,
@@ -859,7 +792,10 @@ class LiveAdvance:
         if refusal_reason is None and not reader.capture.is_focused():
             refusal_reason = "focus-wait"
         with reader.state_lock:
-            if not request.current_locked():
+            # An exception leaves the sender in flight with an unknown OS
+            # result. Pause must not turn it into permission to press again.
+            unknown = self._sending is request and request.owns_dialogue_locked()
+            if not unknown and not request.current_locked():
                 release_advance()
                 return
             if refusal_reason == "reading-control-barrier":
@@ -892,133 +828,6 @@ class LiveAdvance:
         if report_wait:
             self.report_state(refusal_reason, generation, 0)
         self.maybe_schedule()
-
-    def _confirmation_current_locked(self, pending: PendingAdvance) -> bool:
-        reader = self._reader
-        return (
-            self.pending is pending
-            and (
-                pending.generation == reader.active_generation
-                or pending.requires_cursor_confirmation
-            )
-            and not reader.paused
-            and not reader.stop_event.is_set()
-        )
-
-    def _confirmation_expired(
-        self,
-        generation: int,
-        attempt: int,
-        terminal: bool = False,
-        timer_serial: int | None = None,
-    ) -> None:
-        reader = self._reader
-        with reader.state_lock:
-            if not self._timer_current_locked(timer_serial):
-                return
-            self.timer = None
-            pending = self.pending
-            if (
-                pending is None
-                or pending.generation != generation
-                or pending.attempt != attempt
-                or not self._confirmation_current_locked(pending)
-            ):
-                return
-            serial = self.timer_serial
-        focused = reader.capture.is_focused()
-        now = monotonic()
-        with ExitStack() as reports, reader.state_lock:
-            # Pause and resume can replace the timer for the same attempt.
-            # Commit the next deadline or timeout before releasing the lock.
-            if serial != self.timer_serial or not self._confirmation_current_locked(
-                pending
-            ):
-                return
-            state, timer = self._resolve_confirmation_locked(
-                pending, terminal=terminal, focused=focused, now=now
-            )
-            if timer is None:
-                reports.callback(
-                    reader.pipeline.event_locked(
-                        "auto-advance-timeout", generation, now, attempt=attempt
-                    )
-                )
-        if state is not None:
-            self.report_state(state, generation, attempt)
-        if timer is not None:
-            timer.start()
-
-    def _resolve_confirmation_locked(
-        self,
-        pending: PendingAdvance,
-        *,
-        terminal: bool,
-        focused: bool,
-        now: float,
-    ) -> tuple[str | None, Timer | None]:
-        if not focused:
-            self.retry = None
-            return None, self._arm_confirmation_locked(pending, terminal=terminal)
-
-        reader = self._reader
-        result = pending.check(
-            now=now,
-            terminal=terminal,
-            hidden=(
-                not reader.frames.latest.visible
-                and reader.frames.latest.captured_at is not None
-                and reader.frames.latest.captured_at > pending.dispatched_at
-            ),
-            returning_frame=reader.frames.latest.visible and reader.frames.pending,
-            interval=self.confirmation_timeout_seconds,
-            timeout=self.terminal_timeout_seconds,
-        )
-        if not result.allow_retry:
-            self.retry = None
-        elif self.retry is not None:
-            # Only two distinct captures after this point can authorize a retry.
-            self.retry.after = monotonic()
-        if result.next_delay is None:
-            if pending.requires_cursor_confirmation:
-                # A terminal timeout changes the expected successor to recovery
-                # even if the screen has not changed since OCR started.
-                reader.frames.invalidate_locked()
-            self.failed_generation = reader.active_generation
-            self._end_wait_locked()
-            return result.state, None
-        return result.state, self._arm_confirmation_locked(
-            pending, delay_seconds=result.next_delay, terminal=True
-        )
-
-    def _arm_confirmation_locked(
-        self,
-        pending: PendingAdvance,
-        *,
-        delay_seconds: float | None = None,
-        terminal: bool = False,
-    ) -> Timer:
-        return self._arm_timer_locked(
-            self.confirmation_timeout_seconds
-            if delay_seconds is None
-            else delay_seconds,
-            self._confirmation_expired,
-            pending.generation,
-            pending.attempt,
-            terminal,
-        )
-
-    def resume_confirmation(self) -> None:
-        with self._reader.state_lock:
-            pending = self.pending
-            if (
-                pending is None
-                or self.timer is not None
-                or not self._confirmation_current_locked(pending)
-            ):
-                return
-            timer = self._arm_confirmation_locked(pending)
-        timer.start()
 
     def report_state(self, state: str, generation: int, attempt: int) -> None:
         try:

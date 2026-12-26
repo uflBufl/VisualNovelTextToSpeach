@@ -189,7 +189,7 @@ def recognize_current_frame(
             or ocr_inactive_reason_locked(reader) is not None
         ):
             return None
-        reader.advance.check_owner_locked(owner)
+        reader.advance.confirmation.check_owner_locked(owner)
         queue_epoch = reader.speech.epoch
         generation = reader.active_generation
     ocr.progress("recognizing")

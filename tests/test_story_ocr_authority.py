@@ -441,7 +441,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
         harness.reader.recognize_frame = recognize
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -500,7 +500,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         harness.reader.recognize_frame = recognize
         harness.reader.play_prepared = play
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -1220,7 +1220,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
 
                 harness.reader.recognize_frame = recognize
                 with patch(
-                    "vntts.reading.advance.coordinator.Timer",
+                    "vntts.reading.advance.timers.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()

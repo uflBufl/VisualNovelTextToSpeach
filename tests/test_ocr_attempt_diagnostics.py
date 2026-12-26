@@ -241,7 +241,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.events.clear()
                 self.reader.frames.processed_version = 0
                 self.reader.dialog_observed = Mock()
-                self.reader.advance.observe_text = Mock()
+                self.reader.advance.confirmation.observe_text = Mock()
                 self.reader.report_error.side_effect = lambda _: end.set()
 
                 def recognize(_frame):
@@ -263,7 +263,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
                 self.assertFalse(self.reader.paused)
                 self.assertFalse(self.reader.frames.pending)
                 self.assertIsNone(self.reader.frames.observed.frame)
-                self.reader.advance.observe_text.assert_not_called()
+                self.reader.advance.confirmation.observe_text.assert_not_called()
                 self.reader.dialog_observed.assert_not_called()
                 self.reader.report_error.assert_not_called()
                 self.policy.observe.assert_not_called()

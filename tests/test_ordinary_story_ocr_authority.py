@@ -444,7 +444,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     )
                 )
                 with patch(
-                    "vntts.reading.advance.coordinator.Timer",
+                    "vntts.reading.advance.timers.Timer",
                     side_effect=harness.timer_scheduler.create,
                 ):
                     harness.start()
@@ -553,7 +553,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
         harness.reader.recognize_frame = recognize
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -672,7 +672,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             )
         )
         with patch(
-            "vntts.reading.advance.coordinator.Timer",
+            "vntts.reading.advance.timers.Timer",
             side_effect=harness.timer_scheduler.create,
         ):
             harness.start()
@@ -746,7 +746,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         reader = harness.reader
         generation = reader.active_generation
         reader.advance.last_dispatched_generation = generation
-        reader.advance.pending = PendingAdvance(generation)
+        reader.advance.confirmation.pending = PendingAdvance(generation)
         reader._set_generation(generation + 1)
 
         with self.assertRaises(OCRUncertainError):
@@ -770,7 +770,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         reader = harness.reader
         generation = reader.active_generation
         reader.advance.last_dispatched_generation = generation
-        reader.advance.pending = PendingAdvance(generation)
+        reader.advance.confirmation.pending = PendingAdvance(generation)
         reader._set_generation(generation + 1)
 
         raw = replace(authority.observed(successor.text, "222", 0), confidence=0)
@@ -801,7 +801,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     generation = reader.active_generation
                     reader.advance.last_dispatched_generation = generation
                     if after_image_change:
-                        reader.advance.pending = PendingAdvance(generation)
+                        reader.advance.confirmation.pending = PendingAdvance(generation)
                         reader._set_generation(generation + 1)
                     raw = authority.observed(observed, "222", 0)
                     resolution = controller.recognition.resolve_result(raw)
@@ -900,7 +900,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                     reader.toggle_pause()
                 elif case == "expired origin":
                     generation = reader.active_generation
-                    reader.advance.pending = PendingAdvance(generation)
+                    reader.advance.confirmation.pending = PendingAdvance(generation)
                     reader._set_generation(generation + 1)
                     reader._set_generation(generation + 2)
                 resolution = controller.recognition.resolve_result(raw)
@@ -1140,7 +1140,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
 
                 with (
                     patch(
-                        "vntts.reading.advance.coordinator.Timer",
+                        "vntts.reading.advance.timers.Timer",
                         side_effect=harness.timer_scheduler.create,
                     ),
                     patch(
@@ -1193,7 +1193,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 reader = harness.reader
                 if case != "no key":
                     reader.advance.last_dispatched_generation = reader.active_generation
-                    reader.advance.pending = PendingAdvance(reader.active_generation)
+                    reader.advance.confirmation.pending = PendingAdvance(
+                        reader.active_generation
+                    )
                     reader._set_generation(reader.active_generation + 1)
                 if case == "expired":
                     reader._set_generation(reader.active_generation + 1)

@@ -366,7 +366,7 @@ class LiveDialogReader:
         """Withhold visual continuation until fresh OCR rebinds the current owner."""
         with self.state_lock:
             self.frames.mark_uncertain_locked()
-            self.advance.discard_retry_locked()
+            self.advance.confirmation.discard_retry_locked()
             self._clear_observation_route()
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
 

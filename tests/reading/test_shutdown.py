@@ -58,9 +58,9 @@ class LiveShutdownTest(unittest.TestCase):
                 self.assertTrue(captured.wait(1))
                 with reader.pause_condition:
                     reader.active_generation = 3
-                    reader.advance.timer = Mock()
-                    reader.advance.timer.cancel.side_effect = primary
-                    serial = reader.advance.timer_serial
+                    reader.advance.timers.current = Mock()
+                    reader.advance.timers.current.cancel.side_effect = primary
+                    serial = reader.advance.timers.serial
 
                 reader.speech.schedule([SpeechChunk(3, "Ada", "line")])
                 self.assertTrue(waiting.wait(1))
@@ -85,8 +85,8 @@ class LiveShutdownTest(unittest.TestCase):
             with self.subTest(primary=type(primary).__name__):
                 interrupt = Mock(side_effect=KeyboardInterrupt("speech interruption"))
                 reader = create_reader(interrupt_speech=interrupt)
-                reader.advance.timer = Mock()
-                reader.advance.timer.cancel.side_effect = primary
+                reader.advance.timers.current = Mock()
+                reader.advance.timers.current.cancel.side_effect = primary
                 first, second = Future(), Future()
                 first.cancel = Mock(side_effect=RuntimeError("first future"))
                 reader.speech_executor.submit.side_effect = (first, second)
@@ -106,7 +106,7 @@ class LiveShutdownTest(unittest.TestCase):
                     ],
                 )
                 self.assertTrue(second.cancelled())
-                self.assertIsNone(reader.advance.timer)
+                self.assertIsNone(reader.advance.timers.current)
                 self.assertTrue(reader.emergency_stopped)
                 self.assertFalse(reader.paused)
                 interrupt.assert_called_once_with()
@@ -117,8 +117,10 @@ class LiveShutdownTest(unittest.TestCase):
             reader = create_reader()
             chunk = SpeechChunk(0, "Ada", "line")
             reader.playback_pause.set_paused(True)
-            reader.advance.timer = Mock()
-            reader.advance.timer.cancel.side_effect = OSError("timer cancellation")
+            reader.advance.timers.current = Mock()
+            reader.advance.timers.current.cancel.side_effect = OSError(
+                "timer cancellation"
+            )
 
             def paused_playback():
                 with reader.pause_condition:

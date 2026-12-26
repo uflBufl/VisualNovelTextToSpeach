@@ -3825,16 +3825,14 @@ class MainTest(unittest.TestCase):
 
         reader.recognize_frame = recognize
         scheduler = ManualTimerScheduler()
-        with patch(
-            "vntts.reading.advance.coordinator.Timer", side_effect=scheduler.create
-        ):
+        with patch("vntts.reading.advance.timers.Timer", side_effect=scheduler.create):
             reader.advance.maybe_schedule()
-            timer = reader.advance.timer
+            timer = reader.advance.timers.current
             self.assertIsNotNone(timer)
             controller._ocr_uncertain(OCRResult("Narrator", "noise", 0, "test", 1), 60)
             self.assertIsNone(reader.suppressed_generation)
             self.assertTrue(reader.frames.uncertain)
-            self.assertIs(reader.advance.timer, timer)
+            self.assertIs(reader.advance.timers.current, timer)
             timer.fire()
             self.assertEqual(reader.advance.frame_request.generation, chunk.generation)
             controller._auto_advance_dialog.assert_not_called()
@@ -3845,7 +3843,7 @@ class MainTest(unittest.TestCase):
             reader.ocr.run(stopped_worker)
             self.assertFalse(reader.frames.uncertain)
             self.assertEqual(reader.active_generation, chunk.generation)
-            self.assertIsNone(reader.advance.timer)
+            self.assertIsNone(reader.advance.timers.current)
             controller._auto_advance_dialog.assert_not_called()
             reader.frames.latest = replace(
                 reader.frames.latest,
@@ -3892,9 +3890,9 @@ class MainTest(unittest.TestCase):
                 )
                 reader.bind_current_frame_route()
                 reader.advance.ready_generation = 4
-                with patch("vntts.reading.advance.coordinator.Timer"):
+                with patch("vntts.reading.advance.timers.Timer"):
                     reader.advance.maybe_schedule()
-                self.assertIsNone(reader.advance.timer)
+                self.assertIsNone(reader.advance.timers.current)
 
     def _live_ocr_check(self, reader):
         snapshot = FrameSnapshot(object(), visible=True, version=1)
@@ -4069,7 +4067,7 @@ class MainTest(unittest.TestCase):
             return "Alice", "Trusted line."
 
         reader.recognize_frame = recognize
-        with patch("vntts.reading.advance.coordinator.Timer"):
+        with patch("vntts.reading.advance.timers.Timer"):
             reader.ocr.run(stopped_worker)
         self.assertFalse(reader.frames.uncertain)
         self.assertEqual(reader.active_generation, generation)
@@ -4087,7 +4085,7 @@ class MainTest(unittest.TestCase):
         playback.run_next()
         self.assertEqual(played, ["admitted audio"])
         self.assertTrue(reader.frames.uncertain)
-        self.assertIsNone(reader.advance.timer)
+        self.assertIsNone(reader.advance.timers.current)
         advance.assert_not_called()
         interrupt.assert_not_called()
         self.assertFalse(any(stage == "queue-cancelled" for stage, _, _ in events))
@@ -4186,13 +4184,15 @@ class MainTest(unittest.TestCase):
         controller.navigation.prefix_dispatch_lease = SequenceEventLease(
             "event-1", cursor.occurrence_id
         )
-        reader.advance.pending = PendingAdvance(1, requires_cursor_confirmation=True)
+        reader.advance.confirmation.pending = PendingAdvance(
+            1, requires_cursor_confirmation=True
+        )
         check = self._live_ocr_check(reader)
         self.assertEqual(check.purpose, "expected-successor-prefix")
 
         def expire_during_probe():
             reader.capture.focus_probe = lambda: True
-            reader.advance._confirmation_expired(1, 1, terminal=True)
+            reader.advance.confirmation._confirmation_expired(1, 1, terminal=True)
             return True
 
         reader.capture.focus_probe = expire_during_probe
@@ -4203,7 +4203,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertEqual(reader.ocr_purpose(), "post-advance-recovery")
-        self.assertIsNone(reader.advance.pending)
+        self.assertIsNone(reader.advance.confirmation.pending)
         self.assertFalse(reader.frames.uncertain)
         controller.status_handler.assert_not_called()
 
