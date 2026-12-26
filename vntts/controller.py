@@ -94,6 +94,7 @@ from vntts.reading.one_shot import (
 from vntts.reading.pipeline.input import InputReport
 from vntts.reading.prepared_audio import PreparedAudioSession
 from vntts.reading.recognition import StoryRecognition
+from vntts.reading.runtime_settings import ReadingRuntimeSettings
 from vntts.reading.scene import ReadingScene
 from vntts.reading.sequence.contracts import SequencePlan
 from vntts.reading.sequence.cursor import (
@@ -117,8 +118,6 @@ from vntts.reading.voice_assignments import ReadingVoiceAssignments
 from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
 from vntts.reading.voice_warmup import VoiceWarmup
 from vntts.runtime_config import (
-    LiveConfiguration,
-    LiveTrackerOptions,
     get_live_configuration,
     initialize_voice_registry,
     initialize_voice_router,
@@ -348,6 +347,7 @@ class AppController:
         self.ocr = ReadingOCR(self)
         self.uncertain_frame_recorder = self._create_uncertain_frame_recorder()
         self._initialize_runtime_state()
+        self.runtime_settings = ReadingRuntimeSettings(self)
         self.runtime_lifecycle = RuntimeLifecycleComponent(self)
         self.live_session = LiveSessionCommands(self)
         self.voice_assignments = ReadingVoiceAssignments(self)
@@ -476,16 +476,14 @@ class AppController:
         cancellation: _Cancellation | None = None,
         for_reading_start: bool = False,
     ) -> bool | None:
-        return self.runtime_lifecycle.apply_settings(
+        return self.runtime_settings.apply(
             settings, cancellation=cancellation, for_reading_start=for_reading_start
         )
 
     def cancel_settings_apply(
         self, cancellation: _Cancellation, *, allow_pending: bool = False
     ) -> bool:
-        return self.runtime_lifecycle.cancel_settings_apply(
-            cancellation, allow_pending=allow_pending
-        )
+        return self.runtime_settings.cancel(cancellation, allow_pending=allow_pending)
 
     def shutdown(self) -> None:
         return self.runtime_lifecycle.shutdown()
@@ -691,35 +689,6 @@ class AppController:
             return False
         self.live_speaker_corpus_error = None
         return True
-
-    def _get_live_configuration(self) -> LiveConfiguration:
-        configuration = get_live_configuration(self.settings)
-        tracker_options: LiveTrackerOptions = {
-            **configuration["tracker_options"],
-            "complete_dialogue_only": (
-                self.settings.audio_source_policy != "live-tts-only"
-                or self.dialogue_matcher.has_original_speech
-                or self.navigation.audio_active()
-                or self.prepared_audio.active
-            ),
-        }
-        if tracker_options["complete_dialogue_only"] and (
-            self.dialogue_matcher.has_dialogue or self.prepared_audio.active
-        ):
-            tracker_options["incomplete_dialogue_probe"] = lambda character, text: (
-                self.dialogue_matcher.is_unique_incomplete_prefix(character, text)
-            )
-        if (
-            isinstance(self.speech_backend, GeneratedAudioFallbackBackend)
-            and self.speech_backend.library is not None
-        ):
-            tracker_options["early_dialogue_resolver"] = partial(
-                self.recognition.resolve_early_dialogue, stable=True
-            )
-        return {
-            "interval_seconds": configuration["interval_seconds"],
-            "tracker_options": tracker_options,
-        }
 
     def _set_backend_live_mode(self, active: bool) -> None:
         configure = getattr(self.speech_backend, "set_live_mode_active", None)

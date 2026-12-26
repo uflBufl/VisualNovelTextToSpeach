@@ -53,7 +53,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
             canonical_handler(image)
             return image.crop((0, 420, 800, 600)), None
 
-        controller.runtime_lifecycle._configure_dialog_read()
+        controller.runtime_settings.configure_one_shot()
         self.assertTrue(controller.schedule_dialog_read())
         job = controller.capture_executor.submit.call_args
         read, *args = job.args

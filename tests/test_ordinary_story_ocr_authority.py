@@ -93,7 +93,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         second = authority.observed("The eulogy breaks in a", ".y")
         self.assertIs(controller.recognition.resolve_text(first), first)
         harness.reader.ocr.tracker_options.update(
-            controller._get_live_configuration()["tracker_options"]
+            controller.runtime_settings.live_configuration()["tracker_options"]
         )
         harness.reader.recognize_frame = lambda frame: self.recognize(
             controller, authority.observed(frame["text"], ".y")

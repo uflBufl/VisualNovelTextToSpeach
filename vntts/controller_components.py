@@ -9,14 +9,11 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from threading import Event, Lock, Thread
-from typing import TYPE_CHECKING, Callable, Protocol
+from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
 if TYPE_CHECKING:
-    from vntts.controller import (
-        AppController,
-        _Executor,
-    )
+    from vntts.controller import AppController, _Executor
 
 from vntts.audio.playback import PlaybackOutcome
 from vntts.capture.screenshot import get_screenshot_directory
@@ -26,14 +23,13 @@ from vntts.cleanup import cleanup_on_exit
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import is_empty
 from vntts.dialog_capture import (
-    DialogRead,
     OCRError,
     dialog_completion_cue_visible,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
 )
 from vntts.ocr.regions import DialogRegion
-from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled, check_cancelled
+from vntts.ocr.timeout import OCRPreviewCancelled, check_cancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
     AudioEventOmissionRoute,
@@ -41,8 +37,6 @@ from vntts.reading.audio_routes import (
     PendingGeneratedAudioRoute,
     RouteDecision,
 )
-from vntts.reading.commands import ReadingCommandTarget
-from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import SnapshotSource
 from vntts.reading.speech import raise_playback_failure
 from vntts.reading.tracking import IncrementalDialogTracker
@@ -50,90 +44,14 @@ from vntts.runtime_config import get_auto_advance_delay_seconds
 from vntts.settings import (
     AppSettings,
     capture_target_identity,
-    preserve_loaded_runtime_settings,
 )
-
-
-class _Cancellation(Protocol):
-    def is_set(self) -> bool: ...
-    def set(self) -> None: ...
-
-
-class _RuntimeSettingsApplyGuard:
-    def __init__(self) -> None:
-        self.lock = Lock()
-        self.cancellation: _Cancellation | None = None
-        self.finished: _Cancellation | None = None
-        self.target: ReadingCommandTarget | None = None
-        self.committed = False
-
-    def begin(
-        self, cancellation: _Cancellation | None, target: ReadingCommandTarget
-    ) -> None:
-        if cancellation is None:
-            return
-        with self.lock:
-            if self.cancellation is not None:
-                raise RuntimeError("Runtime settings are already being applied")
-            self.cancellation = cancellation
-            self.target = target
-            self.committed = False
-
-    def finish(self, cancellation: _Cancellation | None) -> None:
-        if cancellation is None:
-            return
-        with self.lock:
-            if self.cancellation is cancellation:
-                self.finished = cancellation
-                self.cancellation = None
-                self.target = None
-                self.committed = False
-
-    def commit(self, cancellation: _Cancellation | None) -> bool:
-        if cancellation is None:
-            return True
-        with self.lock:
-            if self.cancellation is not cancellation or cancellation.is_set():
-                return False
-            self.committed = True
-            return True
-
-    def cancel(
-        self,
-        cancellation: _Cancellation,
-        *,
-        allow_pending: bool,
-    ) -> bool:
-        with self.lock:
-            # The owner can publish this operation just before begin(), or
-            # still hold its token just after finish(). Only the former cancels.
-            if (
-                allow_pending
-                and self.cancellation is None
-                and self.finished is not cancellation
-            ):
-                cancellation.set()
-                return True
-            if self.cancellation is not cancellation or self.committed:
-                return False
-            cancellation.set()
-            target = self.target
-        if target is not None and target.reader is not None and target.current():
-            target.reader.release_waiters()
-        return True
 
 
 @dataclass(frozen=True)
 class RuntimeLifecycleComponent:
     controller: AppController
-    settings_apply_guard: _RuntimeSettingsApplyGuard = field(
-        default_factory=_RuntimeSettingsApplyGuard,
-        compare=False,
-        repr=False,
-    )
     _shutdown_lock: Lock = field(default_factory=Lock, compare=False, repr=False)
     _shutdown_started: Event = field(default_factory=Event, compare=False, repr=False)
-    _applying_settings: Event = field(default_factory=Event, compare=False, repr=False)
 
     def prepare_startup(self) -> None:
         with self._shutdown_lock:
@@ -261,167 +179,11 @@ class RuntimeLifecycleComponent:
             ),
             max_speech_jobs=max_speech_jobs,
             first_pcm_on_prepare=False,
-            **controller._get_live_configuration(),
+            **controller.runtime_settings.live_configuration(),
         )
         controller.live_reader = live_reader
-        self._configure_dialog_read()
+        controller.runtime_settings.configure_one_shot()
         return screenshot_directory
-
-    def apply_settings(
-        self,
-        settings: AppSettings,
-        *,
-        cancellation: _Cancellation | None = None,
-        for_reading_start: bool = False,
-    ) -> bool | None:
-        target = ReadingCommandTarget(self.controller)
-        self.settings_apply_guard.begin(cancellation, target)
-        self._applying_settings.set()
-        try:
-            if cancellation is not None and cancellation.is_set():
-                return False
-            return self._apply_settings(
-                settings,
-                target=target,
-                commit=lambda: self.settings_apply_guard.commit(cancellation),
-                for_reading_start=for_reading_start,
-            )
-        finally:
-            self.settings_apply_guard.finish(cancellation)
-            self._applying_settings.clear()
-
-    def _apply_settings(
-        self,
-        settings: AppSettings,
-        *,
-        target: ReadingCommandTarget,
-        commit: Callable[[], bool],
-        for_reading_start: bool,
-    ) -> bool | None:
-        controller = self.controller
-        if controller.tts is not None or controller.speech_backend is not None:
-            settings = preserve_loaded_runtime_settings(controller.settings, settings)
-        was_live = controller.is_live_running
-        if not controller.live_session.stop_for_settings(
-            target, preserve_idle_voice=for_reading_start and not was_live
-        ):
-            return False
-
-        committed = commit()
-        if committed:
-            if target.reader is None and not target.run_while_current(
-                controller._close_capture_source
-            ):
-                return False
-            self._refresh_runtime_settings(settings)
-            if not target.current():
-                return False
-            reader_update = self._refresh_live_reader_settings()
-            if reader_update is not True:
-                return reader_update
-        # A cancelled apply resumes the previous settings. A warm start
-        # supplies its own Start command once recognition is ready.
-        if was_live and not for_reading_start and target.same_run():
-            controller.live_session.toggle()
-        return committed
-
-    def _refresh_runtime_settings(self, settings: AppSettings) -> None:
-        controller = self.controller
-        previous_source = controller.diagnostic_tools.capture_identity()
-        previous_language = controller.settings.ocr_language
-        controller.settings = settings
-        if previous_language.casefold() != settings.ocr_language.casefold():
-            controller.ocr.configure_native(controller.settings)
-        controller.speaker_announcements.reset_speaker()
-        controller.dialogue_matcher = DialogueMatcher.load_optional(
-            settings.reading_story_index
-        )
-        controller.navigation.load_plan()
-        controller._load_live_speaker_corpus()
-        controller.audio_routing.configure_backend()
-        controller.refresh_corrections()
-        controller.capture_target = controller._create_capture_target()
-        if previous_source != controller.diagnostic_tools.capture_identity():
-            controller.diagnostics.clear()
-        controller.uncertain_frame_recorder = (
-            controller._create_uncertain_frame_recorder()
-        )
-        self._apply_runtime_audio_settings()
-
-    def _apply_runtime_audio_settings(self) -> None:
-        controller = self.controller
-        tts = controller.tts
-        backend = controller.speech_backend
-        volume = controller.settings.output_volume_percent / 100
-        speed = controller.settings.speech_rate_percent / 100
-        if isinstance(backend, GeneratedAudioFallbackBackend):
-            backend.set_volume(volume, delegate=False)
-            backend.set_speed(speed, delegate=False)
-            backend = backend.live_backend
-        audio_owners = (tts,) if backend is tts else (tts, backend)
-        for owner in audio_owners:
-            set_volume = getattr(owner, "set_volume", None)
-            set_speed = getattr(owner, "set_speed", None)
-            if callable(set_volume):
-                set_volume(volume)
-            if callable(set_speed):
-                set_speed(speed)
-        set_generation_profile = getattr(backend, "set_generation_profile", None)
-        if callable(set_generation_profile):
-            set_generation_profile(controller.settings.tts_profile)
-
-    def _refresh_live_reader_settings(self) -> bool | None:
-        controller = self.controller
-        # Detection models do not depend on the selected story or capture region.
-        # Preserve the worker, including a reading request's in-flight warm-up.
-        controller.ocr.retry_scene()
-        controller.anecdotes.script = None
-        reader = controller.live_reader
-        if reader is None:
-            return None
-        live_configuration = controller._get_live_configuration()
-        interval_seconds = live_configuration["interval_seconds"]
-        tracker_options = live_configuration["tracker_options"]
-        reader.capture.interval_seconds = interval_seconds
-        reader.ocr.tracker_options = dict(tracker_options)
-        reader.frame_equivalent = controller.recognition.evidence.new_comparison()
-        reader.advance.require_visible = True
-        reader.advance.delay_seconds = get_auto_advance_delay_seconds(
-            controller.settings
-        )
-        reader.advance.set_callback(controller.navigation.advance.callback())
-        # The reader and executor survive settings changes. Each accepted
-        # shortcut samples the current window, settings and corrections together.
-        if controller.schedule_dialog_read is None:
-            return self._configure_dialog_read()
-        return True
-
-    def _prepare_dialog_read(self, stop: CancellationSignal) -> DialogRead:
-        if self._applying_settings.is_set():
-            raise OCRPreviewCancelled("Reading settings are changing")
-        return SnapshotSource.current(self.controller).prepare("one-shot", stop=stop)
-
-    def _configure_dialog_read(self) -> bool | None:
-        controller = self.controller
-        capture_executor = controller.capture_executor
-        if capture_executor is None or controller.voice_router is None:
-            return None
-        controller.schedule_dialog_read = controller.dialog_read_scheduler_factory(
-            capture_executor,
-            self._prepare_dialog_read,
-            live_reader=controller.live_reader,
-            error_handler=controller.error_handler,
-            observation_handler=controller._enqueue_dialog,
-            shutdown_requested=controller.shutdown_requested,
-        )
-        return True
-
-    def cancel_settings_apply(
-        self, cancellation: _Cancellation, *, allow_pending: bool = False
-    ) -> bool:
-        return self.settings_apply_guard.cancel(
-            cancellation, allow_pending=allow_pending
-        )
 
     def shutdown(self) -> None:
         controller = self.controller

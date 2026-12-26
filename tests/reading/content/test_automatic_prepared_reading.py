@@ -838,9 +838,9 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         self.assertFalse(self.controller.prepared_audio.active)
 
     def test_incomplete_text_probe_uses_refreshed_catalog(self):
-        probe = self.controller._get_live_configuration()["tracker_options"][
-            "incomplete_dialogue_probe"
-        ]
+        probe = self.controller.runtime_settings.live_configuration()[
+            "tracker_options"
+        ]["incomplete_dialogue_probe"]
         old_text = "We should leave this place before the storm returns."
         short_text = "We should leave this place."
         old = ChapterDialogue(

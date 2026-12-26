@@ -47,6 +47,7 @@ from vntts.reading.audio_routes import (
     LiveTTSRoute,
 )
 from vntts.reading.audio_timing import has_native_events
+from vntts.reading.commands import ReadingCommandTarget
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.recordings import DiscoveredAudioLibrary
 from vntts.reading.dialogue import ChapterDialogue
@@ -257,6 +258,7 @@ class ReadingAudioRouting:
         app = self._app
         if app.speech_backend is None:
             return False
+        target = ReadingCommandTarget(app)
         live_backend = (
             app.speech_backend.live_backend
             if isinstance(app.speech_backend, GeneratedAudioFallbackBackend)
@@ -264,7 +266,12 @@ class ReadingAudioRouting:
         )
         app.speech_backend = live_backend
         generated_backend = self.create_backend(live_backend)
-        if generated_backend is None:
+        # Discovery and the backend factory can synchronously replace the session.
+        if (
+            generated_backend is None
+            or app.speech_backend is not live_backend
+            or not target.current()
+        ):
             return False
         app.speech_backend = generated_backend
         return True

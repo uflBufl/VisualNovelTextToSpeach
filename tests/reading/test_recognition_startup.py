@@ -177,7 +177,7 @@ class ReadingRecognitionStartupTest(unittest.TestCase):
         worker = controller.ocr._scene_worker = Mock()
         controller.ocr.scene_unavailable = True
 
-        controller.runtime_lifecycle._refresh_live_reader_settings()
+        controller.apply_settings(controller.settings)
 
         self.assertIs(controller.ocr._scene_worker, worker)
         self.assertFalse(controller.ocr.scene_unavailable)

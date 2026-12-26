@@ -45,10 +45,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.controller._is_game_focused = Mock(return_value=True)
         self.controller.status_handler = Mock()
         self.controller.thread_pool_executor_factory = Mock(return_value=Mock())
-        with patch(
-            "vntts.controller_components.RuntimeLifecycleComponent._configure_dialog_read"
-        ):
-            self.controller.runtime_lifecycle._construct_live_runtime()
+        self.controller.runtime_lifecycle._construct_live_runtime()
         self.reader = self.controller.live_reader
 
     @staticmethod
@@ -92,14 +89,11 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.recognize(after, result)
         previous_comparison = self.reader.frame_equivalent
         self.assertTrue(previous_comparison(before, after))
-        self.controller.settings = replace(
-            self.controller.settings, ocr_minimum_confidence=90
+        self.assertTrue(
+            self.controller.apply_settings(
+                replace(self.controller.settings, ocr_minimum_confidence=90)
+            )
         )
-
-        with patch(
-            "vntts.controller_components.RuntimeLifecycleComponent._configure_dialog_read"
-        ):
-            self.controller.runtime_lifecycle._refresh_live_reader_settings()
 
         comparison = self.reader.frame_equivalent
         self.assertIsNot(comparison, previous_comparison)
@@ -133,10 +127,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         controller._is_game_focused = Mock(return_value=True)
         controller.error_handler = Mock()
         controller.thread_pool_executor_factory = Mock(return_value=Mock())
-        with patch(
-            "vntts.controller_components.RuntimeLifecycleComponent._configure_dialog_read"
-        ):
-            controller.runtime_lifecycle._construct_live_runtime()
+        controller.runtime_lifecycle._construct_live_runtime()
         reader = controller.live_reader
         cursor = controller.navigation.cursor
         cursor.anchor_event("event-1")
@@ -371,10 +362,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         controller._resolve_voice_label = Mock(return_value="Story voice")
         controller._is_game_focused = Mock(return_value=True)
         controller.thread_pool_executor_factory = Mock(return_value=Mock())
-        with patch(
-            "vntts.controller_components.RuntimeLifecycleComponent._configure_dialog_read"
-        ):
-            controller.runtime_lifecycle._construct_live_runtime()
+        controller.runtime_lifecycle._construct_live_runtime()
         reader = controller.live_reader
         reader.requests.schedule_tracked = Mock()
         before, after = self.frame(), self.frame()

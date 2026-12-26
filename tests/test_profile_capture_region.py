@@ -207,7 +207,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
             worker.detect.return_value = ScreenTextDetection((), True)
             controller.capture_executor = Mock()
             controller.voice_router = Mock()
-            controller.runtime_lifecycle._configure_dialog_read()
+            controller.runtime_settings.configure_one_shot()
 
             def replace_after_read(source, **options):
                 result = read_regular_text(source, **options)

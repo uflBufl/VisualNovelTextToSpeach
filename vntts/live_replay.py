@@ -1319,7 +1319,7 @@ class LiveReplayRunner:
         controller.ocr_executor = executors[1]
         controller.speech_executor = executors[2]
         controller.playback_executor = executors[3]
-        live_configuration = controller._get_live_configuration()
+        live_configuration = controller.runtime_settings.live_configuration()
 
         def play(chunk: SpeechChunk, prepared: object) -> bool:
             result = controller.dialogue_playback.play(chunk, prepared)

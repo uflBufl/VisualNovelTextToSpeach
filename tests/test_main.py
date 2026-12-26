@@ -1163,12 +1163,14 @@ class MainTest(unittest.TestCase):
         live = AppController(AppSettings(audio_source_policy="live-tts-only"))
 
         self.assertTrue(
-            routed._get_live_configuration()["tracker_options"][
+            routed.runtime_settings.live_configuration()["tracker_options"][
                 "complete_dialogue_only"
             ]
         )
         self.assertFalse(
-            live._get_live_configuration()["tracker_options"]["complete_dialogue_only"]
+            live.runtime_settings.live_configuration()["tracker_options"][
+                "complete_dialogue_only"
+            ]
         )
 
     def test_live_only_with_originals_waits_for_complete_typewriter_dialogue(self):
@@ -1192,7 +1194,7 @@ class MainTest(unittest.TestCase):
                 ]
             ),
         )
-        options = controller._get_live_configuration()["tracker_options"]
+        options = controller.runtime_settings.live_configuration()["tracker_options"]
         self.assertTrue(options["complete_dialogue_only"])
         self.assertTrue(options["incomplete_dialogue_probe"]("Ada", text[:20]))
         self.assertTrue(options["incomplete_dialogue_probe"]("Ada", "Go."))
@@ -1221,7 +1223,7 @@ class MainTest(unittest.TestCase):
         )
         controller.dialogue_matcher.resolve_unique_prefix = Mock(return_value=line)
 
-        configuration = controller._get_live_configuration()
+        configuration = controller.runtime_settings.live_configuration()
         resolver = configuration["tracker_options"]["early_dialogue_resolver"]
 
         self.assertEqual(
@@ -1258,7 +1260,7 @@ class MainTest(unittest.TestCase):
         wrapper.reserve_generated_line_for_early_playback = Mock(return_value=False)
         controller.speech_backend = wrapper
 
-        resolver = controller._get_live_configuration()["tracker_options"][
+        resolver = controller.runtime_settings.live_configuration()["tracker_options"][
             "early_dialogue_resolver"
         ]
 
@@ -1309,7 +1311,7 @@ class MainTest(unittest.TestCase):
         )
         controller.speech_backend = backend
         tracker = IncrementalDialogTracker(
-            **controller._get_live_configuration()["tracker_options"]
+            **controller.runtime_settings.live_configuration()["tracker_options"]
         )
 
         observation = controller._dialog_observed("Hoteller", partial)

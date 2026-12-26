@@ -184,6 +184,41 @@ class ReadingSessionStopTest(unittest.TestCase):
                 self.schedule.wait.assert_not_called()
                 self.replacement.wait.assert_not_called()
 
+    def test_settings_callbacks_cannot_publish_into_a_replacement_session(self):
+        for stage in ("routing", "capture", "volume", "scene", "scheduler"):
+            with self.subTest(stage=stage):
+                self.configure(running=False)
+                self.app.capture_executor = Mock()
+                self.app.voice_router = Mock()
+                audio = self.app.tts = self.app.speech_backend = Mock()
+                self.app.audio_routing.create_backend = Mock(return_value=None)
+
+                def replace(*_args, **_kwargs):
+                    self.replace_session()
+                    self.replacement.capture.interval_seconds = 8.0
+                    return Mock()
+
+                owner, method = {
+                    "routing": (self.app.audio_routing, "create_backend"),
+                    "capture": (self.app, "_create_capture_target"),
+                    "volume": (audio, "set_volume"),
+                    "scene": (self.app.ocr, "retry_scene"),
+                    "scheduler": (self.app, "dialog_read_scheduler_factory"),
+                }[stage]
+                settings = self.app.settings.updated(output_volume_percent=85)
+                with patch.object(owner, method, side_effect=replace) as callback:
+                    self.assertIs(self.app.apply_settings(settings), False)
+
+                callback.assert_called_once()
+                self.assert_replacement_untouched()
+                self.assertIs(self.app.speech_backend, self.backend)
+                self.assertIs(self.app.capture_target, self.capture)
+                self.assertIs(self.app.schedule_dialog_read, self.schedule)
+                self.assertEqual(self.replacement.capture.interval_seconds, 8.0)
+                self.backend.set_volume.assert_not_called()
+                if stage == "volume":
+                    audio.set_speed.assert_not_called()
+
     def test_settings_change_cancels_pending_one_time_read(self):
         for running in (False, True):
             with self.subTest(running=running):

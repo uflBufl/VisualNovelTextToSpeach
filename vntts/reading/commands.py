@@ -99,6 +99,7 @@ class LiveSessionCommands:
             or reader is None
             or schedule is None
             or reader.is_running
+            or app.runtime_settings.applying
             or self._speech_busy()
             or not target.current()
         ):
@@ -284,7 +285,7 @@ class LiveSessionCommands:
         ):
             return False
         if reader is None:
-            return target.current()
+            return target.wait()
         if not target.run_while_current(app.reading_content.cancel_pending):
             return False
         # Deactivating an idle deferred backend cancels its pending voice load.

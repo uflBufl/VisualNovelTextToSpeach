@@ -451,7 +451,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
     ):
         self.controller.prepared_audio.current = Mock(discovered_matcher=self.matcher)
         with patch.object(self.controller, "_create_capture_target", return_value=None):
-            self.controller.runtime_lifecycle._refresh_runtime_settings(
+            self.controller.apply_settings(
                 AppSettings(
                     discover_text_layouts=True, game_window_title="Another game"
                 )
