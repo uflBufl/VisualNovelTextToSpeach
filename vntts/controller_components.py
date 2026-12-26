@@ -1066,28 +1066,41 @@ class LiveSessionComponent:
 
     def _prepare_start(self, reader: LiveDialogReader, stop: Event) -> bool:
         controller = self.controller
+        with controller.navigation.lock:
+            if controller.live_reader is not reader or stop.is_set():
+                return False
+            target = controller.capture_target
+            lease = controller.recognition.lease_locked()
+            lease.request_cancelled = stop.is_set
         if (
-            controller.prepared_audio.active
-            and not controller.navigation.audio_active()
+            not self._voice_preflight_allows_start()
+            or controller.recognition.observation_cancelled(lease)
         ):
-            controller.dialogue_matcher.current_match = None
-        if not self._voice_preflight_allows_start() or stop.is_set():
             return False
-        if controller.capture_target is not None:
+        if target is not None:
+            failure = None
             try:
-                controller.capture_target.get_geometry()
+                target.get_geometry()
             except Exception as error:
-                if stop.is_set():
-                    return False
                 failure = ScreenCaptureError(str(error))
                 failure.__cause__ = error
+            if controller.recognition.observation_cancelled(lease):
+                return False
+            if failure is not None:
                 controller.status_handler("Live reading could not start")
                 controller.error_handler(failure)
                 return False
-        if stop.is_set() or controller.live_reader is not reader:
-            return False
-        # Unknown-speaker prompts are deduplicated within one live session,
-        # not for the entire application lifetime.
+        # A speaker announcement can still be preparing audio under its own lock.
+        controller.speaker_announcements.reset_speaker()
+        with controller.navigation.lock:
+            if controller.recognition.lease_locked(lease).stale:
+                return False
+            self._start_session_locked()
+            return True
+
+    def _start_session_locked(self) -> None:
+        controller = self.controller
+        # Unknown-speaker prompts are deduplicated within one live session.
         controller.reported_unknown_speakers.clear()
         controller.pending_unknown_speakers.clear()
         controller.narrator_fallback_speakers.clear()
@@ -1098,9 +1111,7 @@ class LiveSessionComponent:
         controller.narrator_fallback_names.update(
             controller.next_live_narrator_fallback_names
         )
-        controller.speaker_announcements.reset_speaker()
         controller.navigation.start_session()
-        return True
 
     def resume_paused(self) -> bool:
         """Restore the current story position only for an accepted restart."""
@@ -1110,10 +1121,11 @@ class LiveSessionComponent:
             return False
 
         def prepare(stop: Event) -> bool:
-            if stop.is_set() or controller.live_reader is not reader:
-                return False
-            controller.navigation.start_session(preserve_position=True)
-            return True
+            with controller.navigation.lock:
+                if stop.is_set() or controller.live_reader is not reader:
+                    return False
+                controller.navigation.start_session(preserve_position=True)
+                return True
 
         if not reader.start(paused=True, prepare=prepare):
             return False

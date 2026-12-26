@@ -156,6 +156,12 @@ class ReadingNavigation:
     def start_session(self, *, preserve_position: bool = False) -> None:
         with self.lock:
             self._clear_admission_locked(preserve_position=preserve_position)
+            if (
+                not preserve_position
+                and self._app.prepared_audio.active
+                and not self.audio_active()
+            ):
+                self._app.dialogue_matcher.current_match = None
             cursor = self.cursor
             if cursor is None:
                 return

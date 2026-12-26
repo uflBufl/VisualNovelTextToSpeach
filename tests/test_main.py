@@ -7709,6 +7709,55 @@ class MainTest(unittest.TestCase):
             [True, False],
         )
 
+    def test_automatic_start_resets_the_match_only_after_window_preflight(self):
+        controller = AppController(AppSettings(), error_handler=Mock())
+        controller.prepared_audio = Mock(active=True)
+        controller.live_reader = stub_live_reader()
+        target = controller.capture_target = Mock()
+        previous = ChapterMatch("chapter", 1, 1.0)
+        controller.dialogue_matcher.current_match = previous
+        target.get_geometry.side_effect = RuntimeError("Window closed")
+
+        self.assertFalse(controller.toggle_live())
+        self.assertIs(controller.dialogue_matcher.current_match, previous)
+        controller.error_handler.assert_called_once()
+
+        target.get_geometry.side_effect = None
+        self.assertTrue(controller.resume_paused_live())
+        self.assertIs(controller.dialogue_matcher.current_match, previous)
+        self.assertTrue(controller.stop_live())
+        self.assertTrue(controller.toggle_live())
+        self.assertIsNone(controller.dialogue_matcher.current_match)
+
+    def test_window_preflight_cannot_start_or_report_for_a_different_selection(self):
+        for change in ("window", "window-error", "story"):
+            with self.subTest(change=change):
+                controller = AppController(
+                    AppSettings(), status_handler=Mock(), error_handler=Mock()
+                )
+                controller.prepared_audio = Mock(active=True)
+                controller.live_reader = stub_live_reader()
+                previous = ChapterMatch("chapter", 1, 1.0)
+                selected = ChapterMatch("chapter", 2, 1.0)
+                controller.dialogue_matcher.current_match = previous
+
+                def geometry():
+                    if change == "story":
+                        controller.dialogue_matcher.current_match = selected
+                    else:
+                        controller.capture_target = Mock()
+                        if change == "window-error":
+                            raise RuntimeError("Old window closed")
+
+                controller.capture_target = Mock(get_geometry=geometry)
+                self.assertFalse(controller.toggle_live())
+                self.assertIs(
+                    controller.dialogue_matcher.current_match,
+                    selected if change == "story" else previous,
+                )
+                controller.status_handler.assert_not_called()
+                controller.error_handler.assert_not_called()
+
     def test_live_mode_checks_window_capture_before_starting(self):
         statuses = []
         errors = []

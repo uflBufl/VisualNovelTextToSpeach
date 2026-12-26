@@ -27,7 +27,7 @@ from vntts.reading.announcements import ReadingSpeakerAnnouncements
 from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routing import ReadingAudioRouting
-from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.dialogue import ChapterDialogue, ChapterMatch
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.ocr_runtime import ReadingOCR
 from vntts.reading.tracking import SpeechChunk
@@ -679,6 +679,9 @@ class ControllerComponentsTest(unittest.TestCase):
         for emergency in (False, True):
             with self.subTest(emergency=emergency):
                 controller = AppController(AppSettings())
+                controller.prepared_audio = Mock(active=True)
+                previous = ChapterMatch("chapter", 1, 1.0)
+                controller.dialogue_matcher.current_match = previous
                 reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
                 stop = controller.emergency_stop if emergency else controller.stop_live
                 stopped = []
@@ -692,10 +695,40 @@ class ControllerComponentsTest(unittest.TestCase):
                     self.assertFalse(controller.toggle_live())
                     begin.assert_not_called()
                 self.assertEqual(stopped, [(True, True)])
+                self.assertIs(controller.dialogue_matcher.current_match, previous)
                 self.assertFalse(controller.is_live_running)
                 self.assertTrue(reader.stop_event.is_set())
                 reader.workers.ocr_executor.submit.assert_not_called()
                 reader.workers.capture_executor.submit.assert_not_called()
+
+    def test_stop_can_cancel_start_while_speaker_announcement_is_draining(self):
+        controller = AppController(AppSettings())
+        reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
+        controller.prepared_audio = Mock(active=True)
+        previous = ChapterMatch("chapter", 1, 1.0)
+        controller.dialogue_matcher.current_match = previous
+        controller.capture_target = Mock()
+        entered, release = Event(), Event()
+
+        def wait_for_announcement():
+            entered.set()
+            release.wait()
+
+        with (
+            patch.object(
+                controller.speaker_announcements, "reset_speaker", wait_for_announcement
+            ),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            start = pool.submit(controller.toggle_live)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(pool.submit(controller.stop_live).result(timeout=2))
+            finally:
+                release.set()
+            self.assertFalse(start.result(timeout=2))
+        self.assertIs(controller.dialogue_matcher.current_match, previous)
+        reader.workers.capture_executor.submit.assert_not_called()
 
     def test_shutdown_request_wakes_unfocused_capture_and_ocr_before_source_close(self):
         controller = AppController(AppSettings())
