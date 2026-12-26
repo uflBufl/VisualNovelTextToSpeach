@@ -65,16 +65,24 @@ def _open_temporary_blobs(pid: int, cache_dir: Path, source: str) -> set[Path]:
     # Hub makes a unique temporary file per writer. A directory scan would
     # also find other transfers and older, resumable <etag>.incomplete files.
     try:
-        blobs = cache_dir.resolve() / f"models--{source.replace('/', '--')}" / "blobs"
-        return {
-            path
-            for entry in psutil.Process(pid).open_files()
-            if (path := Path(entry.path)).parent == blobs
-            and _TEMP_BLOB.fullmatch(path.name)
-        }
+        opened = psutil.Process(pid).open_files()
     except OSError, psutil.Error:
         # A worker may have exited or the OS may deny inspection.
         return set()
+    blobs = cache_dir / f"models--{source.replace('/', '--')}" / "blobs"
+    partials = set()
+    for entry in opened:
+        path = Path(entry.path)
+        if not _TEMP_BLOB.fullmatch(path.name):
+            continue
+        # Windows can report a short or extended path for the same cache.
+        # Compare directory identities and unlink only through our own path.
+        try:
+            if path.parent.samefile(blobs):
+                partials.add(blobs / path.name)
+        except OSError:
+            continue
+    return partials
 
 
 def _stop(process: BaseProcess, cache_dir: Path, source: str) -> None:

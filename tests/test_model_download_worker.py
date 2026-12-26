@@ -1,3 +1,4 @@
+import os
 import unittest
 from contextlib import ExitStack
 from multiprocessing import Pipe, active_children
@@ -5,13 +6,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import sleep
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import psutil
 
 from vntts.huggingface_assets import AssetProgress
 from vntts.model_assets import ModelDownloadCancelled
-from vntts.model_download_worker import _download, download_model_snapshot
+from vntts.model_download_worker import (
+    _download,
+    _open_temporary_blobs,
+    download_model_snapshot,
+)
 
 _BLOB = "a" * 64
 _PARTIAL = f"{_BLOB}.1234abcd.incomplete"
@@ -133,6 +139,26 @@ class ModelDownloadWorkerTest(unittest.TestCase):
             self.assertTrue((blobs / _BLOB).exists())
             self.assertTrue((blobs / f"{_BLOB}.incomplete").exists())
             self.assertTrue((cache / _PARTIAL).exists())
+
+    def test_worker_files_match_by_directory_identity_and_keep_the_cache_path(self):
+        with TemporaryDirectory() as directory:
+            cache = Path(directory)
+            blobs = cache / "models--owner--model" / "blobs"
+            blobs.mkdir(parents=True)
+            alias = blobs / ".." / "blobs"
+            if os.name == "nt":
+                alias = Path("\\\\?\\" + str(blobs.resolve()))
+            target = blobs / _PARTIAL
+            target.touch()
+            opened = [
+                SimpleNamespace(path=str(cache / "gone" / _PARTIAL)),
+                SimpleNamespace(path=str(cache / _PARTIAL)),
+                SimpleNamespace(path=str(alias / _PARTIAL)),
+            ]
+            with patch.object(psutil.Process, "open_files", return_value=opened):
+                self.assertEqual(
+                    _open_temporary_blobs(os.getpid(), cache, "owner/model"), {target}
+                )
 
     def test_unavailable_file_list_does_not_prevent_worker_shutdown(self):
         cancelled = Event()
