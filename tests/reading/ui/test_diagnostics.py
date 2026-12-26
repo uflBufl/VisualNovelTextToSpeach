@@ -9,6 +9,7 @@ from tests.qt_task_fixtures import ManualThreadPool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
 from vntts.app import TrayApplication
 from vntts.capture.native import capture_cancelled
+from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.diagnostics import DiagnosticSnapshot
@@ -252,6 +253,66 @@ class LiveDiagnosticsTest(ReadingTrayTestCase):
         tray.live_diagnostics.open()
         self.assertIsNone(dialog.last_capture_time)
         self.assertFalse(dialog.enlarge_button.isEnabled())
+
+    def test_in_place_retry_retires_the_frame_queued_by_the_previous_window(self):
+        settings = AppSettings(
+            capture_mode="window", game_window_title="Game", onboarding_completed=True
+        )
+        first, second = WindowInfo(1, "Game", 10), WindowInfo(2, "Game", 20)
+        backend = Mock()
+        backend.get_window.return_value = first
+        backend.list_windows.return_value = [second]
+        controller = AppController(
+            settings,
+            capture_target_factory=lambda title: WindowCaptureTarget(title, backend),
+        )
+        controller.select_game_window(first, bind_current=True)
+        tray, dialog = self._open(mode="window", controller=controller)
+        inspect = controller.inspect_current_dialog = Mock(
+            side_effect=[
+                DiagnosticSnapshot(None, text="First game"),
+                DiagnosticSnapshot(None, text="Old queued frame"),
+                DiagnosticSnapshot(None, text="Second game"),
+            ]
+        )
+        self._queue(dialog)
+        self.assertTrue(tray.reading_startup.window_available(settings))
+        self.pool.run_next()
+        self.assertEqual(dialog.text.text(), "First game")
+        self.assertFalse(inspect.call_args.kwargs["cancel"].is_set())
+
+        # A ready reader can retry after OCR completes, before Qt delivers it.
+        self._queue(dialog)
+        backend.get_window.return_value = None
+        tray.reading_startup.retry_settings = settings
+
+        def rebind(active):
+            if not active:
+                tray.reading_startup.window_available(settings)
+
+        runner = tray.live_diagnostics.runner
+        runner.activeChanged.connect(rebind)
+        self.pool.run_next()
+        runner.activeChanged.disconnect(rebind)
+        self.assertEqual(controller.selected_game_window, second)
+        self.assertTrue(inspect.call_args.kwargs["cancel"].is_set())
+        self.assertIsNone(controller.get_latest_diagnostic())
+        self.assertFalse(dialog.refresh_in_flight)
+        self.assertEqual(dialog.text.text(), "")
+        self.assertNotIn("OCR confidence", tray.dashboard._report)
+        self._queue(dialog)
+        self.pool.run_next()
+        self.assertEqual(dialog.text.text(), "Second game")
+
+    def test_source_change_during_concealment_restores_window_without_capture(self):
+        tray, dialog = self._open()
+        dialog.request_refresh()
+        self.assertFalse(dialog.isVisible())
+        tray.controller.capture.identity.return_value = object()
+        self.timer.singleShot.call_args.args[-1]()
+        self.assertFalse(dialog.refresh_in_flight)
+        self.assertTrue(dialog.isVisible())
+        self.assertEqual(self.pool.tasks, [])
 
     def test_cancel_during_ocr_does_not_resolve_a_story_line_or_publish_it(self):
         controller = AppController(AppSettings(discover_text_layouts=False))

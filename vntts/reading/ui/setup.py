@@ -509,6 +509,7 @@ class ReadingSetupController(QObject):
             self.tray.controller.select_game_window(
                 wizard.draft_window, bind_current=True
             )
+            self.tray.live_diagnostics.runtime_changed()
         self.tray.settings = candidate
         reading_settings = None
         selected = self.reading_settings

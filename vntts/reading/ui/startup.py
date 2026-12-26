@@ -116,6 +116,7 @@ class ReadingStartupController(QObject):
                 if not self._recover_window(error, settings):
                     tray.report_controller_error(error)
                 return False
+            tray.live_diagnostics.runtime_changed()
         if pending is not None:
             self.clear_retry()
             tray.last_controller_error = None

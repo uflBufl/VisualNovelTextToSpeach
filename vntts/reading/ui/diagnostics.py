@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from functools import partial
 from threading import Event
 from typing import TYPE_CHECKING
@@ -33,6 +34,12 @@ def _inspect(controller: AppController, cancelled: Event) -> DiagnosticSnapshot 
     )
 
 
+@dataclass(slots=True)
+class _Refresh:
+    source: object
+    cancelled: Event = field(default_factory=Event)
+
+
 class LiveDiagnostics(QObject):
     """Let only the current request publish a manual snapshot to the player."""
 
@@ -42,7 +49,7 @@ class LiveDiagnostics(QObject):
         self.dialog: DiagnosticsDialog | None = None
         self.runner = LatestTaskRunner(self)
         self.runner.finished.connect(self._finished)
-        self._request: Event | None = None
+        self._request: _Refresh | None = None
         self._showing_snapshot = False
 
     def open(self) -> bool:
@@ -125,23 +132,29 @@ class LiveDiagnostics(QObject):
             )
             return
 
-        cancelled = self._request = Event()
+        request = self._request = _Refresh(self.tray.controller.capture.identity())
         screen = self.tray._loaded_settings().capture_mode == "screen"
         if screen:
             dialog.conceal_for_capture()
-        QTimer.singleShot(200 if screen else 0, self, partial(self._launch, cancelled))
+        QTimer.singleShot(200 if screen else 0, self, partial(self._launch, request))
 
-    def _launch(self, cancelled: Event) -> None:
-        if cancelled is not self._request:
+    def _launch(self, request: _Refresh) -> None:
+        if request is not self._request:
             return
-        if self.tray.lifecycle.closing:
+        if self.tray.lifecycle.closing or self._source_changed():
             self.cancel()
             return
-        self.runner.start(_inspect, self.tray.controller, cancelled)
+        self.runner.start(_inspect, self.tray.controller, request.cancelled)
+
+    def _source_changed(self) -> bool:
+        return (
+            self._request is not None
+            and self._request.source != self.tray.controller.capture.identity()
+        )
 
     def _retire(self) -> None:
         if self._request is not None:
-            self._request.set()
+            self._request.cancelled.set()
             self._request = None
         self.runner.cancel()
 
@@ -157,12 +170,12 @@ class LiveDiagnostics(QObject):
     def _finished(
         self, snapshot: DiagnosticSnapshot | None, error: Exception | None
     ) -> None:
-        self._request = None
         if self.dialog is None or not self.dialog.refresh_in_flight:
             return
-        if self.tray.lifecycle.closing:
+        if self.tray.lifecycle.closing or self._source_changed():
             self.cancel()
             return
+        self._request = None
         if error is not None:
             self._failed(error)
             return
@@ -192,6 +205,9 @@ class LiveDiagnostics(QObject):
             self.dialog.set_snapshot(snapshot)
 
     def runtime_changed(self) -> None:
+        # A window retry or setup commit can rebind a ready reader in place.
+        if self._source_changed():
+            self.cancel()
         if (
             self._showing_snapshot
             and self.tray.controller.get_latest_diagnostic() is None
