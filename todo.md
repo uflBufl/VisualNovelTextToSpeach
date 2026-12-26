@@ -49,12 +49,6 @@
 - [ ] Benchmark cold local and network reads and copies separately from
   warm-cache measurements on systems with those storage configurations.
 
-## macOS speech setup and capture
-
-- [ ] On a clean Apple Silicon install check automatic MOSS Local MLX
-  selection, missing runtime setup, interrupted download, retry, restart
-  and a real render before promoting the stack.
-
 ## Investigate on recurrence
 
 - [ ] On macOS anecdote `click-point-off-display`, confirm one retry on a
