@@ -55,10 +55,6 @@
   selection, missing runtime setup, interrupted download, retry, restart
   and a real render before promoting the stack.
 
-- [ ] On a macOS profile with Audio Capture denied, run the
-  [process tap](scripts/mac_live_recording/process_tap.m) against a generated
-  signal. Verify that the system denial leaves the track unqualified and
-  never switches to another audio source.
 - [ ] Exercise monitor and Retina changes, mixed DPI, multiple displays,
   SDR/HDR, alternate fullscreen modes and independent explicit display capture.
   Unsupported configurations must fail explicitly without desktop fallback.
