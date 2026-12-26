@@ -653,15 +653,6 @@ class ControllerComponentsTest(unittest.TestCase):
         self.assertIsInstance(harness.errors[-1], DecoderSetupCancelled)
         self.assertEqual(backend.prepare_playback.call_count, 2)
 
-    def test_settings_change_cancels_pending_one_time_read(self):
-        controller = Mock(is_live_running=False)
-
-        self.assertFalse(
-            RuntimeLifecycleComponent(controller)._stop_live_for_settings()
-        )
-
-        controller.schedule_dialog_read.cancel.assert_called_once_with()
-
 
 if __name__ == "__main__":
     unittest.main()

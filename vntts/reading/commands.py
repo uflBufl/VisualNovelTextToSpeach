@@ -17,17 +17,18 @@ if TYPE_CHECKING:
     from vntts.reading.live import LiveDialogReader
 
 
-class _CommandTarget:
+class ReadingCommandTarget:
     """Callbacks can install a different reader or restart the same one."""
 
     def __init__(self, app: AppController) -> None:
         self.app = app
         self.reader = app.live_reader
+        self.schedule = app.schedule_dialog_read
         self._session = app.live_reader_session_id
         self._run = self.reader.run_id if self.reader is not None else None
         self.request: Event | None = None
 
-    def current(self) -> bool:
+    def same_run(self) -> bool:
         if (
             self.app.live_reader is not self.reader
             or self.app.live_reader_session_id != self._session
@@ -37,8 +38,33 @@ class _CommandTarget:
         return (
             self.reader is None
             or self.reader.run_id == self._run
-            or self.reader.stop_event is self.request
+            or (self.request is not None and self.reader.stop_event is self.request)
         )
+
+    def current(self) -> bool:
+        return self.same_run() and self.app.schedule_dialog_read is self.schedule
+
+    def run_while_current(self, *steps: Callable[[], object]) -> bool:
+        """Each cancellation or wait can synchronously hand off to another run."""
+        for step in steps:
+            if not self.current():
+                return False
+            step()
+        return self.current()
+
+    def wait(
+        self, *, timeout_seconds: float = 5.0, include_speech: bool = True
+    ) -> bool:
+        """Drain previously cancelled work without cancelling another request."""
+        if self.schedule is not None:
+            self.schedule.wait(timeout_seconds)
+        if not self.current():
+            return False
+        if self.reader is not None:
+            self.reader.wait(
+                timeout_seconds=timeout_seconds, include_speech=include_speech
+            )
+        return self.current()
 
     def confirm_start(self) -> bool:
         if self.current():
@@ -66,8 +92,8 @@ class LiveSessionCommands:
 
     def read_once(self) -> bool:
         app = self._app
-        target = _CommandTarget(app)
-        reader, schedule = target.reader, app.schedule_dialog_read
+        target = ReadingCommandTarget(app)
+        reader, schedule = target.reader, target.schedule
         if (
             app.shutdown_requested.is_set() is True
             or reader is None
@@ -93,7 +119,7 @@ class LiveSessionCommands:
     def start_from_ocr(self, *, paused: bool) -> bool:
         if not self.can_start_from_ocr():
             return False
-        target = _CommandTarget(self._app)
+        target = ReadingCommandTarget(self._app)
         self._app.allow_unscoped_live_reading = True
         running = False
         try:
@@ -104,13 +130,13 @@ class LiveSessionCommands:
                 self._app.allow_unscoped_live_reading = False
 
     def toggle(self) -> bool:
-        return self._change_live(_CommandTarget(self._app), paused=False)
+        return self._change_live(ReadingCommandTarget(self._app), paused=False)
 
     def resume_paused(self) -> bool:
         """Restore the current story position only for an accepted restart."""
-        return self._change_live(_CommandTarget(self._app), paused=True)
+        return self._change_live(ReadingCommandTarget(self._app), paused=True)
 
-    def _change_live(self, target: _CommandTarget, *, paused: bool) -> bool:
+    def _change_live(self, target: ReadingCommandTarget, *, paused: bool) -> bool:
         app, reader = self._app, target.reader
         if reader is None or app.shutdown_requested.is_set() is True:
             return False
@@ -214,7 +240,7 @@ class LiveSessionCommands:
     def stop(self) -> bool:
         """End live capture, allowing speech already accepted to finish."""
         app = self._app
-        target = _CommandTarget(app)
+        target = ReadingCommandTarget(app)
         app.reading_content.cancel_pending()
         if not target.current():
             return False
@@ -222,11 +248,7 @@ class LiveSessionCommands:
         if target.reader is None:
             return False
         stopped = target.reader.stop()
-        if target.current():
-            app._close_capture_source()
-        if target.current():
-            app.ocr.cancel_pending()
-        if target.current():
+        if target.run_while_current(app._close_capture_source, app.ocr.cancel_pending):
             app.narrator_fallback_speakers.clear()
             app.narrator_fallback_names.clear()
             self._deactivate(target, "Live reading stopping")
@@ -235,33 +257,56 @@ class LiveSessionCommands:
     def emergency_stop(self) -> bool:
         """Cancel one-shot work and interrupt playback, including paused audio."""
         app = self._app
-        target = _CommandTarget(app)
+        target = ReadingCommandTarget(app)
         app.reading_content.cancel_pending()
         if not target.current():
             return False
         app.navigation.revoke_dispatch()
-        schedule = app.schedule_dialog_read
+        schedule = target.schedule
         cancelled = schedule is not None and schedule.cancel() is True
-        if not target.current():
-            return cancelled
-        app.ocr.cancel_pending()
-        if target.reader is None or not target.current():
+        if (
+            not target.run_while_current(app.ocr.cancel_pending)
+            or target.reader is None
+        ):
             return cancelled
         stopped = target.reader.emergency_stop()
-        if target.current():
-            app._close_capture_source()
-        if target.current():
+        if target.run_while_current(app._close_capture_source):
             self._deactivate(target, READING_STOPPED_STATUS)
         return bool(stopped or cancelled)
 
-    def _deactivate(self, target: _CommandTarget, message: str) -> None:
+    def stop_for_settings(
+        self, target: ReadingCommandTarget, *, preserve_idle_voice: bool
+    ) -> bool:
+        """Quiesce this run before settings commit, keeping its story position."""
+        app, reader = self._app, target.reader
+        if target.schedule is not None and not target.run_while_current(
+            target.schedule.cancel
+        ):
+            return False
+        if reader is None:
+            return target.current()
+        if not target.run_while_current(app.reading_content.cancel_pending):
+            return False
+        # Deactivating an idle deferred backend cancels its pending voice load.
+        if not (
+            preserve_idle_voice and getattr(app.tts, "startup_pending", False) is True
+        ):
+            app._set_backend_live_mode(False)
+        return (
+            target.run_while_current(
+                reader.stop, app._close_capture_source, app.ocr.cancel_pending
+            )
+            and target.wait()
+        )
+
+    def _deactivate(self, target: ReadingCommandTarget, message: str) -> None:
         self._app.allow_unscoped_live_reading = False
         self._app._set_backend_live_mode(False)
         target.report(message)
 
-    def _playback_target(self) -> _CommandTarget:
+    def _playback_target(self) -> ReadingCommandTarget:
         self._app.navigation.revoke_dispatch()
-        return _CommandTarget(self._app)
+        return ReadingCommandTarget(self._app)
 
     def toggle_speech_pause(self) -> bool:
         target = self._playback_target()
@@ -278,7 +323,7 @@ class LiveSessionCommands:
 
     def _resume_speech(
         self,
-        target: _CommandTarget,
+        target: ReadingCommandTarget,
         reader: LiveDialogReader,
         *,
         interrupted_only: bool,

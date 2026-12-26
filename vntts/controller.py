@@ -68,7 +68,7 @@ from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import auto_advance_allowed
-from vntts.reading.commands import LiveSessionCommands
+from vntts.reading.commands import LiveSessionCommands, ReadingCommandTarget
 from vntts.reading.commands import create_live_toggle as create_live_toggle
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.game import GameReadingContent
@@ -448,16 +448,12 @@ class AppController:
     def wait_for_reading(
         self, timeout_seconds: float = 5.0, *, include_speech: bool = True
     ) -> None:
-        schedule = self.schedule_dialog_read
-        if schedule is not None:
-            schedule.cancel()
-            wait = getattr(schedule, "wait", None)
-            if callable(wait):
-                wait(timeout_seconds)
-        if self.live_reader is not None:
-            self.live_reader.wait(
-                timeout_seconds=timeout_seconds, include_speech=include_speech
-            )
+        target = ReadingCommandTarget(self)
+        if target.schedule is not None and not target.run_while_current(
+            target.schedule.cancel
+        ):
+            return
+        target.wait(timeout_seconds=timeout_seconds, include_speech=include_speech)
 
     def start(self) -> bool:
         return self.runtime_lifecycle.start()

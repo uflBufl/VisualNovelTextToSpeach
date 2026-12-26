@@ -1,10 +1,13 @@
 import unittest
 from concurrent.futures import Future
+from threading import Event
 from unittest.mock import Mock, patch
 
 from tests.reading.test_shutdown import create_reader
 from vntts.capture.targets import DisplayCaptureTarget
 from vntts.controller import AppController
+from vntts.player_session import PlayerSessionOwner
+from vntts.reading.stop import stop_reading
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import AppSettings
 
@@ -146,3 +149,105 @@ class ReadingSessionStopTest(unittest.TestCase):
                 self.assertTrue(getattr(self.app, command)())
                 self.content_cancel.assert_called_once_with()
                 backend.set_live_mode_active.assert_called_once_with(False)
+
+    def test_apply_settings_aborts_if_stopping_reading_replaces_the_session(self):
+        for callback in ("schedule.cancel", "reader.stop", "schedule.wait"):
+            with self.subTest(callback=callback):
+                self.configure()
+                previous = self.app.settings
+                updated = previous.updated(output_volume_percent=85)
+                schedule = self.app.schedule_dialog_read = Mock()
+                self.reader.wait = Mock()
+                stop = self.reader.stop
+
+                def replace(*_args, **_kwargs):
+                    self.replace_session()
+                    self.replacement.wait = Mock()
+                    return True
+
+                def stop_reader():
+                    stopped = stop()
+                    if callback == "reader.stop":
+                        replace()
+                    return stopped
+
+                if callback == "schedule.cancel":
+                    schedule.cancel.side_effect = replace
+                if callback == "schedule.wait":
+                    schedule.wait.side_effect = replace
+
+                with patch.object(self.reader, "stop", stop_reader):
+                    self.assertIs(self.app.apply_settings(updated), False)
+
+                self.assertEqual(self.app.settings, previous)
+                self.assert_replacement_untouched()
+                self.schedule.wait.assert_not_called()
+                self.replacement.wait.assert_not_called()
+
+    def test_settings_change_cancels_pending_one_time_read(self):
+        for running in (False, True):
+            with self.subTest(running=running):
+                self.configure(running=running)
+                schedule = self.app.schedule_dialog_read = Mock(
+                    is_running=False, has_pending_work=False
+                )
+                capture = self.app.capture_target = Mock(spec=DisplayCaptureTarget)
+                workers = self.reader.workers
+                if running:
+                    schedule.wait.side_effect = lambda _: (
+                        workers.capture_future.set_result(None)
+                    )
+                workers.ocr_executor.submit.return_value = Future()
+                workers.capture_executor.submit.return_value = Future()
+                settings = self.app.settings.updated(output_volume_percent=85)
+
+                with patch.object(
+                    self.app, "_create_capture_target", return_value=Mock()
+                ):
+                    self.assertTrue(self.app.apply_settings(settings))
+
+                self.assertEqual(self.app.settings.output_volume_percent, 85)
+                schedule.cancel.assert_called_once_with()
+                schedule.wait.assert_called_once_with(5.0)
+                capture.close.assert_called_once_with()
+                self.assertIs(self.reader.is_running, running)
+
+    def test_settings_cancellation_cannot_release_a_replacement_pause(self):
+        self.configure()
+        token = Event()
+        old_schedule = self.app.schedule_dialog_read = Mock()
+        original = self.app.settings
+
+        def cancel():
+            self.replace_session()
+            self.assertTrue(self.replacement.toggle_pause())
+            self.assertTrue(self.app.cancel_settings_apply(token))
+
+        old_schedule.cancel.side_effect = cancel
+        self.assertFalse(
+            self.app.apply_settings(
+                original.updated(output_volume_percent=85), cancellation=token
+            )
+        )
+
+        self.assertTrue(token.is_set())
+        self.assertTrue(self.replacement.paused)
+        self.assertIs(self.app.settings, original)
+        self.assert_replacement_untouched()
+
+    def test_modal_stop_cannot_drain_a_replacement_or_allow_the_old_action(self):
+        for include_speech in (False, True):
+            with self.subTest(include_speech=include_speech):
+                self.configure()
+                owner = PlayerSessionOwner(self.app)
+
+                def replace(stage, *_args, **_details):
+                    if stage == "reading-control":
+                        self.replace_session()
+                        self.replacement.wait = Mock()
+
+                self.reader.pipeline.handler = replace
+
+                self.assertFalse(stop_reading(owner, owner.generation, include_speech))
+                self.replacement.wait.assert_not_called()
+                self.assert_replacement_untouched()

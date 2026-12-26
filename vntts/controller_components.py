@@ -47,6 +47,7 @@ from vntts.reading.audio_routes import (
     PendingGeneratedAudioRoute,
     RouteDecision,
 )
+from vntts.reading.commands import ReadingCommandTarget
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import SnapshotSource
@@ -179,15 +180,19 @@ class _RuntimeSettingsApplyGuard:
         self.lock = Lock()
         self.cancellation: _Cancellation | None = None
         self.finished: _Cancellation | None = None
+        self.target: ReadingCommandTarget | None = None
         self.committed = False
 
-    def begin(self, cancellation: _Cancellation | None) -> None:
+    def begin(
+        self, cancellation: _Cancellation | None, target: ReadingCommandTarget
+    ) -> None:
         if cancellation is None:
             return
         with self.lock:
             if self.cancellation is not None:
                 raise RuntimeError("Runtime settings are already being applied")
             self.cancellation = cancellation
+            self.target = target
             self.committed = False
 
     def finish(self, cancellation: _Cancellation | None) -> None:
@@ -197,6 +202,7 @@ class _RuntimeSettingsApplyGuard:
             if self.cancellation is cancellation:
                 self.finished = cancellation
                 self.cancellation = None
+                self.target = None
                 self.committed = False
 
     def commit(self, cancellation: _Cancellation | None) -> bool:
@@ -211,7 +217,6 @@ class _RuntimeSettingsApplyGuard:
     def cancel(
         self,
         cancellation: _Cancellation,
-        release_waiters: Callable[[], object],
         *,
         allow_pending: bool,
     ) -> bool:
@@ -228,7 +233,9 @@ class _RuntimeSettingsApplyGuard:
             if self.cancellation is not cancellation or self.committed:
                 return False
             cancellation.set()
-        release_waiters()
+            target = self.target
+        if target is not None and target.reader is not None and target.current():
+            target.reader.release_waiters()
         return True
 
 
@@ -629,13 +636,15 @@ class RuntimeLifecycleComponent:
         cancellation: _Cancellation | None = None,
         for_reading_start: bool = False,
     ) -> bool | None:
-        self.settings_apply_guard.begin(cancellation)
+        target = ReadingCommandTarget(self.controller)
+        self.settings_apply_guard.begin(cancellation, target)
         self._applying_settings.set()
         try:
             if cancellation is not None and cancellation.is_set():
                 return False
             return self._apply_settings(
                 settings,
+                target=target,
                 commit=lambda: self.settings_apply_guard.commit(cancellation),
                 for_reading_start=for_reading_start,
             )
@@ -647,53 +656,36 @@ class RuntimeLifecycleComponent:
         self,
         settings: AppSettings,
         *,
+        target: ReadingCommandTarget,
         commit: Callable[[], bool],
         for_reading_start: bool,
     ) -> bool | None:
         controller = self.controller
         if controller.tts is not None or controller.speech_backend is not None:
             settings = preserve_loaded_runtime_settings(controller.settings, settings)
-        was_live = self._stop_live_for_settings(preserve_idle_voice=for_reading_start)
-        if was_live is None:
-            return False
-
-        if not commit():
-            if was_live and not for_reading_start:
-                controller.live_session.toggle()
-            return False
-
-        self._refresh_runtime_settings(settings)
-        reader_update = self._refresh_live_reader_settings()
-        if reader_update is not True:
-            return reader_update
-        if was_live and not for_reading_start:
-            controller.live_session.toggle()
-        return True
-
-    def _stop_live_for_settings(
-        self, *, preserve_idle_voice: bool = False
-    ) -> bool | None:
-        controller = self.controller
-        schedule = controller.schedule_dialog_read
-        if schedule is not None:
-            schedule.cancel()
         was_live = controller.is_live_running
-        reader = controller.live_reader
-        if reader is None:
-            return None if was_live else False
-        controller.reading_content.cancel_pending()
-        # Deactivating an idle deferred backend cancels its pending voice load.
-        if not (
-            preserve_idle_voice
-            and not was_live
-            and getattr(controller.tts, "startup_pending", False) is True
+        if not controller.live_session.stop_for_settings(
+            target, preserve_idle_voice=for_reading_start and not was_live
         ):
-            controller._set_backend_live_mode(False)
-        reader.stop()
-        controller._close_capture_source()
-        controller.ocr.cancel_pending()
-        controller.wait_for_reading()
-        return was_live
+            return False
+
+        committed = commit()
+        if committed:
+            if target.reader is None and not target.run_while_current(
+                controller._close_capture_source
+            ):
+                return False
+            self._refresh_runtime_settings(settings)
+            if not target.current():
+                return False
+            reader_update = self._refresh_live_reader_settings()
+            if reader_update is not True:
+                return reader_update
+        # A cancelled apply resumes the previous settings. A warm start
+        # supplies its own Start command once recognition is ready.
+        if was_live and not for_reading_start and target.same_run():
+            controller.live_session.toggle()
+        return committed
 
     def _refresh_runtime_settings(self, settings: AppSettings) -> None:
         controller = self.controller
@@ -710,7 +702,6 @@ class RuntimeLifecycleComponent:
         controller._load_live_speaker_corpus()
         controller.audio_routing.configure_backend()
         controller.refresh_corrections()
-        controller._close_capture_source()
         controller.capture_target = controller._create_capture_target()
         if previous_source != controller.diagnostic_tools.capture_identity():
             controller.diagnostics.clear()
@@ -790,10 +781,8 @@ class RuntimeLifecycleComponent:
     def cancel_settings_apply(
         self, cancellation: _Cancellation, *, allow_pending: bool = False
     ) -> bool:
-        reader = self.controller.live_reader
-        release_waiters = reader.release_waiters if reader is not None else lambda: None
         return self.settings_apply_guard.cancel(
-            cancellation, release_waiters, allow_pending=allow_pending
+            cancellation, allow_pending=allow_pending
         )
 
     def shutdown(self) -> None:

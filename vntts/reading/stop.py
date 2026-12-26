@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import TYPE_CHECKING
 
+from vntts.reading.commands import ReadingCommandTarget
 from vntts.support import record_background_operation
 
 if TYPE_CHECKING:
@@ -138,6 +139,7 @@ def stop_reading(
     controller = session.controller
 
     def stop(_cancellation: Event) -> bool:
+        target = ReadingCommandTarget(controller)
         started = perf_counter()
         outcome = "failed"
         try:
@@ -150,6 +152,8 @@ def stop_reading(
             record_background_operation(
                 "live-stop-interrupt", (perf_counter() - started) * 1000, outcome
             )
+        if not target.current():
+            return False
         started = perf_counter()
         outcome = "failed"
         try:
@@ -161,6 +165,6 @@ def stop_reading(
             record_background_operation(
                 "live-stop-quiescence", (perf_counter() - started) * 1000, outcome
             )
-        return True
+        return target.current()
 
     return session.run(generation, stop, False)
