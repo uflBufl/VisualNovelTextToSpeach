@@ -123,6 +123,13 @@ class LivePlayback:
             output.source, output.voice = source, voice
             return output
 
+    def _notify_state(self) -> None:
+        # A disconnected UI must not interrupt PCM or the job's completion.
+        try:
+            self.state_changed()
+        except Exception as error:
+            self._reader._report_worker_error(error)
+
     def start_output(
         self,
         chunk: SpeechChunk,
@@ -144,7 +151,7 @@ class LivePlayback:
                 chunk.text if text is None else text,
             )
             output.game_audio = game_audio
-        self.state_changed()
+        self._notify_state()
         return True
 
     def finish_output(
@@ -163,7 +170,7 @@ class LivePlayback:
             if output.line is None:
                 return
             output.line = None
-        self.state_changed()
+        self._notify_state()
 
     def snapshot_locked(self, interrupted: SpeechChunk | None) -> dict[str, bool | str]:
         output = self._output

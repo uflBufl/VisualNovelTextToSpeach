@@ -270,7 +270,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertEqual(len(reader.speech.accepted), 1)
                 if stage == "prepared":
                     harness.speech_executor.run_next()
-                    self.assertIsNotNone(reader.speech.playback_future)
+                    self.assertTrue(harness.playback_executor.jobs)
 
                 reader.request_emergency_stop()
                 self.assertTrue(controller.emergency_stop())
@@ -280,7 +280,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertFalse(reader.runtime_control_snapshot()["queued"])
                 self.assertTrue(controller.read_once())
                 self.assertEqual(len(reader.speech.accepted), 1)
-                self.assertEqual(len(reader.speech.futures), 1)
+                self.assertEqual(len(reader.speech.jobs.active), 1)
                 self.assertEqual(
                     controller.navigation.cursor.current_event_id, "event-1"
                 )
@@ -1682,7 +1682,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertEqual(len(reader.speech.accepted), 3)
                 self.assertEqual(len(controller.navigation.terminal_routes), 3)
                 self.assertFalse(controller.navigation.playback_leases)
-                self.assertEqual(reader.speech.futures, {})
+                reader.speech.wait_until_idle(0)
                 self.assertFalse(tuple(reader.speech.waiting_locked()))
                 self.assertIsNone(reader.playback.current)
                 self.assertTrue(controller.navigation.advance.dispatch())

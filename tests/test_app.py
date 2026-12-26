@@ -14295,17 +14295,16 @@ class TrayApplicationTest(unittest.TestCase):
                 )
             ),
         )
-        reader.playback.current = SpeechChunk(0, "Alice", "Current speech")
-        reader.speech.futures[speech] = reader.playback.current
-        reader.speech.futures[queued] = SpeechChunk(0, "Alice", "Queued speech")
-
-        def speech_finished(future):
-            if future is speech:
-                reader.playback.current = None
-            reader.speech._playback_finished(future)
-
-        speech.add_done_callback(speech_finished)
-        queued.add_done_callback(speech_finished)
+        prepared = Future()
+        prepared.set_result("prepared")
+        reader.speech_executor.submit.side_effect = (prepared, queued)
+        reader.playback_executor.submit.return_value = speech
+        speech.add_done_callback(lambda _: setattr(reader.playback, "current", None))
+        reader.playback.current = reader.speech.admit(
+            SpeechChunk(0, "Alice", "Current speech")
+        )
+        reader.speech.admit(SpeechChunk(0, "Alice", "Queued speech"))
+        reader.speech.dispatch()
         for attribute in ("capture_future", "ocr_future"):
             future = Future()
             if live:

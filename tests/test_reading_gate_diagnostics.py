@@ -1,5 +1,7 @@
 import json
 import unittest
+from concurrent.futures import Future
+from contextlib import ExitStack
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -92,6 +94,15 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         self.assertGreaterEqual(event["frame_equivalence_ms"], 0)
 
     def test_equivalence_cannot_accept_stale_or_unowned_frame(self):
+        def cancel_running_preparation(reader):
+            running = Future()
+            running.set_running_or_notify_cancel()
+            reader.speech_executor.submit.return_value = running
+            chunk = reader.speech.admit(SpeechChunk(3, "Ada", "Preparing."))
+            reader.speech.dispatch()
+            with ExitStack() as cleanup, reader.state_lock:
+                reader.speech.cancel_locked(chunk, cleanup)
+
         for mutation in (
             lambda reader: setattr(
                 reader.frames,
@@ -110,9 +121,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             lambda reader: reader.shutdown_requested.set(),
             lambda reader: setattr(reader.playback, "current", object()),
             lambda reader: reader.speech.admit(SpeechChunk(3, "Ada", "Queued.")),
-            lambda reader: reader.speech.futures.update(
-                {object(): SpeechChunk(3, "Ada", "Playing.")}
-            ),
+            cancel_running_preparation,
             lambda reader: setattr(reader.advance, "ready_generation", None),
             lambda reader: setattr(reader, "suppressed_generation", 3),
             lambda reader: reader.stop_event.set(),

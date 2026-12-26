@@ -29,6 +29,7 @@ def create_reader(executor=None, **options):
 class LiveShutdownTest(unittest.TestCase):
     def test_emergency_timer_failure_wakes_real_capture_ocr_and_paused_speech(self):
         captured, release_capture, waiting = (Event() for _ in range(3))
+        resumed = Future()
         primary = OSError("timer cancellation")
         interrupt, advance = Mock(), Mock()
 
@@ -37,38 +38,36 @@ class LiveShutdownTest(unittest.TestCase):
             release_capture.wait()
             return object()
 
+        def play(chunk, _prepared):
+            with reader.pause_condition:
+                reader.playback_pause.set_paused(True)
+                waiting.set()
+                resumed.set_result(reader.playback.wait_until_playable(chunk))
+            return False
+
         with ThreadPoolExecutor(max_workers=3) as executor:
             reader = create_reader(
                 executor,
                 capture_frame=capture,
                 interrupt_speech=interrupt,
                 auto_advance=advance,
+                play_prepared=play,
             )
             try:
                 reader.start()
                 self.assertTrue(captured.wait(1))
                 with reader.pause_condition:
-                    reader.playback_pause.set_paused(True)
                     reader.active_generation = 3
-                    reader.playback.current = chunk = SpeechChunk(3, "Ada", "line")
                     reader.advance.timer = Mock()
                     reader.advance.timer.cancel.side_effect = primary
                     serial = reader.advance.timer_serial
 
-                def paused_playback():
-                    with reader.pause_condition:
-                        waiting.set()
-                        return reader.playback.wait_until_playable(chunk)
-
-                playback = executor.submit(paused_playback)
+                reader.speech.schedule([SpeechChunk(3, "Ada", "line")])
                 self.assertTrue(waiting.wait(1))
-                with reader.pause_condition:
-                    reader.speech.futures[playback] = chunk
-                    playback.add_done_callback(reader.speech._playback_finished)
                 with self.assertRaises(OSError) as caught:
                     reader.emergency_stop()
                 self.assertIs(caught.exception, primary)
-                self.assertFalse(playback.result(timeout=1))
+                self.assertFalse(resumed.result(timeout=1))
                 self.assertFalse(reader.paused)
                 self.assertTrue(reader.stop_event.is_set())
                 interrupt.assert_called_once_with()
@@ -90,8 +89,10 @@ class LiveShutdownTest(unittest.TestCase):
                 reader.advance.timer.cancel.side_effect = primary
                 first, second = Future(), Future()
                 first.cancel = Mock(side_effect=RuntimeError("first future"))
-                chunk = SpeechChunk(3, "Ada", "line")
-                reader.speech.futures = {first: chunk, second: chunk}
+                reader.speech_executor.submit.side_effect = (first, second)
+                reader.speech.schedule(
+                    [SpeechChunk(3, "Ada", "First."), SpeechChunk(3, "Ada", "Next.")]
+                )
 
                 with self.assertRaises(type(primary)) as caught:
                     reader.emergency_stop()

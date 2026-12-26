@@ -3974,10 +3974,11 @@ class MainTest(unittest.TestCase):
 
     def test_uncertainty_diagnostics_run_after_story_and_reader_locks(self):
         controller, _lines, _pipeline = self._sequence_controller()
-        reader = self._sequence_reader(controller)
+        reader = self._sequence_reader(controller, accept_chunk=lambda chunk: chunk)
         reader.active_generation = 1
         pending = Future()
-        reader.speech.futures[pending] = SpeechChunk(1, "Narrator", "Line")
+        reader.speech_executor.submit.return_value = pending
+        reader.speech.schedule([SpeechChunk(1, "Narrator", "Line")])
         cleanups = []
 
         def probe_locks():

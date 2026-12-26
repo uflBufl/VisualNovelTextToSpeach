@@ -254,7 +254,7 @@ class IdentifiedReadingTest(unittest.TestCase):
                     [chunk.text for chunk, _ in harness.played], ["First.", "Third."]
                 )
                 self.assertFalse(tuple(harness.reader.speech.waiting_locked()))
-                self.assertFalse(harness.reader.speech.futures)
+                harness.reader.speech.wait_until_idle(0)
                 self.assertEqual(harness.errors, [])
             finally:
                 harness.stop()

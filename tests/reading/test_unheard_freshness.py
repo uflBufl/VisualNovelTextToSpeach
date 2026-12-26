@@ -58,7 +58,7 @@ class LiveUnheardFreshnessTest(unittest.TestCase):
             "canonical frame", fingerprint="canonical glyphs", visible=True, version=1
         )
         reader.speech.schedule(initial)
-        candidate = next(iter(reader.speech.futures.values()))
+        candidate = reader.speech.accepted[initial[0].playback_id]
         if qualify_before:
             self.assertTrue(reader.speech.corrections.allow_replacement(candidate))
         loop_stop = Event()

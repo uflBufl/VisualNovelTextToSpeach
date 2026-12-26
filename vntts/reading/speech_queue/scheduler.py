@@ -1,8 +1,7 @@
-"""Own the FIFO from speech admission to the end of playback."""
+"""Plan bounded synthesis and ordered playback for admitted speech."""
 
 from __future__ import annotations
 
-import logging
 from collections import OrderedDict
 from contextlib import ExitStack
 from dataclasses import replace
@@ -11,15 +10,15 @@ from threading import TIMEOUT_MAX
 from time import monotonic
 from typing import TYPE_CHECKING
 
-from vntts.cleanup import attempt_cleanup, cleanup_on_exit
+from vntts.cleanup import cleanup_on_exit
 from vntts.reading.limits import positive_count
 from vntts.reading.speech_queue.corrections import SpeechCorrections
+from vntts.reading.speech_queue.jobs import SpeechJobs
 from vntts.reading.speech_queue.requests import SpeechBatch
 from vntts.reading.speech_queue.workers import SpeechWorkers
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from concurrent.futures import Future
 
     from vntts.reading.controls import ReplayState
     from vntts.reading.live import LiveDialogReader
@@ -36,6 +35,7 @@ class LiveSpeechQueue:
     def __init__(self, reader: LiveDialogReader, *, max_jobs: int) -> None:
         self._reader = reader
         self.workers = SpeechWorkers(reader)
+        self.jobs = SpeechJobs(reader)
         self.corrections = SpeechCorrections(reader)
         self.max_jobs = max_jobs
         self.epoch = 0
@@ -47,9 +47,7 @@ class LiveSpeechQueue:
         self._pending: OrderedDict[str, SpeechChunk] = OrderedDict()
         self._submitting: SpeechChunk | None = None
         self._interruptions = 0
-        self.futures: dict[Future, SpeechChunk] = {}
         self.prepared: dict[str, object] = {}
-        self.playback_future: Future | None = None
 
     @property
     def max_jobs(self) -> int:
@@ -90,22 +88,25 @@ class LiveSpeechQueue:
     def busy_locked(self) -> bool:
         return bool(
             self._pending
-            or self.futures
+            or self.jobs.active
             or self._reader.playback.current
             or self._interruptions
         )
 
     def queued_locked(self) -> bool:
-        return bool(self._pending) or any(not f.done() for f in self.futures)
+        return bool(self._pending) or self.jobs.unfinished_locked()
 
     def depth_locked(self) -> int:
-        # A cancelled job can still occupy an executor until its callback runs.
+        # A cancelled job can still occupy an executor, but a manual read from
+        # before capture started does not belong to the new run's statistics.
         return len(self._pending) + sum(
-            chunk.playback_id not in self._pending for chunk in self.futures.values()
+            chunk.playback_id not in self._pending
+            and chunk.run_id in (None, self._reader.run_id)
+            for chunk in self.jobs.active
         )
 
     def waiting_locked(self) -> Iterable[SpeechChunk]:
-        started = {chunk.playback_id for chunk in self.futures.values()}
+        started = {chunk.playback_id for chunk in self.jobs.active}
         if self._submitting is not None:
             started.add(self._submitting.playback_id)
         return (
@@ -117,7 +118,7 @@ class LiveSpeechQueue:
     def gate_details_locked(self) -> dict[str, object]:
         return {
             "current_chunk_present": self._reader.playback.current is not None,
-            "speech_future_count": len(self.futures) + len(self.prepared),
+            "speech_future_count": len(self.jobs.active) + len(self.prepared),
             "deferred_chunk_present": any(self.waiting_locked()),
         }
 
@@ -126,7 +127,7 @@ class LiveSpeechQueue:
         chunk = (
             reader.playback.current
             or next(iter(self._pending.values()), None)
-            or next(iter(self.futures.values()), self._submitting)
+            or next(iter(self.jobs.active), self._submitting)
         )
         context = {} if chunk is None else reader.pipeline.chunk_context(chunk)
         context.pop("generation", None)
@@ -259,16 +260,8 @@ class LiveSpeechQueue:
         self._reader.pipeline.discard_locked(chunk)
         if self._withdraw_locked(chunk):
             self._release_on_exit(cleanup, chunk)
-        for future, pending in self.futures.items():
-            if pending is chunk:
-                self._cancel_on_exit(cleanup, future)
+        self.jobs.cancel_locked(cleanup, chunk)
         self._reader.pause_condition.notify_all()
-
-    @staticmethod
-    def _cancel_on_exit(cleanup: ExitStack, future: Future) -> None:
-        cleanup.enter_context(
-            cleanup_on_exit(future.cancel, description="Queued speech cancellation")
-        )
 
     def _release_on_exit(self, cleanup: ExitStack, chunk: SpeechChunk) -> None:
         if chunk.screen_page:
@@ -337,14 +330,13 @@ class LiveSpeechQueue:
         # A running preparation needs interruption even before the first sound.
         active = (
             reader.playback.current is not None
-            or bool(self.futures)
+            or bool(self.jobs.active)
             or self._submitting is not None
             or reader.notices.occupies_output
         )
         if active:
             self.interrupt_locked(cleanup)
-        for future in reversed(self.futures):
-            self._cancel_on_exit(cleanup, future)
+        self.jobs.cancel_locked(cleanup)
         return active or had_pending
 
     def has_pending_raw_locked(
@@ -371,14 +363,14 @@ class LiveSpeechQueue:
             return None
         first = next(iter(self._pending.values()))
         if (
-            self.playback_future is None
+            not self.jobs.playing
             and not reader.notices.occupies_output
             and first.playback_id in self.prepared
         ):
             self._submitting = first
             return first, self.prepared.pop(first.playback_id)
 
-        active = len(self.futures) + int(reader.notices.occupies_output)
+        active = len(self.jobs.active) + int(reader.notices.occupies_output)
         if active >= self.max_jobs:
             return None
         chunk = next(iter(self.waiting_locked()), None)
@@ -403,7 +395,7 @@ class LiveSpeechQueue:
                 return
         while task is not None:
             try:
-                self._submit(*task)
+                self.jobs.submit(*task)
             except BaseException:
                 with reader.state_lock:
                     self._submitting = None
@@ -415,110 +407,40 @@ class LiveSpeechQueue:
                 if task is None:
                     reader.pause_condition.notify_all()
 
-    def _complete_locked(self, chunk: SpeechChunk) -> None:
+    def pending_locked(self, chunk: SpeechChunk) -> bool:
+        return self._pending.get(chunk.playback_id) is chunk
+
+    def preparation_finished_locked(
+        self, chunk: SpeechChunk, prepared: object | None
+    ) -> bool:
+        if (
+            prepared is not None
+            and self.pending_locked(chunk)
+            and self._reader.playback.is_allowed_locked(chunk)
+        ):
+            self.prepared[chunk.playback_id] = prepared
+            self._reader.pipeline.synthesized_locked()
+            return False
+        return self.complete_locked(chunk, failed=True)
+
+    def complete_locked(self, chunk: SpeechChunk, *, failed: bool) -> bool:
+        """Retire the FIFO entry and return whether to release a story lease."""
         if chunk.run_id not in (None, self._reader.run_id):
-            return
+            return False
         self.completed.add(chunk.playback_id)
         self._pending.pop(chunk.playback_id, None)
-        if chunk.screen_page:
-            self._withdraw_locked(chunk)
+        withdrawn = (failed or chunk.screen_page) and self._withdraw_locked(chunk)
         self._reader.pipeline.discard_locked(chunk)
-
-    def _submit(self, chunk: SpeechChunk, prepared: object | None) -> None:
-        reader = self._reader
-        future: Future
-        try:
-            if prepared is None:
-                future = reader.speech_executor.submit(self.workers.prepare, chunk)
-            else:
-                future = reader.playback_executor.submit(
-                    self.workers.play, chunk, prepared
-                )
-        except Exception as error:
-            with reader.state_lock:
-                release = self._withdraw_locked(chunk)
-                self._complete_locked(chunk)
-            self._report_result(chunk, release, error)
-            return
-        with reader.state_lock:
-            self.futures[future] = chunk
-            if prepared is not None:
-                self.playback_future = future
-            stale = self._pending.get(chunk.playback_id) is not chunk
-            if stale:
-                reader.pipeline.queue_changed_locked()
-        future.add_done_callback(
-            self._preparation_finished if prepared is None else self._playback_finished
-        )
-        if stale:
-            future.cancel()
-
-    def _report_result(
-        self, chunk: SpeechChunk, release: bool, error: BaseException | None
-    ) -> None:
-        if release and not chunk.screen_page:
-            attempt_cleanup(
-                partial(self._reader.reject_chunk, chunk),
-                description="Rejected speech admission release",
-                primary_error=error,
-            )
-        if isinstance(error, Exception):
-            self._reader._report_worker_error(error)
-        elif error is not None:
-            # Raising from a Future callback would terminate the executor thread.
-            logging.getLogger(__name__).error("Speech worker stopped", exc_info=error)
-
-    def _preparation_finished(self, future: Future[object | None]) -> None:
-        reader = self._reader
-        error = prepared = None
-        if not future.cancelled():
-            error = future.exception()
-            if error is None:
-                prepared = future.result()
-        release = False
-        with reader.state_lock:
-            chunk = self.futures.pop(future)
-            if (
-                prepared is not None
-                and self._pending.get(chunk.playback_id) is chunk
-                and reader.playback.is_allowed_locked(chunk)
-            ):
-                self.prepared[chunk.playback_id] = prepared
-                reader.pipeline.synthesized_locked()
-            else:
-                self._complete_locked(chunk)
-                release = self._withdraw_locked(chunk)
-        try:
-            self._report_result(chunk, release, error)
-        finally:
-            self.dispatch()
-
-    def _playback_finished(self, future: Future[None]) -> None:
-        reader = self._reader
-        cancelled = future.cancelled()
-        error = None if cancelled else future.exception()
-        with reader.state_lock:
-            chunk = self.futures.pop(future)
-            if self.playback_future is future:
-                self.playback_future = None
-            self._complete_locked(chunk)
-            release = (cancelled or error is not None) and self._withdraw_locked(chunk)
-        try:
-            # A playback-end notification must see only the remaining queue.
-            reader.playback.finish_output(chunk)
-            self._report_result(chunk, release, error)
-        finally:
-            self.dispatch()
-        reader.advance.maybe_schedule()
+        return withdrawn and not chunk.screen_page
 
     def _idle_locked(self) -> bool:
         reader = self._reader
         return not (
-            self.futures
+            self.jobs.active
             or self._interruptions
             or self._submitting is not None
             or reader.notices.occupies_output
-            or self.prepared
+            # Buffered audio belongs to its pending row. Pause defers both.
             or (self._pending and not reader.paused)
         )
 
