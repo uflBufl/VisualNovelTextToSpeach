@@ -6041,8 +6041,8 @@ class MainTest(unittest.TestCase):
                 elif condition == "queue-cleared":
                     controller.clear_speech_queue()
                 elif condition == "focus-lost":
-                    controller._capture_state_changed(False, 0.1)
-                    controller._capture_state_changed(True, 0.1)
+                    controller.reading_feedback.capture_changed(False, 0.1)
+                    controller.reading_feedback.capture_changed(True, 0.1)
                 elif condition == "timed-out":
                     controller.live_reader.advance.failed_generation = 12
                 elif condition == "branch":
@@ -8537,9 +8537,9 @@ class MainTest(unittest.TestCase):
                 )
                 reader = self._sequence_reader(controller)
                 reader.clear_queue = Mock()
-                controller._capture_state_changed(False, 1.0)
-                controller._capture_state_changed(False, 1.0)
-                controller._capture_state_changed(True, 0.2)
+                controller.reading_feedback.capture_changed(False, 1.0)
+                controller.reading_feedback.capture_changed(False, 1.0)
+                controller.reading_feedback.capture_changed(True, 0.2)
 
                 reader.clear_queue.assert_not_called()
                 self.assertEqual(
@@ -8548,8 +8548,8 @@ class MainTest(unittest.TestCase):
                 )
 
                 reader.toggle_pause()
-                controller._capture_state_changed(False, 1.0)
-                controller._capture_state_changed(True, 0.2)
+                controller.reading_feedback.capture_changed(False, 1.0)
+                controller.reading_feedback.capture_changed(True, 0.2)
                 self.assertEqual(statuses[-2], focus_status)
                 self.assertEqual(
                     statuses[-1], "Game focus restored. Reading remains paused."
@@ -8570,16 +8570,16 @@ class MainTest(unittest.TestCase):
                 reason = reader.advance.block_reason = "Audio preparation failed"
                 reader.toggle_pause()
 
-                controller._capture_state_changed(False, 1.0)
-                controller._capture_state_changed(True, 0.2)
+                controller.reading_feedback.capture_changed(False, 1.0)
+                controller.reading_feedback.capture_changed(True, 0.2)
 
                 self.assertTrue(statuses[-2].endswith(f". {reason}"))
                 self.assertEqual(statuses[-1], reason)
                 self.assertTrue(reader.playback_pause.is_paused())
 
                 reader.active_generation = 4
-                controller._capture_state_changed(False, 1.0)
-                controller._capture_state_changed(True, 0.2)
+                controller.reading_feedback.capture_changed(False, 1.0)
+                controller.reading_feedback.capture_changed(True, 0.2)
 
                 self.assertNotIn(reason, statuses[-2])
                 self.assertEqual(
@@ -8606,16 +8606,16 @@ class MainTest(unittest.TestCase):
         advancer.return_value.advance.assert_called_once_with()
         self.assertEqual(statuses, [])
 
-        controller._auto_advance_state_changed("dispatched", 4, 1)
-        controller._auto_advance_state_changed("waiting", 4, 1)
-        controller._auto_advance_state_changed("failed", 4, 1)
-        controller._auto_advance_state_changed("confirmed", 4, 1)
+        controller.reading_feedback.advance_changed("dispatched", 4, 1)
+        controller.reading_feedback.advance_changed("waiting", 4, 1)
+        controller.reading_feedback.advance_changed("failed", 4, 1)
+        controller.reading_feedback.advance_changed("confirmed", 4, 1)
 
         self.assertIn("waiting for dialogue change", statuses[0])
         self.assertIn("continuing to wait", statuses[1])
         self.assertIn("Advance manually", statuses[2])
         self.assertEqual(statuses[3], "Auto advance confirmed by new dialogue")
-        controller._auto_advance_state_changed("failed", 4, 2)
+        controller.reading_feedback.advance_changed("failed", 4, 2)
         self.assertIn("after two attempts", statuses[-1])
 
     def test_screen_capture_never_authorizes_auto_advance(self):
@@ -8630,7 +8630,7 @@ class MainTest(unittest.TestCase):
         statuses = []
         controller = AppController(AppSettings(), status_handler=statuses.append)
 
-        controller._auto_advance_state_changed("focus-wait", 4, 0)
+        controller.reading_feedback.advance_changed("focus-wait", 4, 0)
 
         self.assertEqual(
             statuses,
@@ -8662,19 +8662,19 @@ class MainTest(unittest.TestCase):
         controller.live_reader = reader
         reader._set_generation(1)
         reader.advance.block_generation(1, "Audio preparation failed after retry")
-        controller._auto_advance_state_changed("preparation-failed", 1, 2)
+        controller.reading_feedback.advance_changed("preparation-failed", 1, 2)
         self.assertIn("not played", statuses[-1])
-        controller._capture_state_changed(False, 1)
+        controller.reading_feedback.capture_changed(False, 1)
         self.assertIn("Audio preparation failed", statuses[-1])
-        controller._capture_state_changed(True, 0.2)
+        controller.reading_feedback.capture_changed(True, 0.2)
         self.assertIn("Audio preparation failed", statuses[-1])
         self.assertNotIn("resumed", statuses[-1])
         reader._set_generation(2)
         status_count = len(statuses)
-        controller._auto_advance_state_changed("preparation-failed", 1, 2)
+        controller.reading_feedback.advance_changed("preparation-failed", 1, 2)
         self.assertEqual(len(statuses), status_count)
-        controller._capture_state_changed(False, 1)
-        controller._capture_state_changed(True, 0.2)
+        controller.reading_feedback.capture_changed(False, 1)
+        controller.reading_feedback.capture_changed(True, 0.2)
         self.assertIn("resumed", statuses[-1])
 
     def test_diagnostic_does_not_scrape_legacy_backend_metrics(self):
@@ -8765,8 +8765,8 @@ class MainTest(unittest.TestCase):
         class InterleavingLock:
             def __init__(self):
                 self.lock = Lock()
-                self.before_first_acquire = lambda: controller._capture_state_changed(
-                    False, 1.6
+                self.before_first_acquire = lambda: (
+                    controller.reading_feedback.capture_changed(False, 1.6)
                 )
 
             def __enter__(self):

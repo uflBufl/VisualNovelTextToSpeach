@@ -272,6 +272,8 @@ class AnecdoteReading:
             # Identical headings can precede both text and an illustration.
             # Only suggest a gesture after a stall. Never bind a branch to it.
             hint = self._possible_action(completed)
+        if reader is not self._app.live_reader:
+            return False
         if state in ("dispatched", "dialogue-hidden", "waiting") and not hint:
             self._app.status_handler("Waiting for the next anecdote entry.")
             return True

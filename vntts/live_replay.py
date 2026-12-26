@@ -1353,7 +1353,7 @@ class LiveReplayRunner:
                     "attempt": attempt,
                 }
             )
-            controller._auto_advance_state_changed(state, generation, attempt)
+            controller.reading_feedback.advance_changed(state, generation, attempt)
 
         def line_id_resolver(character: str | None, text: str) -> str | None:
             if character is None:
@@ -1386,7 +1386,7 @@ class LiveReplayRunner:
             interrupt_speech=controller._interrupt_speech,
             dialog_observed=controller._dialog_observed,
             focus_probe=frame_source.focus_probe,
-            capture_state_changed=controller._capture_state_changed,
+            capture_state_changed=controller.reading_feedback.capture_changed,
             auto_advance=controller.navigation.advance.callback(),
             require_visible_auto_advance=mode == "audio-auto",
             auto_advance_delay_seconds=self.interval_seconds,

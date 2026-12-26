@@ -79,15 +79,13 @@ from vntts.reading.audio_diagnostics import ReadingAudioDiagnostics
 from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.auto_advance import DialogueAdvancer
-from vntts.reading.auto_advance_policy import (
-    auto_advance_allowed,
-    auto_advance_key_labels,
-)
+from vntts.reading.auto_advance_policy import auto_advance_allowed
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.game import GameReadingContent
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
+from vntts.reading.feedback import ReadingFeedback
 from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import (
@@ -125,12 +123,6 @@ from vntts.reading.speech import (
     play_typed_text,
 )
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
-from vntts.reading.status import (
-    FOCUS_LOST,
-    FOCUS_LOST_WITH_ADVANCE,
-    FOCUS_RESTORED,
-    FOCUS_RESTORED_PAUSED,
-)
 from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
 from vntts.reading.voice_warmup import VoiceWarmup
 from vntts.runtime_config import (
@@ -165,10 +157,6 @@ from vntts.voices import (
     is_narrator,
     normalize_character_name,
 )
-
-AUTO_ADVANCE_DISPATCHED_STATUS = "Auto advance key sent; waiting for dialogue change"
-AUTO_ADVANCE_CONFIRMED_STATUS = "Auto advance confirmed by new dialogue"
-AUTO_ADVANCE_HIDDEN_STATUS = "Waiting for dialogue to return"
 
 
 class _Cancellation(Protocol):
@@ -368,6 +356,7 @@ class AppController:
         self.voice_warmup = VoiceWarmup(self, lookahead_rows=voice_lookahead_rows)
         self.recognition = StoryRecognition(self)
         self.navigation = ReadingNavigation(self)
+        self.reading_feedback = ReadingFeedback(self)
         self.navigation.load_plan()
         self.capture_target = self._create_capture_target()
         self.live_dialog_layout = DialogLayoutSession()
@@ -1453,122 +1442,6 @@ class AppController:
             "dispatched" if advanced else "dispatch-disabled",
             report.dispatch_id,
         )
-
-    def _auto_advance_state_changed(
-        self,
-        state: str,
-        _generation: int,
-        _attempt: object,
-        *,
-        session_id: str | None = None,
-    ) -> None:
-        if session_id is not None and session_id != self.live_reader_session_id:
-            return
-        with self.navigation.lock:
-            awaiting_manual_boundary = bool(
-                self.navigation.cursor is not None
-                and self.navigation.cursor.deterministic_manual_successor() is not None
-            )
-        reader = self.live_reader
-        if isinstance(reader, LiveDialogReader):
-            if self.anecdotes.notice(reader, _generation, state):
-                return
-            key = auto_advance_key_labels[self.settings.auto_advance_key]
-            notices = {
-                "failed": (
-                    "Make the in-game choice. Reading resumes with the next dialogue."
-                    if awaiting_manual_boundary
-                    else f"Same line still visible? Advance manually with {key} in the game."
-                ),
-                "successor-unavailable": "The next line was not identified. Read once or advance manually in the game.",
-                "blocked": "Story position needs attention. Open Reading to resynchronize.",
-            }
-            if state in notices:
-                reader.notices.set_message(_generation, notices[state])
-        messages = {
-            "focus-wait": "Auto advance is waiting; focus the selected game window",
-            "dialogue-hidden": AUTO_ADVANCE_HIDDEN_STATUS,
-            "typing": "The game advanced; waiting for the next line to finish typing",
-            "recognition-wait": "The game image changed; waiting to identify the next dialogue",
-            "successor-unavailable": "The game image changed but the next dialogue is unavailable; read the current line or continue manually",
-            "visual-wait": "Auto advance is waiting for the current line to finish rendering",
-            "blocked": "Auto advance was blocked because the current cursor event no longer owns one safe automatic transition. Resynchronize manually.",
-            "confirmed": AUTO_ADVANCE_CONFIRMED_STATUS,
-        }
-        if state in messages:
-            self.status_handler(messages[state])
-        elif state == "preparation-failed":
-            self._report_preparation_failure(_generation)
-        elif state == "dispatched":
-            self.status_handler(
-                "Auto advance key sent; a choice/manual boundary is next. Make the "
-                "in-game decision; reading resumes with the next dialogue."
-                if awaiting_manual_boundary
-                else AUTO_ADVANCE_DISPATCHED_STATUS
-            )
-        elif state == "waiting":
-            self.status_handler(
-                "A choice/manual boundary is waiting for your in-game decision; no "
-                "second key will be sent."
-                if awaiting_manual_boundary
-                else "Auto advance is continuing to wait for the next line."
-            )
-        elif state == "failed":
-            self.status_handler(
-                "The expected choice/manual transition was not confirmed; no second "
-                "key was sent. Make the decision; reading is still watching for the "
-                "next dialogue."
-                if awaiting_manual_boundary
-                else "No change confirmed after two attempts. Advance manually "
-                "only if the same line is still visible."
-                if _attempt == 2
-                else "The next line was not confirmed. Advance manually only if "
-                "the same line is still visible."
-            )
-
-    def _report_preparation_failure(self, generation: int) -> None:
-        reader = self.live_reader
-        if reader is None:
-            return
-        with reader.state_lock:
-            if (
-                generation == reader.active_generation
-                and generation == reader.advance.blocked_generation
-            ):
-                reader.notices.set_message(
-                    generation,
-                    "This line could not be prepared. Open Reading to check readiness or restart reading.",
-                )
-                self.status_handler(
-                    "Audio preparation failed after retry; this dialogue was not played. "
-                    "Check Support and logs, or restart reading to retry."
-                )
-
-    def _capture_state_changed(self, focused: bool, interval_seconds: float) -> None:
-        was_focused = self.diagnostics.update_capture(focused, interval_seconds)
-        blocked_reason = None
-        reader = self.live_reader
-        if isinstance(reader, LiveDialogReader):
-            with reader.state_lock:
-                if reader.advance.blocked_generation == reader.active_generation:
-                    blocked_reason = reader.advance.block_reason
-        if was_focused and not focused:
-            self.navigation.revoke_dispatch()
-            focus_status = (
-                FOCUS_LOST_WITH_ADVANCE
-                if self.settings.auto_advance_enabled
-                else FOCUS_LOST
-            )
-            self.status_handler(
-                focus_status + (f". {blocked_reason}" if blocked_reason else "")
-            )
-        elif not was_focused and focused:
-            focus_status = (
-                FOCUS_RESTORED_PAUSED
-                if reader is not None and reader.playback_pause.is_paused()
-                else FOCUS_RESTORED
-            )
-            self.status_handler(blocked_reason or focus_status)
 
     def _interrupt_speech(self) -> bool | None:
         stop = getattr(self.speech_backend, "stop", None)

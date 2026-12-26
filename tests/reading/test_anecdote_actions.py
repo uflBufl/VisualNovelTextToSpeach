@@ -387,7 +387,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         )
         self.reader.advance.callback = Mock()
         self.controller.anecdotes.script.hints.clear()
-        self.controller._auto_advance_state_changed("failed", 1, 1)
+        self.controller.reading_feedback.advance_changed("failed", 1, 1)
         self.assertIn(
             "highlighted object",
             self.reader.runtime_control_snapshot()["reading_notice"],
@@ -465,7 +465,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             navigation_allowed=False,
         )
         for state in ("dispatched", "dialogue-hidden", "waiting"):
-            self.controller._auto_advance_state_changed(state, 1, 1)
+            self.controller.reading_feedback.advance_changed(state, 1, 1)
         with patch(
             "vntts.games.reverse1999.anecdote_reading.monotonic", return_value=103.0
         ):
@@ -495,7 +495,7 @@ class AnecdoteActionsTest(unittest.TestCase):
     def test_ambiguous_heading_only_suggests_a_unique_action_after_a_stall(self):
         self.ambiguous_heading()
         self.controller.anecdotes.script.hints = {"second": "Swipe left."}
-        self.controller._auto_advance_state_changed("dispatched", 1, 1)
+        self.controller.reading_feedback.advance_changed("dispatched", 1, 1)
         self.assertFalse(self.playback.jobs)
         self.controller.anecdotes.notice(self.reader, 1, "interaction")
         self.playback.run_next().result()
@@ -597,7 +597,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             held = self.hold(frame)
             self.assertFalse(held.navigation_allowed)
             self.assertEqual(held.layout_kind, "pending")
-        self.controller._auto_advance_state_changed("failed", 1, 1)
+        self.controller.reading_feedback.advance_changed("failed", 1, 1)
         self.assertIn(
             "Letter is open", self.reader.runtime_control_snapshot()["reading_notice"]
         )
@@ -798,7 +798,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         completed = self.reader.playback.last_completed
         self.reader.advance.callback = Mock()
         for state in ("dispatched", "dialogue-hidden", "waiting", "failed"):
-            self.controller._auto_advance_state_changed(state, 1, 1)
+            self.controller.reading_feedback.advance_changed(state, 1, 1)
             if state == "dispatched":
                 self.playback.run_next().result()
             notice = self.reader.runtime_control_snapshot()["reading_notice"]
@@ -853,7 +853,7 @@ class AnecdoteActionsTest(unittest.TestCase):
             observed.append("stale audio admitted")
 
         self.announce.side_effect = announce
-        self.controller._auto_advance_state_changed("dispatched", 1, 1)
+        self.controller.reading_feedback.advance_changed("dispatched", 1, 1)
         self.playback.run_next().result()
         self.assertEqual(
             observed,

@@ -1,0 +1,122 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from tests.reading.test_live import QueuedExecutor
+from vntts.controller import AppController
+from vntts.diagnostics import DiagnosticSnapshot
+from vntts.reading.sequence.contracts import SequenceEventLease
+from vntts.reading.status import FOCUS_LOST_WITH_ADVANCE
+from vntts.settings import AppSettings
+
+
+class ReadingFeedbackTest(unittest.TestCase):
+    def setUp(self):
+        self.status = Mock()
+        self.diagnostic_handler = Mock()
+        self.errors = Mock()
+        self.controller = AppController(
+            AppSettings(
+                capture_mode="window",
+                auto_advance_enabled=True,
+                live_sequence_mode="off",
+            ),
+            capture_target_factory=Mock(),
+            status_handler=self.status,
+            diagnostic_handler=self.diagnostic_handler,
+            error_handler=self.errors,
+        )
+        self.enterContext(patch.object(self.controller.ocr, "configure_native"))
+        self.controller.thread_pool_executor_factory = Mock(
+            side_effect=lambda **_options: QueuedExecutor()
+        )
+
+    def construct_reader(self):
+        self.controller.runtime_lifecycle._construct_live_runtime()
+        return self.controller.live_reader
+
+    def test_retired_reader_cannot_change_feedback_for_the_same_generation(self):
+        retired = self.construct_reader()
+        retired._set_generation(1)
+        current = self.construct_reader()
+        current._set_generation(retired.active_generation)
+        generation = current.active_generation
+        current.notices.set_message(generation, "Current line notice")
+        lease = SequenceEventLease("current", 1)
+        self.controller.navigation.prefix_dispatch_lease = lease
+        diagnostics = self.controller.diagnostics
+        snapshot = diagnostics.publish(DiagnosticSnapshot(image=None), notify=False)
+
+        retired.capture.notify_state(False, 1.6)
+        retired.advance.report_state("failed", generation, 2)
+
+        self.assertIs(diagnostics.latest(), snapshot)
+        self.assertTrue(diagnostics.focused)
+        self.assertIs(self.controller.navigation.prefix_dispatch_lease, lease)
+        self.assertEqual(
+            current.runtime_control_snapshot()["reading_notice"], "Current line notice"
+        )
+        self.diagnostic_handler.assert_not_called()
+        self.status.assert_not_called()
+
+        current.advance.report_state("failed", generation, 2)
+        self.assertIn("after two attempts", self.status.call_args.args[0])
+        self.assertIn(
+            "Advance manually", current.runtime_control_snapshot()["reading_notice"]
+        )
+        self.status.reset_mock()
+
+        current.capture.notify_state(False, 1.6)
+        self.assertFalse(diagnostics.focused)
+        self.assertEqual(diagnostics.latest().capture_interval_ms, 1600)
+        self.assertIsNone(self.controller.navigation.prefix_dispatch_lease)
+        self.diagnostic_handler.assert_called_once_with(diagnostics.latest())
+        self.status.assert_called_once_with(FOCUS_LOST_WITH_ADVANCE)
+        self.errors.assert_not_called()
+
+    def test_capture_callback_cannot_continue_feedback_after_session_replacement(self):
+        retired = self.construct_reader()
+        diagnostics = self.controller.diagnostics
+        diagnostics.publish(DiagnosticSnapshot(image=None), notify=False)
+        lease = SequenceEventLease("current", 1)
+
+        def replace_session(_snapshot):
+            self.diagnostic_handler.side_effect = None
+            current = self.construct_reader()
+            current.capture.notify_state(True, 0.2)
+            self.controller.navigation.prefix_dispatch_lease = lease
+            self.status.reset_mock()
+
+        self.diagnostic_handler.side_effect = replace_session
+
+        retired.capture.notify_state(False, 1.6)
+
+        self.assertIsNot(self.controller.live_reader, retired)
+        self.assertTrue(diagnostics.focused)
+        self.assertEqual(diagnostics.latest().capture_interval_ms, 200)
+        self.assertIs(self.controller.navigation.prefix_dispatch_lease, lease)
+        self.status.assert_not_called()
+        self.errors.assert_not_called()
+
+    def test_preparation_failure_reports_outside_reader_and_navigation_locks(self):
+        reader = self.construct_reader()
+        reader.prepare_chunk = Mock(side_effect=RuntimeError("Audio unavailable"))
+        lock_states = []
+
+        def report_status(_message):
+            lock_states.append(
+                (
+                    reader.state_lock._is_owned(),
+                    self.controller.navigation.lock._is_owned(),
+                )
+            )
+
+        self.status.side_effect = report_status
+
+        self.assertTrue(reader.requests.enqueue_line("Ada", "Hello."))
+        reader.speech_executor.run_next().result()
+
+        self.assertIn("Audio preparation failed", self.status.call_args.args[0])
+        self.assertIn(
+            "could not be prepared", reader.runtime_control_snapshot()["reading_notice"]
+        )
+        self.assertEqual(lock_states, [(False, False)])

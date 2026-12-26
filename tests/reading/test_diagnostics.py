@@ -126,7 +126,7 @@ class ReadingDiagnosticsTest(unittest.TestCase):
         self.capture(run=None)
 
         def play(*_args, **_kwargs):
-            self.app._capture_state_changed(False, 1.6)
+            self.app.reading_feedback.capture_changed(False, 1.6)
             self.reader.pipeline.snapshot.return_value = LivePipelineMetrics(
                 speech_queue_depth=1, max_speech_queue_depth=2
             )

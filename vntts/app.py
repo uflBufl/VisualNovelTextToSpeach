@@ -80,12 +80,7 @@ from vntts.capture.window import (
 )
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.configuration_apply import ConfigurationApplyMixin
-from vntts.controller import (
-    AUTO_ADVANCE_CONFIRMED_STATUS,
-    AUTO_ADVANCE_DISPATCHED_STATUS,
-    AUTO_ADVANCE_HIDDEN_STATUS,
-    AppController,
-)
+from vntts.controller import AppController
 from vntts.controller_components import READING_STOPPED_STATUS
 from vntts.dashboard_ui import (
     CompactController,
@@ -133,6 +128,7 @@ from vntts.reading.auto_advance_policy import (
     auto_advance_control_state,
 )
 from vntts.reading.content.story_content import GameContent
+from vntts.reading.feedback import ROUTINE_ADVANCE_STATUSES
 from vntts.reading.live_ocr.contracts import ScreenObservation
 from vntts.reading.status import RuntimeControlState
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
@@ -2364,13 +2360,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
 
     def _set_controller_status(self, message: str) -> None:
         if (
-            message
-            in (
-                READING_STOPPED_STATUS,
-                AUTO_ADVANCE_DISPATCHED_STATUS,
-                AUTO_ADVANCE_CONFIRMED_STATUS,
-                AUTO_ADVANCE_HIDDEN_STATUS,
-            )
+            message == READING_STOPPED_STATUS
+            or message in ROUTINE_ADVANCE_STATUSES
             or self.lifecycle.is_current(self._profile_restart_generation)
             or (
                 self.lifecycle.configuration is not None

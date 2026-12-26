@@ -14798,7 +14798,7 @@ class TrayApplicationTest(unittest.TestCase):
             ("confirmed", "Auto advance confirmed by new dialogue"),
         ):
             with self.subTest(state=state):
-                controller._auto_advance_state_changed(state, 3, 1)
+                controller.reading_feedback.advance_changed(state, 3, 1)
                 self.assertEqual(tray.support_log.snapshot()[-1]["message"], message)
                 self.assertEqual(
                     tray.status_action.text(), "Support bundle export failed"
@@ -14814,7 +14814,7 @@ class TrayApplicationTest(unittest.TestCase):
                 controller, "poll_live_sequence_status", return_value=sequence_status
             ),
         ):
-            controller._auto_advance_state_changed("dispatched", 3, 1)
+            controller.reading_feedback.advance_changed("dispatched", 3, 1)
             self.assertIn("in-game decision", tray.dashboard.status.text())
 
     def test_reading_shows_anecdote_mode_alongside_continuation_notice(self):
@@ -14899,14 +14899,14 @@ class TrayApplicationTest(unittest.TestCase):
             ("successor-unavailable", "Read once or advance manually"),
             ("blocked", "Open Reading to resynchronize"),
         ):
-            controller._auto_advance_state_changed(event, 3, 1)
+            controller.reading_feedback.advance_changed(event, 3, 1)
             tray._refresh_speech_runtime()
             self.assertIn(copy, tray.compact_controller.action_reason.toPlainText())
             tray.set_status("Reading resumed")
             self.assertIn(copy, tray.dashboard.reading_notice.text())
         reader._set_generation(4)
         controller.live_reader_session_id = "current-session"
-        controller._auto_advance_state_changed(
+        controller.reading_feedback.advance_changed(
             "failed", 4, 1, session_id="previous-session"
         )
         tray._refresh_speech_runtime()
@@ -14916,7 +14916,7 @@ class TrayApplicationTest(unittest.TestCase):
             "resynchronize", tray.compact_controller.action_reason.toPlainText()
         )
         reader.advance.blocked_generation = 4
-        controller._report_preparation_failure(4)
+        controller.reading_feedback.advance_changed("preparation-failed", 4, 2)
         tray._refresh_speech_runtime()
         self.assertIn(
             "could not be prepared", tray.compact_controller.action_reason.toPlainText()

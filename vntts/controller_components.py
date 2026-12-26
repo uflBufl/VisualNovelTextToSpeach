@@ -640,7 +640,9 @@ class RuntimeLifecycleComponent:
             focus_probe=controller._is_live_capture_available,
             prepare_layout=controller.ocr.prepare_scene,
             prepare_ocr=controller.ocr.prepare_native,
-            capture_state_changed=controller._capture_state_changed,
+            capture_state_changed=partial(
+                controller.reading_feedback.capture_changed, session_id=session_id
+            ),
             playback_state_changed=controller.playback_state_handler,
             tracker_factory=IncrementalDialogTracker,
             auto_advance=controller.navigation.advance.callback(),
@@ -649,7 +651,7 @@ class RuntimeLifecycleComponent:
                 controller.settings
             ),
             auto_advance_state_changed=partial(
-                controller._auto_advance_state_changed, session_id=session_id
+                controller.reading_feedback.advance_changed, session_id=session_id
             ),
             pipeline_event_handler=partial(
                 controller.pipeline_event_handler,

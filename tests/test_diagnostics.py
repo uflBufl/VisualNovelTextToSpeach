@@ -617,7 +617,7 @@ class DiagnosticsTest(unittest.TestCase):
         )
         controller.commit_diagnostic_snapshot(DiagnosticSnapshot(None, text="Stable"))
 
-        controller._capture_state_changed(False, 1.6)
+        controller.reading_feedback.capture_changed(False, 1.6)
 
         self.assertFalse(snapshots[-1].game_focused)
         self.assertEqual(snapshots[-1].capture_interval_ms, 1600.0)

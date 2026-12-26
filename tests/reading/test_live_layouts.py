@@ -116,7 +116,7 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         controller.status_handler = Mock()
         controller._speak_with_live_backend = Mock()
-        self.reader.advance.state_changed = controller._auto_advance_state_changed
+        self.reader.advance.state_changed = controller.reading_feedback.advance_changed
         self.reader.recognize_frame = lambda frame: RecognizedDialog(
             "Narrator", frame.text, "source:" + frame.text
         )
