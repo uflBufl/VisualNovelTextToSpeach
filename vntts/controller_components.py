@@ -20,13 +20,11 @@ if TYPE_CHECKING:
         _Executor,
         _ExecutorFuture,
     )
-    from vntts.reading.live import LiveDialogReader
 
 from vntts.audio.observer import playback_started_context
 from vntts.audio.playback import PlaybackOutcome, PreparedPlayback
 from vntts.audio.playback import TypedPlaybackBackend as _TypedPlaybackBackend
-from vntts.audio.system import system_output_available
-from vntts.capture.screenshot import ScreenCaptureError, get_screenshot_directory
+from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import WindowGeometry, WindowInfo
 from vntts.cleanup import cleanup_on_exit
@@ -49,12 +47,10 @@ from vntts.reading.audio_routes import (
     PendingGeneratedAudioRoute,
     RouteDecision,
 )
-from vntts.reading.auto_advance_policy import auto_advance_control_state
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.snapshot import SnapshotSource
-from vntts.reading.speech import play_typed_text, raise_playback_failure
-from vntts.reading.status import READING_PAUSED, READING_RESUMED
+from vntts.reading.speech import raise_playback_failure
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.release_backends import FISH_DRAMA_CHOICE
 from vntts.runtime_config import (
@@ -87,17 +83,6 @@ from vntts.voices import (
     remember_voice_binding,
     voice_binding_source_id,
 )
-
-READING_STOPPED_STATUS = "Reading and speech stopped"
-
-
-class _LiveToggle(Protocol):
-    def toggle(self) -> bool: ...
-
-
-class _SpeechChunk(Protocol):
-    character: str
-    text: str
 
 
 class _Cancellation(Protocol):
@@ -187,28 +172,6 @@ def _is_xtts_voice_router(value: object) -> TypeGuard[_XTTSVoiceRouter]:
             for name in ("prepare_playback", "play_prepared", "warm_up")
         )
     )
-
-
-def create_live_toggle(live_reader: _LiveToggle) -> Callable[[], None]:
-    def toggle_live_reading() -> None:
-        if live_reader.toggle():
-            print("Live reading started")
-        else:
-            print("Live reading stopping")
-
-    return toggle_live_reading
-
-
-def speak_live_chunk(
-    voice_router: _TypedPlaybackBackend,
-    chunk: _SpeechChunk,
-    playback_guard: Callable[[], bool] | None = None,
-) -> bool | None:
-    print(f"{chunk.character} is speaking now (live)")
-    print(chunk.text)
-    if is_empty(chunk.text):
-        return None
-    return play_typed_text(voice_router, chunk.character, chunk.text, playback_guard)
 
 
 class _RuntimeSettingsApplyGuard:
@@ -718,14 +681,13 @@ class RuntimeLifecycleComponent:
         reader = controller.live_reader
         if reader is None:
             return None if was_live else False
+        controller.reading_content.cancel_pending()
         # Deactivating an idle deferred backend cancels its pending voice load.
-        if (
+        if not (
             preserve_idle_voice
             and not was_live
             and getattr(controller.tts, "startup_pending", False) is True
         ):
-            controller.reading_content.cancel_pending()
-        else:
             controller._set_backend_live_mode(False)
         reader.stop()
         controller._close_capture_source()
@@ -1020,275 +982,6 @@ class RuntimeLifecycleComponent:
             # its blocking drain succeeds, including when that drain raises.
             if wait:
                 setattr(self.controller, attribute, None)
-
-
-@dataclass(frozen=True)
-class LiveSessionComponent:
-    controller: AppController
-
-    def read_once(self) -> bool:
-        controller = self.controller
-        if controller.shutdown_requested.is_set() is True:
-            return False
-        reader = controller.live_reader
-        schedule = controller.schedule_dialog_read
-        if reader is None or schedule is None or reader.is_running:
-            return False
-        facts = controller.runtime_control_snapshot()
-        if any(facts.get(name) is True for name in ("starting", "speaking", "queued")):
-            return False
-        if reader.emergency_stopped is True and not reader.resume_after_emergency():
-            return False
-        accepted = schedule()
-        if accepted:
-            controller.status_handler("Reading current dialog")
-        return bool(accepted)
-
-    def toggle(self) -> bool:
-        controller = self.controller
-        reader = controller.live_reader
-        if reader is None or controller.shutdown_requested.is_set() is True:
-            return False
-        if reader.is_running:
-            self.stop()
-            return False
-        facts = controller.runtime_control_snapshot()
-        if any(facts.get(name) is True for name in ("starting", "speaking", "queued")):
-            self.emergency_stop()
-            return False
-        if not reader.start(prepare=partial(self._prepare_start, reader)):
-            return False
-        controller.next_live_narrator_fallback_names.clear()
-        reader.speech.max_jobs = controller.live_speech_backpressure.reset()
-        controller._set_backend_live_mode(True)
-        controller.status_handler("Live reading started")
-        return True
-
-    def _prepare_start(self, reader: LiveDialogReader, stop: Event) -> bool:
-        controller = self.controller
-        with controller.navigation.lock:
-            if controller.live_reader is not reader or stop.is_set():
-                return False
-            target = controller.capture_target
-            lease = controller.recognition.lease_locked()
-            lease.request_cancelled = stop.is_set
-        if (
-            not self._voice_preflight_allows_start()
-            or controller.recognition.observation_cancelled(lease)
-        ):
-            return False
-        if target is not None:
-            failure = None
-            try:
-                target.get_geometry()
-            except Exception as error:
-                failure = ScreenCaptureError(str(error))
-                failure.__cause__ = error
-            if controller.recognition.observation_cancelled(lease):
-                return False
-            if failure is not None:
-                controller.status_handler("Live reading could not start")
-                controller.error_handler(failure)
-                return False
-        # A speaker announcement can still be preparing audio under its own lock.
-        controller.speaker_announcements.reset_speaker()
-        with controller.navigation.lock:
-            if controller.recognition.lease_locked(lease).stale:
-                return False
-            self._start_session_locked()
-            return True
-
-    def _start_session_locked(self) -> None:
-        controller = self.controller
-        # Unknown-speaker prompts are deduplicated within one live session.
-        controller.reported_unknown_speakers.clear()
-        controller.pending_unknown_speakers.clear()
-        controller.narrator_fallback_speakers.clear()
-        controller.narrator_fallback_names.clear()
-        controller.narrator_fallback_speakers.update(
-            controller.next_live_narrator_fallback_names
-        )
-        controller.narrator_fallback_names.update(
-            controller.next_live_narrator_fallback_names
-        )
-        controller.navigation.start_session()
-
-    def resume_paused(self) -> bool:
-        """Restore the current story position only for an accepted restart."""
-        controller = self.controller
-        reader = controller.live_reader
-        if reader is None or controller.shutdown_requested.is_set():
-            return False
-
-        def prepare(stop: Event) -> bool:
-            with controller.navigation.lock:
-                if stop.is_set() or controller.live_reader is not reader:
-                    return False
-                controller.navigation.start_session(preserve_position=True)
-                return True
-
-        if not reader.start(paused=True, prepare=prepare):
-            return False
-        controller._set_backend_live_mode(True)
-        controller.status_handler(READING_PAUSED)
-        return True
-
-    def stop(self) -> bool:
-        controller = self.controller
-        controller.reading_content.cancel_pending()
-        controller.navigation.stop_session()
-        reader = controller.live_reader
-        if reader is None:
-            return False
-        stopped = reader.stop()
-        controller._close_capture_source()
-        controller.ocr.cancel_pending()
-        controller.narrator_fallback_speakers.clear()
-        controller.narrator_fallback_names.clear()
-        controller.allow_unscoped_live_reading = False
-        controller._set_backend_live_mode(False)
-        controller.status_handler("Live reading stopping")
-        return bool(stopped)
-
-    def _voice_preflight_allows_start(self) -> bool:
-        controller = self.controller
-        if controller.settings.read_screen_pages:
-            return True
-        if (
-            not controller.dialogue_matcher.has_dialogue
-            and not controller._revalidate_live_speaker_corpus()
-        ):
-            controller.status_handler(
-                "Live reading could not start: configured speaker corpus is "
-                f"invalid: {controller.live_speaker_corpus_error}"
-            )
-            return False
-        if controller.voice_assignments.unresolved_live_speakers() is None:
-            if controller.live_speaker_corpus_error:
-                controller.status_handler(
-                    "Live reading could not start: configured speaker corpus is "
-                    f"invalid: {controller.live_speaker_corpus_error}"
-                )
-            else:
-                controller.status_handler(
-                    "Live reading could not start: read the current dialog once to "
-                    "identify the story chapter"
-                )
-            return False
-        return True
-
-    def toggle_speech_pause(self) -> bool:
-        controller = self.controller
-        controller.navigation.revoke_dispatch()
-        reader = controller.live_reader
-        if reader is None:
-            return False
-        if reader.paused is True:
-            self._resume_speech(reader, interrupted_only=False)
-            return reader.paused
-        paused = reader.toggle_pause()
-        if paused:
-            controller.status_handler(READING_PAUSED)
-        return bool(paused)
-
-    def _resume_speech(
-        self, reader: LiveDialogReader, *, interrupted_only: bool
-    ) -> bool:
-        controller = self.controller
-
-        def check_output() -> bool:
-            available = system_output_available()
-            if reader is not controller.live_reader or reader.emergency_stopped:
-                return False
-            if not available:
-                controller.status_handler(
-                    "No audio output available. Connect an output to resume reading."
-                )
-            return available
-
-        resumed = reader.controls.resume(
-            check_output, interrupted_only=interrupted_only
-        )
-        if resumed and not reader.paused and not reader.emergency_stopped:
-            controller.status_handler(READING_RESUMED)
-            return True
-        return False
-
-    def skip_current_speech(self) -> bool:
-        controller = self.controller
-        controller.navigation.revoke_dispatch()
-        reader = controller.live_reader
-        if reader is None:
-            return False
-        skipped = reader.skip_current()
-        controller.status_handler(
-            "Skipped current speech" if skipped else "Nothing is currently speaking"
-        )
-        return bool(skipped)
-
-    def repeat_last_speech(self) -> bool:
-        controller = self.controller
-        controller.navigation.revoke_dispatch()
-        if controller.shutdown_requested.is_set() is True:
-            return False
-        reader = controller.live_reader
-        if reader is None:
-            return False
-        if reader.runtime_control_snapshot().get("output_interrupted") is True:
-            return self._resume_speech(reader, interrupted_only=True)
-        repeated = reader.repeat_last()
-        controller.status_handler(
-            "Repeating last speech" if repeated else "No previous speech to repeat"
-        )
-        return bool(repeated)
-
-    def clear_speech_queue(self) -> bool:
-        controller = self.controller
-        controller.navigation.revoke_dispatch()
-        reader = controller.live_reader
-        if reader is None:
-            return False
-        cleared = reader.clear_queue()
-        controller.status_handler("Speech queue cleared")
-        return bool(cleared)
-
-    def emergency_stop(self) -> bool:
-        controller = self.controller
-        controller.reading_content.cancel_pending()
-        controller.navigation.revoke_dispatch()
-        schedule = controller.schedule_dialog_read
-        cancel_read = getattr(schedule, "cancel", None)
-        cancelled_read = cancel_read() is True if callable(cancel_read) else False
-        controller.ocr.cancel_pending()
-        reader = controller.live_reader
-        if reader is None:
-            return cancelled_read
-        stopped = reader.emergency_stop()
-        controller._close_capture_source()
-        controller.allow_unscoped_live_reading = False
-        controller._set_backend_live_mode(False)
-        controller.status_handler(READING_STOPPED_STATUS)
-        return bool(stopped or cancelled_read)
-
-    def set_auto_advance_enabled(self, enabled: bool) -> bool:
-        controller = self.controller
-        controller.navigation.revoke_dispatch()
-        allowed, effective, reason = auto_advance_control_state(
-            controller.settings.capture_mode,
-            controller.settings.live_sequence_mode,
-            enabled,
-            read_screen_pages=controller.settings.read_screen_pages,
-        )
-        controller.settings = controller.settings.updated(
-            auto_advance_enabled=effective
-        )
-        if controller.live_reader is not None:
-            controller.live_reader.advance.set_callback(
-                controller.navigation.advance.callback()
-            )
-        if enabled and not allowed:
-            controller.status_handler(reason)
-        return bool(effective)
 
 
 @dataclass(frozen=True)

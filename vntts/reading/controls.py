@@ -111,7 +111,11 @@ class PlaybackControls:
         self._reader.pause_condition.notify_all()
 
     def resume(
-        self, output_available: Callable[[], bool], *, interrupted_only: bool
+        self,
+        output_available: Callable[[], bool],
+        *,
+        interrupted_only: bool,
+        on_unavailable: Callable[[], None] | None = None,
     ) -> bool:
         """Check the device outside the lock, then resume only the intended pause."""
         with self._reader.state_lock:
@@ -120,13 +124,31 @@ class PlaybackControls:
             state = self.replay_state_locked()
             if interrupted_only and state.interrupted is None:
                 return False
-        return output_available() and self.change_pause(resume=state)
+        if output_available():
+            return self.change_pause(resume=state)
+        # A device probe can outlive the pause just as a successful resume can.
+        with self._reader.state_lock:
+            if (
+                not self._reader.paused
+                or self.emergency_stopped
+                or self.replay_state_locked() is not state
+            ):
+                return False
+        if on_unavailable is not None:
+            on_unavailable()
+        return False
 
-    def change_pause(self, *, resume: ReplayState | None = None) -> bool:
+    def change_pause(
+        self, *, resume: ReplayState | None = None, pause_only: bool = False
+    ) -> bool:
         """Return whether the command was accepted. The reader exposes the paused state."""
         reader = self._reader
         with reader.pause_condition:
             if self.emergency_stopped or reader.is_shutting_down:
+                return False
+            # An output interruption may have paused playback since the key
+            # was pressed. A pause request must never bypass the device probe.
+            if pause_only and reader.paused:
                 return False
             state = self.replay_state_locked()
             if resume is not None and (state is not resume or not reader.paused):

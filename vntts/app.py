@@ -81,7 +81,6 @@ from vntts.capture.window import (
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.configuration_apply import ConfigurationApplyMixin
 from vntts.controller import AppController
-from vntts.controller_components import READING_STOPPED_STATUS
 from vntts.dashboard_ui import (
     CompactController,
     ControlDashboard,
@@ -130,7 +129,7 @@ from vntts.reading.auto_advance_policy import (
 from vntts.reading.content.story_content import GameContent
 from vntts.reading.feedback import ROUTINE_ADVANCE_STATUSES
 from vntts.reading.live_ocr.contracts import ScreenObservation
-from vntts.reading.status import RuntimeControlState
+from vntts.reading.status import READING_STOPPED_STATUS, RuntimeControlState
 from vntts.reading.stop import ReadingStop, ReadingStopCoordinator, stop_reading
 from vntts.reading.ui.calibration import ReadingCalibration
 from vntts.reading.ui.controls import ReadingControls

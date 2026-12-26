@@ -2899,8 +2899,13 @@ class MainTest(unittest.TestCase):
             tts_factory=Mock(),
             status_handler=statuses.append,
         )
-        controller.live_reader = Mock()
-        controller.live_reader.toggle_pause.return_value = True
+        controller.live_reader = Mock(paused=False)
+
+        def pause(*, pause_only):
+            controller.live_reader.paused = True
+            return True
+
+        controller.live_reader.controls.change_pause.side_effect = pause
         controller.live_reader.skip_current.return_value = True
         controller.live_reader.repeat_last.return_value = True
         controller.live_reader.clear_queue.return_value = True
@@ -2912,7 +2917,9 @@ class MainTest(unittest.TestCase):
         self.assertTrue(controller.clear_speech_queue())
         self.assertTrue(controller.emergency_stop())
 
-        controller.live_reader.toggle_pause.assert_called_once_with()
+        controller.live_reader.controls.change_pause.assert_called_once_with(
+            pause_only=True
+        )
         controller.live_reader.skip_current.assert_called_once_with()
         controller.live_reader.repeat_last.assert_called_once_with()
         controller.live_reader.clear_queue.assert_called_once_with()

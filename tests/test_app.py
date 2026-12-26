@@ -89,10 +89,6 @@ from vntts.capture.window import (  # noqa: E402
 )
 from vntts.cli import CLIReportResult  # noqa: E402
 from vntts.controller import AppController  # noqa: E402
-from vntts.controller_components import (  # noqa: E402
-    READING_STOPPED_STATUS,
-    LiveSessionComponent,
-)
 from vntts.diagnostics import DiagnosticSnapshot  # noqa: E402
 from vntts.dialog_capture import CapturedDialogFrame  # noqa: E402
 from vntts.game_narrator_ui import GameNarratorDialog  # noqa: E402
@@ -131,6 +127,7 @@ from vntts.reading.audio_routes import (  # noqa: E402
     AudioRouteTrace,
     PreparedSourceAudioPassThrough,
 )
+from vntts.reading.commands import LiveSessionCommands  # noqa: E402
 from vntts.reading.content.story_content import GameContent  # noqa: E402
 from vntts.reading.frames import FrameContext, FrameSnapshot  # noqa: E402
 from vntts.reading.live import LiveDialogReader  # noqa: E402
@@ -140,7 +137,10 @@ from vntts.reading.sequence.status import (
     LiveSequenceStatus,  # noqa: E402
     SequenceUnavailableReason,  # noqa: E402
 )
-from vntts.reading.status import RuntimeControlState  # noqa: E402
+from vntts.reading.status import (  # noqa: E402
+    READING_STOPPED_STATUS,
+    RuntimeControlState,
+)
 from vntts.reading.tracking import SpeechChunk  # noqa: E402
 from vntts.reading.ui.preparation import reading_pack_identity  # noqa: E402
 from vntts.reading.ui.scope import StoryMatchPrompt  # noqa: E402
@@ -2982,7 +2982,7 @@ class TrayApplicationTest(unittest.TestCase):
                     wait_callback = backend.progress_wait_request
                     controller.navigation.lock = Lock()
                     controller.set_auto_advance_enabled.side_effect = (
-                        LiveSessionComponent(controller).set_auto_advance_enabled
+                        LiveSessionCommands(controller).set_auto_advance_enabled
                     )
                     with (
                         patch.object(tray, "_save_settings_candidate"),

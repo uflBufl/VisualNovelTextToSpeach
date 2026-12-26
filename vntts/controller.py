@@ -29,14 +29,9 @@ from vntts.capture.window import (
 )
 from vntts.controller_components import (
     DiagnosticTools,
-    LiveSessionComponent,
     RuntimeLifecycleComponent,
     VoiceAssignmentComponent,
 )
-from vntts.controller_components import (
-    create_live_toggle as create_live_toggle,
-)
-from vntts.controller_components import speak_live_chunk as speak_live_chunk
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -73,6 +68,8 @@ from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import auto_advance_allowed
+from vntts.reading.commands import LiveSessionCommands
+from vntts.reading.commands import create_live_toggle as create_live_toggle
 from vntts.reading.content.discovery import discover_prepared_audio
 from vntts.reading.content.game import GameReadingContent
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
@@ -114,6 +111,7 @@ from vntts.reading.speech import (
     TypedPlaybackBackend,
     play_typed_text,
 )
+from vntts.reading.speech import speak_live_chunk as speak_live_chunk
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.voice_lookahead import DEFAULT_LOOKAHEAD_ROWS
 from vntts.reading.voice_warmup import VoiceWarmup
@@ -358,7 +356,7 @@ class AppController:
         self.uncertain_frame_recorder = self._create_uncertain_frame_recorder()
         self._initialize_runtime_state()
         self.runtime_lifecycle = RuntimeLifecycleComponent(self)
-        self.live_session = LiveSessionComponent(self)
+        self.live_session = LiveSessionCommands(self)
         self.voice_assignments = VoiceAssignmentComponent(self)
         self.diagnostic_tools = DiagnosticTools(self)
 
@@ -526,21 +524,10 @@ class AppController:
         return self.live_session.stop()
 
     def can_start_live_from_ocr(self) -> bool:
-        return self.settings.read_screen_pages or (
-            not self.navigation.audio_active() and not self.settings.live_speaker_corpus
-        )
+        return self.live_session.can_start_from_ocr()
 
     def start_live_from_ocr(self, *, paused: bool = False) -> bool:
-        if not self.can_start_live_from_ocr():
-            return False
-        self.allow_unscoped_live_reading = True
-        running = False
-        try:
-            running = self.resume_paused_live() if paused else self.toggle_live()
-            return running
-        finally:
-            if not running:
-                self.allow_unscoped_live_reading = False
+        return self.live_session.start_from_ocr(paused=paused)
 
     def toggle_speech_pause(self) -> bool:
         return self.live_session.toggle_speech_pause()
@@ -746,8 +733,6 @@ class AppController:
         }
 
     def _set_backend_live_mode(self, active: bool) -> None:
-        if not active:
-            self.reading_content.cancel_pending()
         configure = getattr(self.speech_backend, "set_live_mode_active", None)
         if callable(configure):
             configure(active)

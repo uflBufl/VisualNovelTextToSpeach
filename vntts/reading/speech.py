@@ -1,6 +1,7 @@
 """Typed preparation/playback helpers shared by live speech entry points."""
 
 from collections.abc import Callable
+from typing import Protocol
 
 from vntts.audio.playback import (
     PlaybackOutcome,
@@ -9,6 +10,7 @@ from vntts.audio.playback import (
     prepare_spoken_text,
 )
 from vntts.audio.playback import TypedPlaybackBackend as TypedPlaybackBackend
+from vntts.dialog import is_empty
 from vntts.speech.errors import (
     AudioPlaybackError,
     TTSConfigurationError,
@@ -48,3 +50,20 @@ def raise_playback_failure(outcome: PlaybackOutcome) -> None:
         ):
             raise error_type(message)
         raise AudioPlaybackError(message)
+
+
+class _SpeechChunk(Protocol):
+    character: str
+    text: str
+
+
+def speak_live_chunk(
+    voice_router: TypedPlaybackBackend,
+    chunk: _SpeechChunk,
+    playback_guard: Callable[[], bool] | None = None,
+) -> bool | None:
+    print(f"{chunk.character} is speaking now (live)")
+    print(chunk.text)
+    if is_empty(chunk.text):
+        return None
+    return play_typed_text(voice_router, chunk.character, chunk.text, playback_guard)

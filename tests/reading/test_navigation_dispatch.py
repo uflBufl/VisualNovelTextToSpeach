@@ -239,7 +239,7 @@ class NavigationDispatchTest(unittest.TestCase):
                         side_effect=act_after_deadline,
                     ),
                     patch(
-                        "vntts.controller_components.system_output_available",
+                        "vntts.reading.commands.system_output_available",
                         return_value=True,
                     ),
                 ):

@@ -14,6 +14,7 @@ FOCUS_RESTORED = "Game focus restored; live reading resumed"
 FOCUS_RESTORED_PAUSED = "Game focus restored. Reading remains paused."
 READING_PAUSED = "Reading paused"
 READING_RESUMED = "Reading resumed"
+READING_STOPPED_STATUS = "Reading and speech stopped"
 WAITING_FOR_WINDOW = (
     "Waiting for the selected game window: switch to the game to start reading."
 )
