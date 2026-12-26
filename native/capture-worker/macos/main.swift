@@ -270,16 +270,24 @@ func processIdentity(_ pid: pid_t) throws -> ProcessIdentity {
 struct Geometry: Equatable {
     let bounds: CGRect
     let displayID: CGDirectDisplayID
+    let scale: Double
+
+    static func snapshot(bounds: CGRect, displayID: CGDirectDisplayID) throws -> Geometry {
+        guard let mode = CGDisplayCopyDisplayMode(displayID), mode.width > 0, mode.pixelWidth > 0 else {
+            throw fail("target_unavailable", "Selected display has no usable display mode")
+        }
+        return Geometry(bounds: bounds, displayID: displayID, scale: Double(mode.pixelWidth) / Double(mode.width))
+    }
 
     func sameLayout(as other: Geometry) -> Bool {
-        bounds.size == other.bounds.size && displayID == other.displayID
+        bounds.size == other.bounds.size && displayID == other.displayID && scale == other.scale
     }
 }
 
 func geometry(_ target: Target) throws -> Geometry {
     if let displayID = target.displayID {
         guard CGDisplayIsActive(displayID) != 0 else { throw fail("target_unavailable", "Selected display is unavailable") }
-        return Geometry(bounds: CGDisplayBounds(displayID), displayID: displayID)
+        return try Geometry.snapshot(bounds: CGDisplayBounds(displayID), displayID: displayID)
     }
     // Relative-window lists can omit the same window during fullscreen Space changes.
     guard let windowID = target.windowID, let pid = target.pid,
@@ -304,7 +312,7 @@ func geometry(_ target: Target) throws -> Geometry {
         let right = CGDisplayBounds(second).intersection(bounds)
         return left.width * left.height < right.width * right.height
     }!
-    return Geometry(bounds: bounds, displayID: best)
+    return try Geometry.snapshot(bounds: bounds, displayID: best)
 }
 
 struct Frame {
@@ -480,7 +488,6 @@ final class CaptureSession {
     private var stream: SCStream?
     private var output: Output?
     private var layout: Geometry?
-    private var scale: Double?
     private var processLaunch: ProcessIdentity?
     private let queue = DispatchQueue(label: "vntts.window-capture.frames", qos: .userInitiated)
 
@@ -536,7 +543,7 @@ final class CaptureSession {
         let nextOutput = Output(store: store, epoch: store.reset(width: width, height: height), width: width, height: height)
         let next = SCStream(filter: filter, configuration: config, delegate: nextOutput)
         try next.addStreamOutput(nextOutput, type: .screen, sampleHandlerQueue: queue)
-        stream = next; output = nextOutput; layout = snapshot; scale = displayScale(snapshot.displayID)
+        stream = next; output = nextOutput; layout = snapshot
         do {
             try await next.startCapture()
             let after = try geometry(target)
@@ -563,7 +570,7 @@ final class CaptureSession {
         let before: Geometry
         do { before = try geometry(target) }
         catch { store.invalidate(fail("target_unavailable", "Selected capture target is unavailable")); throw error }
-        if layout == nil || !before.sameLayout(as: layout!) || displayScale(before.displayID) != scale {
+        if layout?.sameLayout(as: before) != true {
             await close()
             _ = try remainingTime(until: deadline)
             try await open()
@@ -573,7 +580,7 @@ final class CaptureSession {
         let after: Geometry
         do { after = try geometry(target) }
         catch { store.invalidate(fail("target_unavailable", "Selected capture target is unavailable")); throw error }
-        guard let layout, layout.sameLayout(as: after), displayScale(after.displayID) == scale else {
+        guard let layout, layout.sameLayout(as: after) else {
             store.invalidate(fail("layout_changed", "Window changed while acquiring its pixels"))
             throw fail("layout_changed", "Window changed while acquiring its pixels")
         }
@@ -592,14 +599,9 @@ final class CaptureSession {
     func close() async {
         store.invalidate(fail("closed", "Capture session is closed"))
         let previous = stream
-        stream = nil; output = nil; layout = nil; scale = nil
+        stream = nil; output = nil; layout = nil
         if let previous { try? await previous.stopCapture() }
     }
-}
-
-func displayScale(_ display: CGDirectDisplayID) -> Double? {
-    guard let mode = CGDisplayCopyDisplayMode(display), mode.width > 0 else { return nil }
-    return Double(mode.pixelWidth) / Double(mode.width)
 }
 
 func sharedFrameBufferSelfTest() throws {
@@ -686,6 +688,14 @@ func selfTest() async throws {
     let padded = Data([1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8, 0, 0, 0, 0])
     let pixels = try padded.withUnsafeBytes { try packedPixels($0.baseAddress!, width: 1, height: 2, stride: 8) }
     guard pixels == Data([1, 2, 3, 4, 5, 6, 7, 8]) else { throw fail("self_test", "Row padding entered pixels") }
+    let bounds = CGRect(x: -640, y: 0, width: 520, height: 348)
+    let layout = Geometry(bounds: bounds, displayID: 1, scale: 1)
+    guard !layout.sameLayout(as: Geometry(bounds: bounds, displayID: 1, scale: 2)),
+          !layout.sameLayout(as: Geometry(bounds: bounds, displayID: 2, scale: 1)),
+          !layout.sameLayout(as: Geometry(bounds: bounds.insetBy(dx: 10, dy: 0), displayID: 1, scale: 1)),
+          layout.sameLayout(as: Geometry(bounds: bounds.offsetBy(dx: 10, dy: 0), displayID: 1, scale: 1)) else {
+        throw fail("self_test", "Capture layout did not distinguish scale, display, size and position")
+    }
     let store = FrameStore()
     let oldEpoch = store.reset(width: 1, height: 2)
     store.accept(pixels, width: 1, height: 2, sourceTime: 1, epoch: oldEpoch)

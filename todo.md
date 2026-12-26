@@ -55,10 +55,6 @@
   selection, missing runtime setup, interrupted download, retry, restart
   and a real render before promoting the stack.
 
-- [ ] Exercise monitor and Retina changes, mixed DPI, multiple displays,
-  SDR/HDR, alternate fullscreen modes and independent explicit display capture.
-  Unsupported configurations must fail explicitly without desktop fallback.
-
 ## Investigate on recurrence
 
 - [ ] On macOS anecdote `click-point-off-display`, confirm one retry on a
