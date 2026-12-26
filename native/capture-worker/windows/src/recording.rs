@@ -109,17 +109,40 @@ fn skipped_frames(previous: u64, current: u64) -> Result<u64, &'static str> {
         .ok_or("Video frame sequence did not advance")
 }
 
-fn capture_stop_reason<'a>(reason: Result<Option<&'a str>, &'a str>, failed: bool) -> &'a str {
-    match reason {
-        Ok(Some(reason)) | Err(reason) => reason,
-        Ok(None) if failed => "capture_failed",
-        Ok(None) => "duration",
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct CaptureStop {
+    first: Option<&'static str>,
+}
+
+#[cfg(any(windows, test))]
+impl CaptureStop {
+    // Keep checking process safety during finalization, but a later stop
+    // cannot explain why acquisition ended.
+    fn observe(
+        &mut self,
+        poll: Result<Option<&'static str>, &'static str>,
+    ) -> Result<bool, String> {
+        if let Ok(Some(reason)) | Err(reason) = poll {
+            self.first.get_or_insert(reason);
+        }
+        poll.map(|value| value.is_some()).map_err(str::to_owned)
+    }
+
+    fn capture_error(&mut self, error: crate::protocol::Failure) -> String {
+        self.first.get_or_insert(error.code);
+        error.message
+    }
+
+    fn reason(&self, failed: bool) -> &'static str {
+        self.first
+            .unwrap_or(if failed { "capture_failed" } else { "duration" })
     }
 }
 
 #[cfg(windows)]
 mod native {
-    use super::{capture_stop_reason, Options};
+    use super::{CaptureStop, Options};
     use serde_json::{json, Value};
     use std::{
         fs,
@@ -266,6 +289,7 @@ mod native {
     }
     pub struct Session {
         pub metadata: Value,
+        pub(super) cause: CaptureStop,
         output_dir: std::path::PathBuf,
         target: Arc<Process>,
         stop: Arc<AtomicBool>,
@@ -303,6 +327,7 @@ mod native {
             }
             fs::create_dir(&options.output_dir).map_err(|e| e.to_string())?;
             let session = Self {
+                cause: CaptureStop::default(),
                 metadata: json!({"status":"in_progress","target":identity,"game_pid":options.pid,"game_window_id":options.window_id,"requested_seconds":options.seconds,"controlling_parent_pid":parent_pid,"recorder_pid":std::process::id(),"recorder_executable":std::env::current_exe().map_err(|e|e.to_string())?,"microphone":false,"global_fallback":false,"started_monotonic_s":clock()?,"clock_anchor":{"monotonic_s":clock()?,"unix_s":SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs_f64()},"errors":[]}),
                 output_dir: options.output_dir.clone(),
                 target: target.clone(),
@@ -402,7 +427,11 @@ mod native {
             self.metadata["capture_stopped_monotonic_s"] = json!(time);
             self.save()
         }
-        pub fn poll(&self) -> Result<Option<&'static str>, String> {
+        pub fn should_stop(&mut self) -> Result<bool, String> {
+            let poll = self.poll();
+            self.cause.observe(poll)
+        }
+        fn poll(&self) -> Result<Option<&'static str>, &'static str> {
             let failure = match self.safety.load(Ordering::Acquire) {
                 1 => Some("controlling_parent_exited"),
                 2 => Some("selected_process_exited"),
@@ -410,10 +439,10 @@ mod native {
                 _ => None,
             };
             if let Some(reason) = failure {
-                return Err(reason.into());
+                return Err(reason);
             }
             if !self.target.running() {
-                return Err("selected_process_exited".into());
+                return Err("selected_process_exited");
             }
             Ok(if self.stop.load(Ordering::Acquire) {
                 Some("requested_stop")
@@ -428,24 +457,18 @@ mod native {
             result: Result<Value, String>,
             success_status: &str,
         ) -> Result<(), String> {
-            let reason = self.poll();
             let stopped = if self.metadata.get("capture_stopped_monotonic_s").is_none() {
                 clock().map(|time| self.metadata["capture_stopped_monotonic_s"] = json!(time))
             } else {
                 Ok(())
             };
             let result = result.and_then(|summary| {
-                reason.as_ref().map_err(String::clone)?;
+                self.should_stop()?;
                 stopped.map(|()| summary)
             });
-            self.metadata["stop_reason"] = json!(capture_stop_reason(
-                reason
-                    .as_ref()
-                    .map(|reason| *reason)
-                    .map_err(String::as_str),
-                result.is_err(),
-            ));
-            self.metadata["stop_requested"] = json!(matches!(reason, Ok(Some("requested_stop"))));
+            let reason = self.cause.reason(result.is_err());
+            self.metadata["stop_reason"] = json!(reason);
+            self.metadata["stop_requested"] = json!(reason == "requested_stop");
             self.metadata["elapsed_seconds"] = json!(self.begin.elapsed().as_secs_f64());
             match &result {
                 Ok(summary) => {
@@ -460,7 +483,10 @@ mod native {
                 Err(error) => {
                     self.metadata["status"] = json!("failed");
                     self.metadata["native_status"] = json!("failed");
-                    self.metadata["errors"] = json!([error]);
+                    let errors = self.metadata["errors"].as_array_mut().unwrap();
+                    if errors.is_empty() {
+                        errors.push(json!(error));
+                    }
                 }
             }
             let saved = self.save();
@@ -481,7 +507,8 @@ mod native {
         #[test]
         fn session_finish_preserves_capture_error_when_metadata_save_fails() {
             let mut session = Session {
-                metadata: json!({"capture_stopped_monotonic_s": 1.0}),
+                cause: CaptureStop::default(),
+                metadata: json!({"capture_stopped_monotonic_s": 1.0, "errors": []}),
                 output_dir: std::env::current_exe().unwrap(),
                 target: Arc::new(Process::open(std::process::id()).unwrap()),
                 stop: Arc::new(AtomicBool::new(false)),
@@ -496,6 +523,8 @@ mod native {
                 Err("capture failed".into())
             );
             assert_eq!(session.metadata["status"], "failed");
+            assert_eq!(session.metadata["stop_reason"], "capture_failed");
+            assert_eq!(session.metadata["stop_requested"], false);
             assert_eq!(session.metadata["errors"], json!(["capture failed"]));
             assert!(session.done.load(Ordering::Acquire));
         }
@@ -567,7 +596,7 @@ fn record_video(options: &Options, session: &mut Session) -> Result<serde_json::
             .as_u64()
             .ok_or("Missing source identity")?,
     )
-    .map_err(|e| e.message)?;
+    .map_err(|error| session.cause.capture_error(error))?;
     // Initialize the encoder before acquisition so its startup cannot discard WGC frames.
     let mut writer = VideoWriter::new(&options.output_dir.join("game.mp4"), width, height)?;
     let (video_width, video_height) = (width & !1, height & !1);
@@ -593,13 +622,13 @@ fn record_video(options: &Options, session: &mut Session) -> Result<serde_json::
                     pid: options.pid,
                 }),
             ))
-            .map_err(|e| e.message)?;
+            .map_err(|error| session.cause.capture_error(error))?;
         session.started()?;
-        while session.poll()?.is_none() {
+        while !session.should_stop()? {
             let (metadata, pixels) = match worker.execute(request("capture", None)) {
                 Ok(frame) => frame,
                 Err(error) if error.code == "capture_timeout" => continue,
-                Err(error) => return Err(error.message),
+                Err(error) => return Err(session.cause.capture_error(error)),
             };
             let sequence = metadata["frame_sequence"]
                 .as_u64()
@@ -736,23 +765,57 @@ mod tests {
     }
 
     #[test]
-    fn capture_failure_does_not_claim_the_requested_duration_elapsed() {
-        assert_eq!(capture_stop_reason(Ok(None), true), "capture_failed");
-        assert_eq!(capture_stop_reason(Ok(None), false), "duration");
-        for failed in [false, true] {
-            assert_eq!(
-                capture_stop_reason(Ok(Some("requested_stop")), failed),
-                "requested_stop"
+    fn closed_target_keeps_its_reason_and_written_frames_through_cleanup() {
+        for later in [
+            Ok(None),
+            Ok(Some("requested_stop")),
+            Ok(Some("duration")),
+            Err("selected_process_exited"),
+        ] {
+            let mut cause = CaptureStop::default();
+            let mut journal = io::BufWriter::new(Vec::new());
+            let frame = serde_json::json!({"kind":"video","written":true,"frame_sequence":1});
+            write_video_event(&mut journal, frame.clone()).unwrap();
+            let error = cause.capture_error(crate::protocol::Failure::new(
+                "target_closed",
+                "Selected window was destroyed",
+            ));
+            let mut finalized = false;
+            let result = finish_video(
+                Err(error),
+                || true,
+                || Ok(()),
+                || {
+                    finalized = true;
+                    Ok(())
+                },
+                &mut journal,
             );
+            assert_eq!(result.unwrap_err(), "Selected window was destroyed");
+            assert!(finalized);
             assert_eq!(
-                capture_stop_reason(Ok(Some("duration")), failed),
-                "duration"
+                serde_json::from_slice::<serde_json::Value>(journal.get_ref()).unwrap(),
+                frame
             );
-            assert_eq!(
-                capture_stop_reason(Err("selected_process_exited"), failed),
-                "selected_process_exited"
-            );
+            assert_eq!(cause.observe(later).is_err(), later.is_err());
+            assert_eq!(cause.reason(true), "target_closed");
         }
+    }
+
+    #[test]
+    fn a_late_safety_failure_does_not_rewrite_the_initial_stop() {
+        let mut cause = CaptureStop::default();
+        assert_eq!(cause.observe(Ok(None)), Ok(false));
+        assert_eq!(cause.reason(true), "capture_failed");
+        assert_eq!(cause.reason(false), "duration");
+        for reason in ["duration", "requested_stop"] {
+            let mut cause = CaptureStop::default();
+            assert_eq!(cause.observe(Ok(Some(reason))), Ok(true));
+            assert!(cause.observe(Err("selected_process_exited")).is_err());
+            assert_eq!(cause.reason(true), reason);
+        }
+        assert!(cause.observe(Err("selected_process_exited")).is_err());
+        assert_eq!(cause.reason(true), "selected_process_exited");
     }
     #[test]
     fn counts_initial_and_intermediate_video_losses() {

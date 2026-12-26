@@ -9,6 +9,25 @@ from scripts import check_windows
 
 
 class CheckWindowsTest(unittest.TestCase):
+    def test_windows_suite_checks_capture_timing_without_requesting_a_live_session(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(sys, "platform", "win32"),
+                patch.object(sys, "argv", ["check", "--suite", "windows"]),
+                patch.object(check_windows.tempfile, "mkdtemp", return_value=directory),
+                patch.object(check_windows, "_run") as run,
+            ):
+                self.assertEqual(check_windows.main(), 0)
+            self.assertTrue(
+                any(
+                    "tests.test_reading_diagnostics_analysis" in call.args
+                    for call in run.call_args_list
+                )
+            )
+            self.assertFalse((Path(directory) / "manual-checks.txt").exists())
+
     def test_logs_child_failure_and_keeps_paths_as_single_arguments(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
@@ -29,6 +48,8 @@ class CheckWindowsTest(unittest.TestCase):
             output = Path(directory)
             reference = output / "voice.wav"
             reference.write_bytes(b"reference")
+            for name in ("xtts-new.wav", "xtts-reuse.wav"):
+                (output / name).write_bytes(b"speech")
             with (
                 patch.object(sys, "platform", "win32"),
                 patch.object(
@@ -52,6 +73,9 @@ class CheckWindowsTest(unittest.TestCase):
             ):
                 self.assertEqual(check_windows.main(), 1)
             xtts.assert_called_once_with(output, reference.resolve())
+            instructions = (output / "manual-checks.txt").read_text()
+            self.assertIn("xtts-reuse.wav", instructions)
+            self.assertNotIn("Start session", instructions)
             report = json.loads((output / "summary.json").read_text())
             self.assertEqual(report["checks"]["moss-delay"], "no BF16")
             self.assertEqual(report["checks"]["xtts"], "passed")

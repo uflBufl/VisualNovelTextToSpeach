@@ -815,6 +815,104 @@ class ReadingDiagnosticsAnalysisTest(unittest.TestCase):
         self.assertEqual(report["clips"][0]["status"], "correlated")
         self.assertEqual(report["qualification"], "digital-source-correlated")
 
+    def test_windows_worker_exit_keeps_verified_timing_across_pid_reuse(self):
+        replacement, _ = self.fixture(windows=True, capture_start_seconds=0.15)
+        replacement = replacement.rename(self.root / "rust-123-2")
+        metadata_path = replacement / "session.json"
+        replacement_metadata = json.loads(metadata_path.read_text())
+        replacement_metadata["target"]["creation_time"] += 1
+        self.write_json(metadata_path, replacement_metadata)
+
+        exited, _ = self.fixture(windows=True, capture_end_seconds=1)
+        metadata_path = exited / "session.json"
+        reason = "selected_process_exited"
+        exited_metadata = json.loads(metadata_path.read_text()) | {
+            "status": "failed",
+            "native_status": "failed",
+            "stop_reason": reason,
+            "errors": [reason],
+        }
+        self.write_json(metadata_path, exited_metadata)
+        packet_path = exited / "audio.jsonl"
+        packets = [json.loads(line) for line in packet_path.read_text().splitlines()]
+        for packet in packets:
+            packet["qpc_100ns"] -= 20_000_000
+            packet["monotonic_s"] -= 2
+        self.journal(packet_path, packets)
+
+        for name in ("timeline.jsonl", "runtime.jsonl"):
+            path = self.root / name
+            after = [json.loads(line) for line in path.read_text().splitlines()]
+            before = [
+                event
+                | {
+                    "playback_id": "before-exit",
+                    "occurred_at": event["occurred_at"] - 2,
+                }
+                for event in after
+            ]
+            if name == "runtime.jsonl":
+                before[0]["worker_id"] = "exited"
+                after[0]["worker_id"] = "replacement"
+            self.journal(path, before + after)
+
+        failure = {
+            "capture": exited.name,
+            "error_message": "Process capture is partial",
+        }
+        self.write_json(
+            self.root / "session.json",
+            {
+                "recording": {
+                    "acquisition_gaps": [failure],
+                    "captures": [
+                        {
+                            "directory": exited.name,
+                            "worker_identity": {"worker_id": "exited"},
+                            "acquisition_failure": failure,
+                        },
+                        {
+                            "directory": replacement.name,
+                            "worker_identity": {"worker_id": "replacement"},
+                        },
+                    ],
+                }
+            },
+        )
+
+        report = analyze_session(self.root)
+        prefix, later = report["captures"]
+        self.assertEqual(prefix["status"], "partial")
+        self.assertEqual(prefix["stop_reason"], reason)
+        self.assertEqual(prefix["native_errors"], [reason])
+        self.assertEqual(prefix["acquisition_failure"], failure)
+        self.assertEqual(prefix["target"], exited_metadata["target"])
+        (span,) = prefix["continuous_spans"]
+        self.assertAlmostEqual(span["monotonic_start"], 8)
+        self.assertAlmostEqual(span["monotonic_end"], 9)
+        self.assertAlmostEqual(later["monotonic_start"], 10.15)
+        (clip,) = report["clips"]
+        self.assertEqual(clip["capture"], replacement.name)
+        self.assertEqual(clip["status"], "correlated")
+        self.assertAlmostEqual(clip["candidate_onset_monotonic"], 10.25, places=4)
+        self.assertEqual(report["unmatched_routes"][0]["playback_id"], "before-exit")
+        self.assertEqual(report["acquisition_gaps"], [failure])
+        self.assertEqual(report["qualification"], "unqualified")
+
+        for damaged_packets, errors in (
+            (packets[:-1], [reason]),
+            (packets, [reason, "Finalize CAF failed"]),
+        ):
+            with self.subTest(
+                errors=errors, truncated=len(damaged_packets) < len(packets)
+            ):
+                self.journal(packet_path, damaged_packets)
+                self.write_json(metadata_path, exited_metadata | {"errors": errors})
+                report = analyze_session(self.root)
+                self.assertEqual(report["captures"][0]["status"], "unavailable")
+                self.assertNotIn("continuous_spans", report["captures"][0])
+                self.assertEqual(report["clips"][0]["status"], "correlated")
+
     def replay_fixture(
         self, *, original_end=10.4, pause=False, run_id="run-1", capture_start_seconds=0
     ):

@@ -12,30 +12,6 @@ from pathlib import Path
 
 _CUDA_INDEX = "https://download.pytorch.org/whl/cu130"
 _XTTS_LICENSE = "https://tts-hub.github.io/cpml/"
-_MANUAL_CHECKS = """Windows checks that need a live session
-
-Select a visible game window in Reading and run Check readiness.
-In Support and logs use Start session. Only enable Record game video and audio
-when you are willing to share game video, audio, source WAVs and dialogue.
-
-1. Switch away as a short line ends, return, stop and restart Reading.
-   Check for stale or overlapping playback. Pause and resume during a line
-   voiced by the game. Restart on a completed line and check the wait state.
-2. In Reading > History play A with current settings, select or filter to B,
-   then stop A. Check that the status names A until it stops and B plays next.
-3. With Fish GGUF on NVIDIA, stop a cloned Voices preview during playback.
-   Keep the same settings for a Stories preview and uncached generation.
-   Cancel while synthesizing, resume and wait for completion.
-4. For a media session, play a distinct sound in a separate app. Check that
-   only game and speech audio are captured. In separate short runs let the
-   timer expire or change the output device if another one is available.
-
-Use Stop in Support and logs, wait for the session to finish, then use
-Export selected. This includes the support report. To share technical logs
-without recorded content use Export report instead. Review before sharing.
-For CUDA, listen to the WAV files in this folder. The second XTTS phrase should
-use the same voice after a fresh process starts without the reference WAV.
-"""
 
 
 def _run(
@@ -290,7 +266,6 @@ def main() -> int:
 
     output = Path(tempfile.mkdtemp(prefix="vntts-windows-check-"))
     print(f"Results folder: {output}", flush=True)
-    (output / "manual-checks.txt").write_text(_MANUAL_CHECKS, encoding="utf-8")
     checks = []
     if args.suite in {"all", "windows"}:
         checks.extend(
@@ -320,6 +295,7 @@ def main() -> int:
                         "tests.test_windows_diagnostic_recording",
                         "tests.test_diagnostic_recording",
                         "tests.test_recorder_worker_retirement",
+                        "tests.test_reading_diagnostics_analysis",
                         "tests.test_recording_index",
                         "tests.test_path_safety",
                         "tests.test_document_identity",
@@ -347,6 +323,14 @@ def main() -> int:
         else:
             results[name] = "passed"
     hashes = {path.name: _sha256(path) for path in output.glob("*.wav")}
+    if hashes:
+        instructions = "Listen to the generated WAV files in this folder.\n"
+        if {"xtts-new.wav", "xtts-reuse.wav"} <= hashes.keys():
+            instructions += (
+                "Compare xtts-new.wav and xtts-reuse.wav. The second phrase should "
+                "keep the same voice after restarting without the reference WAV.\n"
+            )
+        (output / "manual-checks.txt").write_text(instructions, encoding="utf-8")
     summary = {"checks": results, "output_wav_sha256": hashes}
     if cuda and reference is not None:
         summary["reference_sha256"] = _sha256(reference)

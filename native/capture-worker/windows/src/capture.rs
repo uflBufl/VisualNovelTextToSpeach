@@ -585,8 +585,12 @@ impl Native {
         let interop: IGraphicsCaptureItemInterop =
             factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         let item = match target {
-            Target::Window { window_id, .. } => interop
-                .CreateForWindow::<GraphicsCaptureItem>(HWND(window_id as usize as *mut _))?,
+            Target::Window { window_id, .. } => {
+                let window = HWND(window_id as usize as *mut _);
+                interop
+                    .CreateForWindow::<GraphicsCaptureItem>(window)
+                    .map_err(|error| window_error(window, error))?
+            }
             Target::Display { display_id } => {
                 interop.CreateForMonitor::<GraphicsCaptureItem>(monitor(display_id))?
             }
@@ -784,6 +788,16 @@ unsafe fn monitor(id: i64) -> HMONITOR {
     }
 }
 
+// Destruction may precede the WGC Closed callback or race a window query.
+// A live, reused handle must still fail with the original identity error.
+unsafe fn window_error(window: HWND, error: impl Into<Failure>) -> Failure {
+    if IsWindow(Some(window)).as_bool() {
+        error.into()
+    } else {
+        Failure::new("target_closed", "Selected window was destroyed")
+    }
+}
+
 unsafe fn geometry(
     target: &Target,
     process: Option<HANDLE>,
@@ -793,14 +807,16 @@ unsafe fn geometry(
         Target::Window { window_id, pid } => {
             let window = HWND(window_id as usize as *mut _);
             let mut current_pid = 0;
-            if !IsWindow(Some(window)).as_bool()
-                || GetWindowThreadProcessId(window, Some(&mut current_pid)) == 0
+            if GetWindowThreadProcessId(window, Some(&mut current_pid)) == 0
                 || current_pid != pid
                 || creation_time(process.unwrap())? != process_created
             {
-                return Err(Failure::new(
-                    "identity_changed",
-                    "Selected HWND/process identity no longer matches",
+                return Err(window_error(
+                    window,
+                    Failure::new(
+                        "identity_changed",
+                        "Selected HWND/process identity no longer matches",
+                    ),
                 ));
             }
             if IsIconic(window).as_bool() {
@@ -815,11 +831,14 @@ unsafe fn geometry(
                 DWMWA_EXTENDED_FRAME_BOUNDS,
                 &mut surface as *mut _ as *mut _,
                 std::mem::size_of::<RECT>() as u32,
-            )?;
+            )
+            .map_err(|error| window_error(window, error))?;
             let mut client = RECT::default();
-            GetClientRect(window, &mut client)?;
+            GetClientRect(window, &mut client).map_err(|error| window_error(window, error))?;
             let mut origin = POINT::default();
-            ClientToScreen(window, &mut origin).ok()?;
+            ClientToScreen(window, &mut origin)
+                .ok()
+                .map_err(|error| window_error(window, error))?;
             Ok((
                 [
                     surface.left,
@@ -920,6 +939,54 @@ mod tests {
             done,
         }
     }
+    #[test]
+    fn destroyed_window_is_not_a_reused_handle() {
+        use windows::core::w;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        };
+        unsafe {
+            let process = GetCurrentProcess();
+            let created = creation_time(process).unwrap();
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("Capture test"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let window_id = window.0 as i64;
+            let changed = geometry(
+                &Target::Window {
+                    window_id,
+                    pid: u32::MAX,
+                },
+                Some(process),
+                created,
+            );
+            DestroyWindow(window).unwrap();
+            assert_eq!(changed.unwrap_err().code, "identity_changed");
+            let closed = geometry(
+                &Target::Window {
+                    window_id,
+                    pid: std::process::id(),
+                },
+                Some(process),
+                created,
+            );
+            assert_eq!(closed.unwrap_err().code, "target_closed");
+        }
+    }
+
     #[test]
     fn layout_transition_waits_for_a_new_frame_without_ending_the_source() {
         let source = stopped_source();

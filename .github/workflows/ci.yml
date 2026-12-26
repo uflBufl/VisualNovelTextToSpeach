@@ -337,6 +337,28 @@ jobs:
           path: ${{ runner.temp }}/windows-unit-test-report.txt
           if-no-files-found: warn
 
+      - name: Test and build the Windows capture worker
+        if: matrix.part == 'early'
+        shell: pwsh
+        run: ./scripts/build-windows-capture.ps1
+
+      - name: Check recorder startup and optional Media Foundation imports
+        if: matrix.part == 'early'
+        shell: uv run --frozen python {0}
+        run: |
+          import subprocess
+
+          import pefile
+
+          worker = "native/capture-worker/windows/target/release/vntts-capture-worker.exe"
+          with pefile.PE(worker) as image:
+              imports = {entry.dll.lower() for entry in image.DIRECTORY_ENTRY_IMPORT}
+          required = imports & {b"mf.dll", b"mfplat.dll", b"mfreadwrite.dll"}
+          if required:
+              raise SystemExit(f"Capture worker requires optional media libraries: {sorted(required)}")
+          for flag in ("--preflight", "--selfcheck"):
+              subprocess.run([worker, flag], check=True, timeout=10)
+
   linux-x11-unit-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 60

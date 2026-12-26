@@ -47,6 +47,7 @@ class _CaptureAudio(NamedTuple):
     clock: _CaptureClock
     frames: int
     pid: int
+    partial_evidence: dict[str, object] | None
 
 
 class _RouteCapture(NamedTuple):
@@ -264,14 +265,25 @@ def _number(value: object) -> float:
     return float(value)
 
 
-def _capture_metadata(directory: Path) -> tuple[dict[str, Any], float]:
+def _capture_metadata(
+    directory: Path, *, acquisition_failure: object = None
+) -> tuple[dict[str, Any], float]:
     metadata = _json(directory / "session.json")
     target = metadata.get("target")
     mechanism = metadata.get("mechanism")
     windows = mechanism == "WASAPI ActivateAudioInterfaceAsync process loopback"
+    status, errors = metadata.get("status"), metadata.get("errors")
+    source_exited = (
+        windows
+        and status == "failed"
+        and metadata.get("native_status") == "failed"
+        and metadata.get("stop_reason") == "selected_process_exited"
+        and errors == ["selected_process_exited"]
+    )
+    if acquisition_failure and not source_exited:
+        raise ValueError("Process capture has an acquisition failure")
     if (
-        metadata.get("status") != "captured_unqualified"
-        or metadata.get("errors")
+        (not source_exited and (status != "captured_unqualified" or errors))
         or (mechanism != "CoreAudio explicit process tap" and not windows)
         or not isinstance(target, dict)
         or metadata.get("microphone") is not False
@@ -377,8 +389,9 @@ def _capture_clock(
     started: float | None = None,
     cancelled: Event | None = None,
     audio_path: Path | None = None,
+    capture_metadata: tuple[dict[str, Any], float] | None = None,
 ) -> _CaptureClock:
-    metadata, rate = _capture_metadata(directory)
+    metadata, rate = capture_metadata or _capture_metadata(directory)
     windows = (
         metadata.get("mechanism")
         == "WASAPI ActivateAudioInterfaceAsync process loopback"
@@ -721,6 +734,16 @@ def _recording_evidence(directory: Path) -> tuple[dict, list, dict[str, dict]]:
     return recording, gaps, capture_records
 
 
+def _failure_details(native: dict, record: dict) -> dict[str, object]:
+    return {
+        "stop_reason": native.get("stop_reason"),
+        "native_status": native.get("status"),
+        "native_errors": native.get("errors"),
+        "target": native.get("target"),
+        "acquisition_failure": record.get("acquisition_failure"),
+    }
+
+
 def _capture_audio_evidence(
     directory: Path,
     capture: Path,
@@ -732,23 +755,26 @@ def _capture_audio_evidence(
         directory.resolve()
     ):
         raise ValueError("Process capture escapes its session")
-    if record.get("acquisition_failure"):
-        raise ValueError("Process capture has an acquisition failure")
+    metadata, rate = _capture_metadata(
+        capture, acquisition_failure=record.get("acquisition_failure")
+    )
     audio_path = diagnostic_audio_path(
         capture / "process.caf", cancelled=cancelled, deadline=started + 120
     )
     clock = _capture_clock(
-        capture, started=started, cancelled=cancelled, audio_path=audio_path
+        capture,
+        started=started,
+        cancelled=cancelled,
+        audio_path=audio_path,
+        capture_metadata=(metadata, rate),
     )
-    with (
-        open_regular_binary(audio_path) as source_file,
-        sf.SoundFile(source_file) as captured_audio,
-    ):
-        if captured_audio.frames > MAX_CAPTURE_SECONDS * captured_audio.samplerate:
-            raise ValueError("Unsupported or oversized diagnostic audio")
-        audio_frames = round(captured_audio.frames * RATE / captured_audio.samplerate)
+    # The clock already matched every recorded frame to the bounded CAF.
+    audio_frames = round(clock.spans[-1].last_frame * RATE / rate)
     capture_pid = int(capture.name.split("-")[1])
-    return _CaptureAudio(audio_path, clock, audio_frames, capture_pid)
+    partial_evidence = (
+        _failure_details(metadata, record) if metadata["status"] == "failed" else None
+    )
+    return _CaptureAudio(audio_path, clock, audio_frames, capture_pid, partial_evidence)
 
 
 def _route_capture_evidence(
@@ -985,10 +1011,7 @@ def _capture_failure_report(
         "status": "unavailable",
         "error_type": type(error).__name__,
         "error": str(error),
-        "native_status": native.get("status"),
-        "native_errors": native.get("errors"),
-        "target": native.get("target"),
-        "acquisition_failure": record.get("acquisition_failure"),
+        **_failure_details(native, record),
     }
 
 
@@ -1057,26 +1080,27 @@ def analyze_session(
                     for entry in gaps
                 ):
                     gaps.append({"capture": capture.name, **gap})
-            captures.append(
-                {
-                    "capture": capture.name,
-                    "status": "captured-unqualified",
-                    "clock_residual_ms": max(span.residual_ms for span in clock.spans),
-                    "monotonic_start": clock.spans[0].offset,
-                    "duration_seconds": audio.frames / RATE,
-                    "continuous_spans": [
-                        {
-                            "file_frame_start": span.first_frame,
-                            "frame_count": span.last_frame - span.first_frame,
-                            "monotonic_start": span.offset
-                            + span.first_frame / clock.rate,
-                            "monotonic_end": span.offset + span.last_frame / clock.rate,
-                            "clock_residual_ms": span.residual_ms,
-                        }
-                        for span in clock.spans
-                    ],
-                }
-            )
+            timing: dict[str, object] = {
+                "capture": capture.name,
+                "status": "captured-unqualified",
+                "clock_residual_ms": max(span.residual_ms for span in clock.spans),
+                "monotonic_start": clock.spans[0].offset,
+                "duration_seconds": audio.frames / RATE,
+                "continuous_spans": [
+                    {
+                        "file_frame_start": span.first_frame,
+                        "frame_count": span.last_frame - span.first_frame,
+                        "monotonic_start": span.offset + span.first_frame / clock.rate,
+                        "monotonic_end": span.offset + span.last_frame / clock.rate,
+                        "clock_residual_ms": span.residual_ms,
+                    }
+                    for span in clock.spans
+                ],
+            }
+            captures.append(timing)
+            if audio.partial_evidence is not None:
+                timing.update(audio.partial_evidence, status="partial")
+                continue
             for index, route in enumerate(routes):
                 _check(started, cancelled)
                 evidence = _route_capture_evidence(
@@ -1162,7 +1186,7 @@ def analyze_session(
         and not analysis_interruption
         and not gaps
         and not recording.get("error_type")
-        and all(capture["status"] != "unavailable" for capture in captures)
+        and all(capture["status"] == "captured-unqualified" for capture in captures)
         else "unqualified",
         "analysis_rate": RATE,
         "status": "partial"

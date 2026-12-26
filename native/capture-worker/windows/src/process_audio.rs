@@ -286,7 +286,7 @@ fn packets(
 #[derive(Default)]
 struct AudioStop {
     requested_at: Option<Instant>,
-    failure: Option<String>,
+    errors: Vec<String>,
 }
 
 impl AudioStop {
@@ -296,7 +296,10 @@ impl AudioStop {
     }
 
     fn fail(&mut self, stop: &AtomicBool, error: String) {
-        self.failure.get_or_insert(error);
+        // The readiness channel and join can report the same acquisition error.
+        if !self.errors.contains(&error) {
+            self.errors.push(error);
+        }
         self.request(stop);
     }
 }
@@ -350,7 +353,6 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
     let mut first_packet_flags = None;
     let mut writer_failed = false;
     let mut stopping = AudioStop::default();
-    let mut reason = "requested_stop";
     let mut started = false;
     let mut write_next_packet = || {
         write_packet(
@@ -365,13 +367,10 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
     };
     loop {
         if stopping.requested_at.is_none() {
-            match session.poll() {
-                Ok(Some(value)) => {
-                    reason = value;
-                    stopping.request(&stop);
-                }
+            match session.should_stop() {
+                Ok(true) => stopping.request(&stop),
                 Err(error) => stopping.fail(&stop, error),
-                Ok(None) => (),
+                Ok(false) => (),
             }
         }
         if !started && stopping.requested_at.is_none() {
@@ -428,7 +427,7 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
             }
         }
     }
-    let summary = json!({"frames":frames,"peak":peak,"callbacks":callbacks,"stop_reason":reason,
+    let summary = json!({"frames":frames,"peak":peak,"callbacks":callbacks,
         "first_packet_flags":first_packet_flags});
     for (key, value) in summary.as_object().unwrap() {
         session.metadata[key] = value.clone();
@@ -445,8 +444,10 @@ pub fn record(options: &Options, session: &mut Session) -> Result<Value, String>
     } else if peak == 0.0 {
         stopping.fail(&stop, "No nonzero process audio PCM was captured".into());
     }
-    if let Some(error) = stopping.failure {
-        Err(error)
+    if let Some(first) = stopping.errors.first() {
+        // A later writer or CAF error invalidates an otherwise usable prefix.
+        session.metadata["errors"] = json!(stopping.errors);
+        Err(first.clone())
     } else {
         Ok(summary)
     }
@@ -457,7 +458,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn audio_writer_failure_requests_stop_and_preserves_earlier_failure() {
+    fn audio_stop_preserves_acquisition_and_finalization_errors_in_order() {
         for earlier in [None, Some("audio acquisition failed")] {
             let stop = AtomicBool::new(false);
             let mut stopping = AudioStop::default();
@@ -472,11 +473,13 @@ mod tests {
                 assert_eq!(stopped_at, previous_stop);
             }
             stopping.fail(&stop, "audio finalization failed".into());
+            stopping.fail(&stop, "audio journal write failed".into());
             assert_eq!(stopping.requested_at, Some(stopped_at));
-            assert_eq!(
-                stopping.failure.as_deref(),
-                Some(earlier.unwrap_or("audio journal write failed"))
-            );
+            let expected: Vec<_> = earlier
+                .into_iter()
+                .chain(["audio journal write failed", "audio finalization failed"])
+                .collect();
+            assert_eq!(stopping.errors, expected);
         }
     }
 

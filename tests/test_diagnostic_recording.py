@@ -37,7 +37,9 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             self.root / "tools",
         )
 
-    def fake_launch(self, recording, commands, *, samples=True, failed=False):
+    def fake_launch(
+        self, recording, commands, *, samples=True, failed=False, failure_metadata=None
+    ):
         def launch(command, output):
             commands.append(command)
             output.mkdir()
@@ -53,6 +55,7 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
                         if video
                         else "captured_unqualified",
                         "errors": [],
+                        **(failure_metadata or {} if capture_failed else {}),
                     }
                 )
             )
@@ -903,6 +906,31 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             (self.root / "game-audio" / "process.caf").read_bytes(), b"partial audio"
         )
 
+    def test_closed_window_keeps_written_frames_and_independent_game_audio(self):
+        window = self.root / "window"
+        recording = self.recording()
+        self.run_fake(
+            recording,
+            failed=lambda name: name == "window",
+            failure_metadata={
+                "stop_reason": "target_closed",
+                "errors": ["Selected window was destroyed"],
+                "video_frames": 1,
+            },
+        )
+        report = recording.report()
+        video, audio = report["captures"]
+        self.assertEqual(report["stop_reason"], "deadline")
+        self.assertEqual(report["qualification"], "failed")
+        self.assertIn("target_closed", report["error_message"])
+        self.assertIn("target_closed", video["acquisition_failure"]["error_message"])
+        self.assertEqual(video["session"]["video_frames"], 1)
+        self.assertTrue(json.loads((window / "game.jsonl").read_text())["written"])
+        self.assertIsNone(audio["acquisition_failure"])
+        self.assertEqual(audio["session"]["status"], "captured_unqualified")
+        with self.assertRaisesRegex(RuntimeError, "target_closed"):
+            recording._verify_final_capture(recording.processes[0][0], window, 101)
+
     def test_failed_worker_keeps_independent_captures_and_new_worker_recording(self):
         snapshots = iter(
             (
@@ -922,12 +950,17 @@ class NativeDiagnosticRecordingTest(unittest.TestCase):
             "worker_id": "second",
         }
         recording = self.recording(lambda: next(snapshots, (replacement,)))
-        commands = self.run_fake(recording, failed=lambda name: name == "rust-123")
+        commands = self.run_fake(
+            recording,
+            failed=lambda name: name == "rust-123",
+            failure_metadata={"stop_reason": "selected_process_exited"},
+        )
         self.assertEqual(len(commands), 4)
         report = recording.report()
         self.assertEqual(report["status"], "failed")
         self.assertEqual(report["qualification"], "failed")
         self.assertEqual(report["captures"][2]["session"]["status"], "failed")
+        self.assertIn("selected_process_exited", report["error_message"])
         self.assertEqual(
             report["captures"][3]["session"]["status"], "captured_unqualified"
         )

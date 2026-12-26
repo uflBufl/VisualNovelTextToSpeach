@@ -232,6 +232,28 @@ def _session(output: Path) -> dict:
     return value
 
 
+def _check_recorder_result(
+    output: Path, metadata: dict, returncode: int | None, *, final: bool
+) -> None:
+    status = metadata.get("status")
+    if not metadata.get("errors") and status not in {"failed", "incomplete"}:
+        if returncode is None and not final:
+            return
+        expected = (
+            {"succeeded", "partial"}
+            if output.name == "window"
+            else {"captured_unqualified"}
+        )
+        if returncode == 0 and status in expected:
+            return
+    reason = metadata.get("stop_reason")
+    if output.name == "window" and reason == "target_closed":
+        raise RuntimeError("The recorded window closed (target_closed)")
+    if reason == "selected_process_exited":
+        raise RuntimeError(f"The recorded process exited for {output.name} ({reason})")
+    raise RuntimeError(f"Recorder failed for {output.name}. Inspect its session.json")
+
+
 def _has_sample(output: Path, video: bool) -> bool:
     try:
         with open_regular_binary(
@@ -730,10 +752,7 @@ class NativeDiagnosticRecording:
         return ready
 
     def _check_capture(self, process: subprocess.Popen, output: Path) -> bool:
-        if process.poll() not in (None, 0):
-            raise RuntimeError(
-                f"Recorder failed for {output.name}; inspect its session.json"
-            )
+        returncode = process.poll()
         if (
             self.directory / (output.name + "-launcher.log")
         ).stat().st_size > 2 * 1024**2:
@@ -743,19 +762,7 @@ class NativeDiagnosticRecording:
         except FileNotFoundError:
             metadata = {}
         self._observe_capture_gaps(output, metadata)
-        expected = (
-            {"succeeded", "partial"}
-            if output.name == "window"
-            else {"captured_unqualified"}
-        )
-        if (
-            metadata.get("status") in {"failed", "incomplete"}
-            or metadata.get("errors")
-            or (process.poll() is not None and metadata.get("status") not in expected)
-        ):
-            raise RuntimeError(
-                f"Recorder failed for {output.name}; inspect its session.json"
-            )
+        _check_recorder_result(output, metadata, returncode, final=False)
         self._update_capture_arming(process, output, metadata)
         observed = _has_sample(output, output.name == "window")
         if observed:
@@ -881,17 +888,7 @@ class NativeDiagnosticRecording:
     ) -> None:
         metadata = _session(output)
         self._observe_capture_gaps(output, metadata)
-        expected = (
-            {"succeeded", "partial"}
-            if output.name == "window"
-            else {"captured_unqualified"}
-        )
-        if (
-            process.returncode != 0
-            or metadata.get("status") not in expected
-            or metadata.get("errors")
-        ):
-            raise RuntimeError(f"Recorder evidence incomplete for {output.name}")
+        _check_recorder_result(output, metadata, process.returncode, final=True)
         if output.name != "window" and metadata.get("stop_requested"):
             stopped = metadata.get("capture_stopped_monotonic_s")
             cutoff = min(
