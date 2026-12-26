@@ -134,7 +134,7 @@ class ReadingSetupController(QObject):
             return
 
         try:
-            calibration = self.tray.controller._capture_calibration(
+            calibration = self.tray.controller.capture.calibration(
                 settings=self.tray.settings, include_scene=True
             )
             dialogue_region, story_region = calibration.dialogue, calibration.scene

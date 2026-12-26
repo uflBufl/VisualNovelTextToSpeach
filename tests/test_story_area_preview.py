@@ -87,11 +87,11 @@ class StoryAreaPreviewTest(unittest.TestCase):
         self.worker.detect.return_value = ScreenTextDetection((first, second))
         settings = asdict(self.controller.settings)
         profile_state = tuple(self.controller.profile_store.profiles)
-        live_layout_state = vars(self.controller.live_dialog_layout).copy()
+        live_layout_state = vars(self.controller.capture.layout).copy()
         with (
-            patch.object(self.controller, "_create_capture_target") as capture,
+            patch.object(self.controller.capture, "create_target") as capture,
             patch.object(self.controller.recognition, "resolve_result") as resolve,
-            patch.object(self.controller, "_story_region") as permission,
+            patch.object(self.controller.capture, "story_region") as permission,
         ):
             result = self.preview()
         self.assertEqual(result.text, "Frozen story caption Second caption line")
@@ -110,7 +110,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
         )
         self.assertEqual(asdict(self.controller.settings), settings)
         self.assertEqual(tuple(self.controller.profile_store.profiles), profile_state)
-        self.assertEqual(vars(self.controller.live_dialog_layout), live_layout_state)
+        self.assertEqual(vars(self.controller.capture.layout), live_layout_state)
         capture.assert_not_called()
         resolve.assert_not_called()
         permission.assert_not_called()
@@ -176,8 +176,8 @@ class StoryAreaPreviewTest(unittest.TestCase):
             detector.detect(image, **scope)
         )
         with patch.object(
-            self.controller,
-            "_capture_calibration",
+            self.controller.capture,
+            "calibration",
             return_value=CaptureCalibration(
                 ("screen", None), self.dialogue, regions, None
             ),
@@ -201,7 +201,7 @@ class StoryAreaPreviewTest(unittest.TestCase):
             with (
                 self.subTest(calibration=calibration),
                 patch.object(
-                    self.controller, "_capture_calibration", side_effect=[calibration]
+                    self.controller.capture, "calibration", side_effect=[calibration]
                 ) as resolve,
             ):
                 result = self.preview()
@@ -224,8 +224,8 @@ class StoryAreaPreviewTest(unittest.TestCase):
             capture_mode="window", game_window_title="Game"
         )
         with patch.object(
-            self.controller,
-            "_capture_calibration",
+            self.controller.capture,
+            "calibration",
             return_value=CaptureCalibration(
                 ("window", "game"), self.dialogue, regions, None
             ),
@@ -282,10 +282,12 @@ class StoryAreaPreviewTest(unittest.TestCase):
             canonical_image=self.image,
             capture_region=self.dialogue,
         )
-        with patch.object(self.controller, "_story_region", return_value=None):
+        with patch.object(self.controller.capture, "story_region", return_value=None):
             self.assertIs(self.controller.scene.select(frame), frame)
         self.assertEqual(self.worker.detect.call_count, 1)
-        with patch.object(self.controller, "_story_region", return_value=self.story):
+        with patch.object(
+            self.controller.capture, "story_region", return_value=self.story
+        ):
             selected = self.controller.scene.select(frame)
         self.assertEqual(selected.layout_kind, "caption")
         self.assertIs(self.controller.ocr._scene_worker, self.worker)
@@ -529,10 +531,12 @@ class StoryAreaPreviewTest(unittest.TestCase):
             self.controller.settings = replace(
                 self.controller.settings, discover_text_layouts=True
             )
-            with patch.object(self.controller, "_story_region", return_value=None):
+            with patch.object(
+                self.controller.capture, "story_region", return_value=None
+            ):
                 self.assertIs(self.controller.scene.select(frame), frame)
             with patch.object(
-                self.controller, "_story_region", return_value=self.story
+                self.controller.capture, "story_region", return_value=self.story
             ):
                 selected = self.controller.scene.select(frame)
             self.assertEqual(selected.layout_kind, "caption")

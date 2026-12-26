@@ -14,7 +14,11 @@ from tests.pocket_model_fixtures import pocket_model_readiness  # noqa: E402
 from tests.qt_task_fixtures import ManualThreadPool  # noqa: E402
 from vntts.application_lifecycle import ApplicationLifecycle  # noqa: E402
 from vntts.calibration import show_calibration_overlay  # noqa: E402
-from vntts.capture.window import WindowGeometry, WindowInfo  # noqa: E402
+from vntts.capture.window import (  # noqa: E402
+    WindowGeometry,
+    WindowInfo,
+    WindowNotFoundError,
+)
 from vntts.configuration_apply import ConfigurationApplyMixin  # noqa: E402
 from vntts.ocr.regions import DialogRegion  # noqa: E402
 from vntts.ocr.result import OCRResult  # noqa: E402
@@ -61,7 +65,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
         self.owner = WorkflowOwner()
         self.calibration = self.owner.reading_calibration
         self.addCleanup(self.calibration.shutdown)
-        self.enterContext(
+        self.capture_preview = self.enterContext(
             patch(
                 "vntts.reading.ui.calibration.capture_calibration_preview",
                 return_value=(
@@ -101,6 +105,9 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                         ):
                             self.owner.pool.run_next()
                         factory.assert_not_called()
+                        self.owner.show_error.assert_called_once_with(
+                            "Unable to capture the game image: capture failed"
+                        )
                     else:
                         self.owner.pool.run_next()
                         factory.return_value.closed.connect.call_args.args[0]()
@@ -116,7 +123,7 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
                 )
                 self.assertFalse(self.calibration.active)
 
-    def test_changed_duplicate_window_discards_queued_frame(self):
+    def test_changed_duplicate_window_discards_queued_capture_result(self):
         self.timer.singleShot.side_effect = None
         mode = self.dialog.capture_mode
         mode.setCurrentIndex(mode.findData("window"))
@@ -124,17 +131,30 @@ class SettingsAreaWorkflowTest(unittest.TestCase):
         with patch("vntts.settings_ui.dialog.list_windows", return_value=windows):
             self.dialog.refresh_windows()
         picker = self.dialog.game_window
-        picker.setCurrentIndex(0)
-        self.assertEqual(picker.selected_window(), windows[0])
-        with patch("vntts.reading.ui.calibration.show_calibration_overlay") as editor:
-            self.calibration.edit_settings(self.dialog)
-            self.timer.singleShot.call_args.args[-1]()
-            picker.setCurrentIndex(1)
-            self.assertEqual(picker.selected_window(), windows[1])
-            self.owner.pool.run_next()
-        editor.assert_not_called()
-        self.assertIn("selected game changed", self.owner.show_error.call_args.args[0])
-        self.assertEqual(self.dialog.area_edits, {})
+        for error in (None, WindowNotFoundError("The previous window closed")):
+            with (
+                self.subTest(error=error),
+                patch.object(self.owner, "_edit_settings"),
+                patch(
+                    "vntts.reading.ui.calibration.show_calibration_overlay"
+                ) as editor,
+            ):
+                self.capture_preview.side_effect = error
+                self.owner.show_error.reset_mock()
+                picker.setCurrentIndex(0)
+                self.assertEqual(picker.selected_window(), windows[0])
+                self.calibration.edit_settings(self.dialog)
+                self.timer.singleShot.call_args.args[-1]()
+                picker.setCurrentIndex(1)
+                self.assertEqual(picker.selected_window(), windows[1])
+                self.owner.pool.run_next()
+                editor.assert_not_called()
+                self.owner.show_error.assert_called_once_with(
+                    "Unable to capture the game image: The selected game changed. "
+                    "Edit the reading areas again."
+                )
+                self.assertEqual(self.dialog.area_edits, {})
+                self.timer.singleShot.call_args.args[-1]()
 
     def test_quit_waits_for_stories_before_reopening_the_settings_draft(self):
         self.timer.singleShot.side_effect = None

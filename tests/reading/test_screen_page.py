@@ -147,7 +147,7 @@ class ScreenPageTests(unittest.TestCase):
             ("window", "Example"), self.dialogue, None, self.region
         )
         self.enterContext(
-            patch.object(app, "_capture_calibration", return_value=self.calibration)
+            patch.object(app.capture, "calibration", return_value=self.calibration)
         )
         self.detector = Mock()
         self.enterContext(patch.object(app.ocr, "_worker", return_value=self.detector))
@@ -238,7 +238,7 @@ class ScreenPageTests(unittest.TestCase):
         reader = app.live_reader
         app.settings = app.settings.updated(read_screen_pages=False)
         with (
-            patch.object(app, "_capture_calibration", side_effect=AssertionError),
+            patch.object(app.capture, "calibration", side_effect=AssertionError),
             patch(
                 "vntts.dialog_capture.resolve_ocr_regions", side_effect=AssertionError
             ),

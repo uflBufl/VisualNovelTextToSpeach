@@ -18,10 +18,12 @@ def read_journal(path):
 
 class TimelineAcquisitionTest(unittest.TestCase):
     def test_capture_and_ocr_share_reading_identity_and_keep_safe_geometry(self):
+        from dataclasses import replace
         from unittest.mock import Mock
 
         from vntts.capture.provenance import CaptureProvenance
         from vntts.controller import AppController
+        from vntts.reading.capture import ReadingCapture
         from vntts.reading.live import LiveDialogReader
 
         session_id, capture_session_id, capture_id = (uuid4().hex for _ in range(3))
@@ -63,7 +65,10 @@ class TimelineAcquisitionTest(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "journal.jsonl"
             log.start_acquisition(path)
-            controller._record_capture_provenance(provenance)
+            capture = ReadingCapture(controller)
+            capture.record_provenance(reader, replace(provenance, run_id="retired"))
+            capture.record_provenance(Mock(run_id=reader.run_id), provenance)
+            capture.record_provenance(reader, provenance)
             reader.pipeline.report("ocr-attempt", 1, 1.2, capture_id=capture_id)
             log.stop_acquisition()
             journal = [

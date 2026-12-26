@@ -153,7 +153,7 @@ class CaptionLayoutTest(unittest.TestCase):
     def test_unconfirmed_area_never_starts_discovery_or_changes_dialogue(self):
         controller = AppController(AppSettings(discover_text_layouts=True))
         with (
-            patch.object(controller, "_story_region", return_value=None),
+            patch.object(controller.capture, "story_region", return_value=None),
             patch("vntts.reading.ocr_runtime.cached_text_detection_models") as prepare,
         ):
             original = self.frame()
@@ -285,7 +285,9 @@ class CaptionLayoutTest(unittest.TestCase):
 
         with (
             patch.object(
-                controller, "_story_region", return_value=DialogRegion(0, 0.1, 1, 0.9)
+                controller.capture,
+                "story_region",
+                return_value=DialogRegion(0, 0.1, 1, 0.9),
             ),
             patch(
                 "vntts.reading.ocr_runtime.cached_text_detection_models",

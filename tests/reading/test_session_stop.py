@@ -200,7 +200,7 @@ class ReadingSessionStopTest(unittest.TestCase):
 
                 owner, method = {
                     "routing": (self.app.audio_routing, "create_backend"),
-                    "capture": (self.app, "_create_capture_target"),
+                    "capture": (self.app.capture, "create_target"),
                     "volume": (audio, "set_volume"),
                     "scene": (self.app.ocr, "retry_scene"),
                     "scheduler": (self.app, "dialog_read_scheduler_factory"),
@@ -237,7 +237,7 @@ class ReadingSessionStopTest(unittest.TestCase):
                 settings = self.app.settings.updated(output_volume_percent=85)
 
                 with patch.object(
-                    self.app, "_create_capture_target", return_value=Mock()
+                    self.app.capture, "create_target", return_value=Mock()
                 ):
                     self.assertTrue(self.app.apply_settings(settings))
 

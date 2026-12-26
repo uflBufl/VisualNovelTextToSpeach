@@ -75,7 +75,7 @@ class SequenceAdvance:
                 return AutoAdvanceAttempt(False, "event-advance-already-dispatched")
             if self._nav.prefix_confirmation_event_id == cursor.current_event_id:
                 return AutoAdvanceAttempt(False, "visual-wait")
-            if not app._is_game_focused():
+            if not app.capture.is_game_focused():
                 return AutoAdvanceAttempt(False, "focus-wait")
             reader = app.live_reader
             visual_guard = self.visual_guard(reader)

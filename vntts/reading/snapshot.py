@@ -38,7 +38,7 @@ def recognition_source(
     """Pin the window and recognition rules, independently of offline voice preferences."""
     return (
         id(target),
-        target.selected_window if isinstance(target, WindowCaptureTarget) else None,
+        target.binding_token if isinstance(target, WindowCaptureTarget) else None,
         settings.active_profile_id,
         settings.capture_mode,
         settings.game_window_title,
@@ -109,7 +109,7 @@ class SnapshotSource:
         )
         check_cancelled(cancelled)
         if region is None:
-            calibration = app._capture_calibration(settings=settings, target=target)
+            calibration = app.capture.calibration(settings=settings, target=target)
         else:
             # A draft owns its geometry. Never inherit a saved split or scene.
             binding = capture_target_binding(target) or (

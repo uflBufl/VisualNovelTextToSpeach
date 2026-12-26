@@ -143,10 +143,16 @@ class WindowCaptureTarget(DisplayCaptureTarget):
         self._handle: int | None = None
         self.last_window: WindowInfo | None = None
         self._selected_window: WindowInfo | None = None
+        self._binding_token: object | None = None
 
     @property
     def selected_window(self) -> WindowInfo | None:
         return self._selected_window
+
+    @property
+    def binding_token(self) -> object | None:
+        """A recovered process can reuse both the old PID and window handle."""
+        return self._binding_token
 
     def bind_window(self, window: WindowInfo) -> None:
         if window.title.strip().casefold() != self.window_title.casefold():
@@ -160,7 +166,15 @@ class WindowCaptureTarget(DisplayCaptureTarget):
             self._process_identity = None
         self._bind_resolved_window(window)
 
-    def _bind_resolved_window(self, window: WindowInfo) -> None:
+    def _bind_resolved_window(
+        self, window: WindowInfo, *, recovered: bool = False
+    ) -> None:
+        if (
+            recovered
+            or self._selected_window is None
+            or self._selected_window.identity != window.identity
+        ):
+            self._binding_token = object()
         self._selected_window = window
         self._handle = window.handle
         self.last_window = window
@@ -278,7 +292,9 @@ class WindowCaptureTarget(DisplayCaptureTarget):
     def get_geometry(self) -> WindowGeometry:
         return self.backend.get_client_geometry(self._visible_window().handle)
 
-    def retry_geometry(self) -> WindowGeometry:
+    def retry_geometry(
+        self, *, require_current: Callable[[], None] | None = None
+    ) -> WindowGeometry:
         """On an explicit retry, allow a unique exact title to acquire a new owner."""
         previous_window = self._selected_window or self.last_window
         if previous_window is not None:
@@ -306,9 +322,14 @@ class WindowCaptureTarget(DisplayCaptureTarget):
                 f"Selected game window {replacement.title!r} is minimized"
             )
         geometry = self.backend.get_client_geometry(replacement.handle)
+        # Native geometry and source shutdown may both outlive the selection.
+        if require_current is not None:
+            require_current()
         self.close()
+        if require_current is not None:
+            require_current()
         self._process_identity = None
-        self._bind_resolved_window(replacement)
+        self._bind_resolved_window(replacement, recovered=True)
         return geometry
 
     def _native_target(self) -> dict[str, object]:

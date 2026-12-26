@@ -240,7 +240,7 @@ class InputDispatchDiagnosticsTest(unittest.TestCase):
         controller.navigation.playback.finish(
             lease, PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0, audio_source="live")
         )
-        controller._is_game_focused = lambda: True
+        controller.capture.is_game_focused = lambda: True
         reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
         reader.advance.require_visible = False
         events = []

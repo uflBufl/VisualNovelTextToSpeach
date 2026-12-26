@@ -223,15 +223,15 @@ class ReadingCalibration(QObject):
         if self.tray.lifecycle.closing:
             self.cancel()
             return
-        if error is not None or result is None:
-            self._capture_error(edit, error)
-            return
         try:
             if edit.binding != self._binding(edit.dialog):
                 raise ValueError(_CHANGED)
-            self._open_overlay(edit, *result)
+            if error is None and result is not None:
+                self._open_overlay(edit, *result)
+                return
         except Exception as failure:
-            self._capture_error(edit, failure)
+            error = failure
+        self._capture_error(edit, error)
 
     def _capture_error(self, edit: _Edit, error: Exception | None) -> None:
         message = f"Unable to capture the game image: {error or 'no image returned'}"
@@ -254,7 +254,7 @@ class ReadingCalibration(QObject):
             minimum = dialog.ocr_minimum_confidence.value()
         else:
             try:
-                calibration = self.tray.controller._capture_calibration(
+                calibration = self.tray.controller.capture.calibration(
                     settings=self.tray.settings, target=edit.target, include_scene=True
                 )
                 dialogue, scene = calibration.dialogue, calibration.scene

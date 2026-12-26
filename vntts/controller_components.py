@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 from vntts.audio.playback import PlaybackOutcome
 from vntts.capture.screenshot import get_screenshot_directory
 from vntts.capture.targets import WindowCaptureTarget
-from vntts.capture.window import WindowGeometry, WindowInfo
+from vntts.capture.window import WindowInfo
 from vntts.cleanup import cleanup_on_exit
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import is_empty
@@ -41,10 +41,7 @@ from vntts.reading.snapshot import SnapshotSource
 from vntts.reading.speech import raise_playback_failure
 from vntts.reading.tracking import IncrementalDialogTracker
 from vntts.runtime_config import get_auto_advance_delay_seconds
-from vntts.settings import (
-    AppSettings,
-    capture_target_identity,
-)
+from vntts.settings import AppSettings
 
 
 @dataclass(frozen=True)
@@ -137,7 +134,7 @@ class RuntimeLifecycleComponent:
             ocr_executor=controller.ocr_executor,
             speech_executor=controller.speech_executor,
             playback_executor=controller.playback_executor,
-            capture_frame=controller._capture_live_frame,
+            capture_frame=controller.capture.live_frame,
             recognize_frame=controller.recognition.recognize_frame,
             frame_routed=controller.recognition.evidence.bind_route,
             screen_observed=controller.screen_observation_handler,
@@ -157,7 +154,7 @@ class RuntimeLifecycleComponent:
             shutdown_requested=controller.shutdown_requested,
             interrupt_speech=controller._interrupt_speech,
             dialog_observed=controller._dialog_observed,
-            focus_probe=controller._is_live_capture_available,
+            focus_probe=controller.capture.available,
             prepare_layout=controller.ocr.prepare_scene,
             prepare_ocr=controller.ocr.prepare_native,
             capture_state_changed=partial(
@@ -225,7 +222,7 @@ class RuntimeLifecycleComponent:
         with ExitStack() as cleanup:
             for release, description in (
                 (controller.ocr.begin_shutdown, "OCR worker shutdown"),
-                (controller._close_capture_source, "Native capture shutdown"),
+                (controller.capture.close, "Native capture shutdown"),
                 (stop_reader, "Reader shutdown"),
                 (
                     partial(controller._set_backend_live_mode, False),
@@ -376,24 +373,6 @@ class RuntimeLifecycleComponent:
 @dataclass(frozen=True)
 class DiagnosticTools:
     controller: AppController
-
-    def capture_geometry(self) -> WindowGeometry | None:
-        target = self.controller.capture_target
-        return None if target is None else target.get_geometry()
-
-    def capture_identity(
-        self,
-    ) -> tuple[str | None, tuple[str, str | None], tuple[int, int, str] | None]:
-        settings = self.controller.settings
-        target = self.controller.capture_target
-        window = (
-            target.selected_window if isinstance(target, WindowCaptureTarget) else None
-        )
-        return (
-            settings.active_profile_id,
-            capture_target_identity(settings.capture_mode, settings.game_window_title),
-            window.identity if window is not None else None,
-        )
 
     def inspect_current_dialog(
         self, *, notify: bool = True, publish: bool = True, cancel: Event | None = None

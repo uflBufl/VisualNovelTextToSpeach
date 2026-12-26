@@ -162,7 +162,7 @@ class ReadingScene:
         if calibration is not None:
             story_region = calibration.scene
         elif available and story_region is None:
-            story_region = app._story_region()
+            story_region = app.capture.story_region()
         if not available or story_region is None:
             if settings.read_screen_pages:
                 return select_page(

@@ -952,7 +952,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         harness = self.reader_harness(controller)
         controller.diagnostics.update_capture(True, 0.2)
-        controller._is_game_focused = lambda: True
+        controller.capture.is_game_focused = lambda: True
         harness.reader.recognize_frame = harness._recognize
         harness.reader.frame_equivalent = lambda old, new: old == new
 
@@ -1290,7 +1290,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         )
         harness = self.reader_harness(controller)
         controller.diagnostics.update_capture(True, 0.2)
-        controller._is_game_focused = lambda: True
+        controller.capture.is_game_focused = lambda: True
         harness.reader.frame_equivalent = lambda old, new: old == new
 
         def play(route, **_kwargs):
@@ -1781,7 +1781,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller._auto_advance_dialog = AppController._auto_advance_dialog.__get__(
             controller, AppController
         )
-        controller._is_game_focused = lambda: True
+        controller.capture.is_game_focused = lambda: True
         reader.advance.callback = controller.navigation.advance.callback()
         reader.prepare_chunk = lambda chunk: chunk.text
         reader.play_prepared = harness._play

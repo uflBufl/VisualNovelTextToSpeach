@@ -111,7 +111,7 @@ class ReadingRuntimeSettings:
             change.committed = not change.cancelled()
         if change.committed:
             if target.reader is None and not target.run_while_current(
-                app._close_capture_source
+                app.capture.close
             ):
                 return False
             if not self._refresh_runtime(settings, target):
@@ -129,7 +129,7 @@ class ReadingRuntimeSettings:
         self, settings: AppSettings, target: ReadingCommandTarget
     ) -> bool:
         app = self._app
-        previous_source = app.diagnostic_tools.capture_identity()
+        previous_source = app.capture.identity()
         previous_language = app.settings.ocr_language
         app.settings = settings
         if previous_language.casefold() != settings.ocr_language.casefold():
@@ -149,11 +149,9 @@ class ReadingRuntimeSettings:
         ):
             return False
 
-        capture = app._create_capture_target()
-        if not target.current():
+        if not app.capture.reconfigure(target):
             return False
-        app.capture_target = capture
-        if previous_source != app.diagnostic_tools.capture_identity():
+        if previous_source != app.capture.identity():
             app.diagnostics.clear()
         recorder = app._create_uncertain_frame_recorder()
         if not target.current():

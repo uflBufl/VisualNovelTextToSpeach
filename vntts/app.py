@@ -1207,7 +1207,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             story_area = None
             if settings.discover_text_layouts:
                 try:
-                    story_area = self.controller._story_region()
+                    story_area = self.controller.capture.story_region()
                 except CaptureRegionNeedsCalibration:
                     pass
             if story_area is None:

@@ -101,25 +101,25 @@ class MapPlaybackTest(unittest.TestCase):
         )
         self.enterContext(
             patch.object(
-                self.controller,
-                "_capture_calibration",
+                self.controller.capture,
+                "calibration",
                 return_value=CaptureCalibration(
                     ("screen", None), region, None, DialogRegion(0, 0, 1, 1)
                 ),
             )
         )
         self.capture_frame = self.enterContext(
-            patch("vntts.controller.capture_live_frame", return_value=self.frame)
+            patch("vntts.reading.capture.capture_live_frame", return_value=self.frame)
         )
 
     def capture(self, *lines):
         self.detector.detect.return_value = ScreenTextDetection(lines)
-        return self.controller._capture_live_frame()
+        return self.controller.capture.live_frame()
 
     def assert_stale_document_discarded(self, detect):
         with patch.object(self.detector, "detect", side_effect=detect):
             with self.assertRaises(OCRPreviewCancelled):
-                self.controller._capture_live_frame()
+                self.controller.capture.live_frame()
         self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
         self.live.assert_not_called()
@@ -151,7 +151,7 @@ class MapPlaybackTest(unittest.TestCase):
             (line(letter.title, y=0.2), line(letter.text, y=0.82)), anecdote="narration"
         )
         frame = self.controller.scene.select(
-            self.frame, self.controller._capture_calibration(), documents=(letter,)
+            self.frame, self.controller.capture.calibration(), documents=(letter,)
         )
         self.assertEqual(frame.layout_id, "anecdote")
         self.assertIsNone(frame.document)
@@ -225,7 +225,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.reader.advance.callback.assert_not_called()
 
     def test_live_progress_does_not_cancel_an_independent_snapshot(self):
-        area = self.controller._capture_calibration().scene
+        area = self.controller.capture.calibration().scene
         read = SnapshotSource.current(self.controller).prepare(
             "inspect", region=self.frame.capture_region, story_region=area
         )
@@ -256,7 +256,7 @@ class MapPlaybackTest(unittest.TestCase):
             return ScreenTextDetection((line(self.note[1].text),))
 
         self.detector.detect.side_effect = detect
-        frame = self.controller._capture_live_frame()
+        frame = self.controller.capture.live_frame()
         self.assertIsNotNone(frame.document)
         self.assertIs(self.reader.notices.open_document, frame.document)
 
@@ -343,7 +343,7 @@ class MapPlaybackTest(unittest.TestCase):
             ScreenTextDetection((heading, body)),
         )
 
-        frame = self.controller._capture_live_frame()
+        frame = self.controller.capture.live_frame()
         self.assertEqual(frame.document.rows, self.note)
         self.assertFalse(frame.navigation_allowed)
         normal, detail = self.detector.detect.call_args_list
@@ -358,7 +358,7 @@ class MapPlaybackTest(unittest.TestCase):
             [(r.speaker, r.text) for r in self.note],
         )
 
-        self.controller._capture_live_frame()
+        self.controller.capture.live_frame()
         self.assertFalse(self.detector.detect.call_args.kwargs["detailed"])
         self.assertFalse(self.playback.jobs)
         self.reader.advance.callback.assert_not_called()
@@ -378,7 +378,7 @@ class MapPlaybackTest(unittest.TestCase):
                 ScreenTextDetection((heading,)),
                 ScreenTextDetection(detail),
             )
-            frame = self.controller._capture_live_frame()
+            frame = self.controller.capture.live_frame()
             self.assertEqual(frame.layout_id, layout)
             self.assertIsNone(frame.document)
             self.assertFalse(self.playback.jobs)
@@ -848,8 +848,8 @@ class MapPlaybackTest(unittest.TestCase):
         self.detector.detect.return_value = ScreenTextDetection(lines)
         executor = Mock()
         diagnostic = Mock()
-        calibration = self.controller._capture_calibration()
-        self.controller._capture_calibration.return_value = replace(
+        calibration = self.controller.capture.calibration()
+        self.controller.capture.calibration.return_value = replace(
             calibration, target=("window", "Reverse: 1999")
         )
         schedule = DialogReadScheduler(
@@ -907,7 +907,7 @@ class MapPlaybackTest(unittest.TestCase):
         self.detector.detect.return_value = ScreenTextDetection(lines)
         return self.controller.preview_story_area(
             self.frame.canonical_image,
-            self.controller._capture_calibration().scene,
+            self.controller.capture.calibration().scene,
             self.frame.capture_region,
             Event(),
             read_map_content=read_map_content,

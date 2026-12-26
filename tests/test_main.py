@@ -2798,7 +2798,7 @@ class MainTest(unittest.TestCase):
                     return_value=(image, None, result),
                 ) as analyze,
                 patch.object(type(controller.diagnostic_tools), "_test_audio_route"),
-                patch.object(controller, "_capture_calibration") as calibration,
+                patch.object(controller.capture, "calibration") as calibration,
                 patch.object(controller.scene, "select") as select,
             ):
                 self.assertEqual(
@@ -2844,7 +2844,7 @@ class MainTest(unittest.TestCase):
         )
         with (
             patch.object(controller.ocr, "_worker", return_value=discovery),
-            patch.object(controller, "_story_region") as persisted_story,
+            patch.object(controller.capture, "story_region") as persisted_story,
         ):
             controller.scene.select(frame, story_region=story)
         self.assertEqual(discovery.detect.call_args.kwargs["allowed_region"], story)
@@ -3628,7 +3628,7 @@ class MainTest(unittest.TestCase):
                         )
                     return True
 
-                controller._is_game_focused = focus_with_intervening_control
+                controller.capture.is_game_focused = focus_with_intervening_control
                 attempt = controller.navigation.advance.dispatch()
                 self.assertFalse(attempt.dispatched)
                 self.assertEqual(
@@ -3656,7 +3656,7 @@ class MainTest(unittest.TestCase):
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
         controller.navigation.terminal_routes[lease] = "generated"
         controller._auto_advance_dialog = Mock(return_value=True)
-        controller._is_game_focused = lambda: True
+        controller.capture.is_game_focused = lambda: True
         return controller, cursor, lease
 
     def test_manual_boundary_does_not_offer_a_second_key(self):
@@ -3715,7 +3715,7 @@ class MainTest(unittest.TestCase):
             )
             return True
 
-        controller._is_game_focused = focus_with_equivalent_capture
+        controller.capture.is_game_focused = focus_with_equivalent_capture
 
         self.assertTrue(controller.navigation.advance.dispatch().dispatched)
 
@@ -3749,7 +3749,7 @@ class MainTest(unittest.TestCase):
                     )
                     return True
 
-                controller._is_game_focused = capture_before_dispatch
+                controller.capture.is_game_focused = capture_before_dispatch
                 with patch("vntts.controller.DialogueAdvancer") as advancer:
                     attempt = controller._auto_advance_dialog()
                 self.assertEqual(bool(attempt), equivalent)
@@ -3783,7 +3783,7 @@ class MainTest(unittest.TestCase):
         cursor.finish_playback()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
         controller.navigation.terminal_routes[lease] = "generated"
-        controller._is_game_focused = Mock(return_value=True)
+        controller.capture.is_game_focused = Mock(return_value=True)
         controller._auto_advance_dialog = Mock(return_value=True)
         stopped_worker = Event()
 
@@ -6007,7 +6007,7 @@ class MainTest(unittest.TestCase):
                 cursor.finish_playback()
                 lease = SequenceEventLease("event-1", cursor.occurrence_id)
                 controller.navigation.terminal_routes[lease] = "generated"
-                controller._is_game_focused = Mock(return_value=True)
+                controller.capture.is_game_focused = Mock(return_value=True)
                 controller._auto_advance_dialog = Mock(return_value=True)
                 controller.live_reader.state_lock = RLock()
                 self.assertTrue(controller.navigation.advance.dispatch())

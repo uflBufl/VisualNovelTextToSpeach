@@ -42,7 +42,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         self.controller.navigation.transitions.stable_frame_owner = Mock(
             return_value="event-1"
         )
-        self.controller._is_game_focused = Mock(return_value=True)
+        self.controller.capture.is_game_focused = Mock(return_value=True)
         self.controller.status_handler = Mock()
         self.controller.thread_pool_executor_factory = Mock(return_value=Mock())
         self.controller.runtime_lifecycle._construct_live_runtime()
@@ -124,7 +124,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         controller.uncertain_frame_recorder = None
         controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Story voice")
-        controller._is_game_focused = Mock(return_value=True)
+        controller.capture.is_game_focused = Mock(return_value=True)
         controller.error_handler = Mock()
         controller.thread_pool_executor_factory = Mock(return_value=Mock())
         controller.runtime_lifecycle._construct_live_runtime()
@@ -360,7 +360,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         controller.uncertain_frame_recorder = None
         controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Story voice")
-        controller._is_game_focused = Mock(return_value=True)
+        controller.capture.is_game_focused = Mock(return_value=True)
         controller.thread_pool_executor_factory = Mock(return_value=Mock())
         controller.runtime_lifecycle._construct_live_runtime()
         reader = controller.live_reader

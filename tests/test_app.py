@@ -4086,7 +4086,7 @@ class TrayApplicationTest(unittest.TestCase):
     def test_completed_dialogue_setup_starts_without_optional_story_area(self):
         settings = AppSettings(onboarding_completed=True, live_sequence_mode="off")
         controller = Mock(is_ready=True, is_live_running=False, settings=settings)
-        controller._story_region.return_value = None
+        controller.capture.story_region.return_value = None
         tray = TrayApplication(
             self.application, settings, controller_factory=Mock(return_value=controller)
         )
@@ -4748,7 +4748,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         controller.unresolved_live_speakers.return_value = None
         controller.live_scope_identification_failure = "focus-wait"
-        controller._is_game_focused.return_value = False
+        controller.capture.is_game_focused.return_value = False
         tray = TrayApplication(
             self.application, settings, controller_factory=Mock(return_value=controller)
         )
@@ -4820,7 +4820,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller = Mock(is_live_running=False)
         controller.unresolved_live_speakers.side_effect = [None, ()]
         controller.live_scope_identification_failure = "focus-wait"
-        controller._is_game_focused.return_value = False
+        controller.capture.is_game_focused.return_value = False
         controller.toggle_live.return_value = True
         tray = TrayApplication(
             self.application,
@@ -4841,7 +4841,7 @@ class TrayApplicationTest(unittest.TestCase):
             tray.live_scope.retry_when_focused()
             self.assertEqual(runner.start.call_count, 1)
             recovery.assert_not_called()
-        controller._is_game_focused.return_value = True
+        controller.capture.is_game_focused.return_value = True
         tray.live_scope.retry_when_focused()
         self.assertEqual(runner.start.call_count, 2)
         runner.start.assert_called_with(
@@ -4879,7 +4879,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller = Mock(is_live_running=False)
         controller.unresolved_live_speakers.return_value = None
         controller.live_scope_identification_failure = None
-        controller._is_game_focused.return_value = False
+        controller.capture.is_game_focused.return_value = False
         tray = TrayApplication(
             self.application,
             AppSettings(),
@@ -4900,7 +4900,7 @@ class TrayApplicationTest(unittest.TestCase):
         match.accept.assert_called_once_with()
         controller.toggle_live.assert_not_called()
         self.assertTrue(tray.live_scope.waiting_for_focus)
-        controller._is_game_focused.return_value = True
+        controller.capture.is_game_focused.return_value = True
         tray.live_scope.retry_when_focused()
         self.assertEqual(tray.live_scope.runner.start.call_count, 2)
 
@@ -5177,7 +5177,7 @@ class TrayApplicationTest(unittest.TestCase):
 
                 with patch.object(tray, "show_error") as errors:
                     if stage == "focus":
-                        controller._is_game_focused.side_effect = replace
+                        controller.capture.is_game_focused.side_effect = replace
                         scope.retry_when_focused()
                     else:
                         match = Mock()
@@ -10451,7 +10451,7 @@ class TrayApplicationTest(unittest.TestCase):
             if window is not first:
                 select(window, in_settings=window is None)
             self.assertFalse(tray.settings.onboarding_completed)
-            self.assertIsNone(tray.controller._story_region())
+            self.assertIsNone(tray.controller.capture.story_region())
             if window is None:
                 tray.reading_calibration._save_runtime(
                     ReadingAreas(dialogue, story, True),
@@ -10470,7 +10470,7 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(
                 load_app_settings(path, environment={}).onboarding_completed
             )
-            calibration = tray.controller._capture_calibration(include_scene=True)
+            calibration = tray.controller.capture.calibration(include_scene=True)
             self.assertEqual(calibration.dialogue, dialogue)
             self.assertEqual(calibration.scene, story)
 
@@ -12252,7 +12252,7 @@ class TrayApplicationTest(unittest.TestCase):
         for entry in ("main", "compact", "menu", "hotkey"):
             with self.subTest(entry=entry):
                 tray, controller, pool = self._cold_reading_tray()
-                controller._story_region.return_value = None
+                controller.capture.story_region.return_value = None
                 with patch.object(tray, "schedule_hotkeys"):
                     if entry == "main":
                         tray.dashboard.live_button.click()
@@ -13236,7 +13236,7 @@ class TrayApplicationTest(unittest.TestCase):
         controller = Mock()
         dialogue = DialogRegion(0, 0.7, 1, 0.3)
         scene = DialogRegion(0, 0.1, 1, 0.9)
-        controller._capture_calibration.return_value = Mock(
+        controller.capture.calibration.return_value = Mock(
             dialogue=dialogue, scene=scene
         )
         tray = TrayApplication(
@@ -13363,8 +13363,8 @@ class TrayApplicationTest(unittest.TestCase):
                 geometry,
                 background=background,
                 save_areas=ANY,
-                capture_region=controller._capture_calibration.return_value.dialogue,
-                story_region=controller._capture_calibration.return_value.scene,
+                capture_region=controller.capture.calibration.return_value.dialogue,
+                story_region=controller.capture.calibration.return_value.scene,
                 draft=False,
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
@@ -13392,7 +13392,7 @@ class TrayApplicationTest(unittest.TestCase):
                     store = GameProfileStore(Path(directory) / "profiles.json")
                     profile = store.create("Game", settings, region=dialogue)
                     controller = Mock(is_live_running=False)
-                    controller._capture_calibration.return_value = Mock(
+                    controller.capture.calibration.return_value = Mock(
                         dialogue=dialogue, scene=scene if scene_on else None
                     )
                     tray = TrayApplication(
@@ -13976,8 +13976,8 @@ class TrayApplicationTest(unittest.TestCase):
                 geometry,
                 background=background,
                 save_areas=ANY,
-                capture_region=controller._capture_calibration.return_value.dialogue,
-                story_region=controller._capture_calibration.return_value.scene,
+                capture_region=controller.capture.calibration.return_value.dialogue,
+                story_region=controller.capture.calibration.return_value.scene,
                 draft=False,
                 language=tray_application.settings.ocr_language,
                 minimum_confidence=tray_application.settings.ocr_minimum_confidence,
@@ -16124,7 +16124,7 @@ class TrayApplicationTest(unittest.TestCase):
         )
         self.assertEqual(
             wizard.calibration_page.capture_region,
-            tray_application.controller._capture_calibration.return_value.dialogue,
+            tray_application.controller.capture.calibration.return_value.dialogue,
         )
 
         wizard.reject()
@@ -16140,7 +16140,7 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_onboarding_requests_fresh_areas_for_unknown_capture_coordinates(self):
         controller = Mock()
-        controller._capture_calibration.side_effect = CaptureRegionNeedsCalibration(
+        controller.capture.calibration.side_effect = CaptureRegionNeedsCalibration(
             "Recalibrate the saved area"
         )
         tray = TrayApplication(

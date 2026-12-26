@@ -60,7 +60,9 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
 
     def select(self, *lines):
         self.worker.detect.return_value = ScreenTextDetection(lines)
-        with patch.object(self.controller, "_story_region", return_value=self.story):
+        with patch.object(
+            self.controller.capture, "story_region", return_value=self.story
+        ):
             return self.controller.scene.select(self.frame, cancel_event=self.cancel)
 
     def test_live_capture_keeps_captions_and_dialogue_when_anecdotes_are_off(self):
@@ -72,10 +74,10 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             ScreenTextDetection((), dialogue_text_present=True),
         ]
         with (
-            patch("vntts.controller.capture_live_frame", return_value=self.frame),
+            patch("vntts.reading.capture.capture_live_frame", return_value=self.frame),
             patch.object(
-                self.controller,
-                "_capture_calibration",
+                self.controller.capture,
+                "calibration",
                 return_value=CaptureCalibration(
                     ("screen", None), self.region, None, self.story
                 ),
@@ -83,8 +85,8 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             patch.object(self.controller.anecdotes, "pending_documents") as documents,
             patch.object(self.controller.anecdotes, "hold_action") as hold,
         ):
-            caption = self.controller._capture_live_frame()
-            dialogue = self.controller._capture_live_frame()
+            caption = self.controller.capture.live_frame()
+            dialogue = self.controller.capture.live_frame()
         self.assertEqual(caption.layout_kind, "caption")
         self.assertEqual(caption.recognized_result.text, self.caption.text)
         self.assertEqual(dialogue.layout_kind, "dialogue")
@@ -136,7 +138,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                 self.worker.detect.return_value = ScreenTextDetection((), True)
                 with (
                     patch.object(
-                        self.controller, "_story_region", return_value=self.story
+                        self.controller.capture, "story_region", return_value=self.story
                     ),
                     patch.object(matcher, "matching_snapshot") as matching,
                 ):
@@ -286,7 +288,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
                 self.assertIsNone(selected.recognized_result)
                 self.assertEqual(selected.navigation_allowed, expected == "dialogue")
                 self.assertIsNone(self.controller.dialogue_matcher.current_match)
-        with patch.object(self.controller, "_story_region", return_value=None):
+        with patch.object(self.controller.capture, "story_region", return_value=None):
             self.worker.detect.reset_mock()
             self.assertIs(self.controller.scene.select(self.frame), self.frame)
             self.worker.detect.assert_not_called()
@@ -355,7 +357,7 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             return self.frame.image, None
 
         with (
-            patch.object(controller, "_capture_calibration", return_value=calibration),
+            patch.object(controller.capture, "calibration", return_value=calibration),
             patch("vntts.dialog_capture.capture_dialog", side_effect=capture),
             patch(
                 "vntts.dialog_capture.recognize_dialog_image_result",
@@ -443,14 +445,14 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
     def test_source_free_story_caption_still_uses_confirmed_scope(self):
         self.controller.dialogue_matcher = DialogueMatcher()
         self.assertEqual(self.select(self.line("Ears")).layout_kind, "caption")
-        with patch.object(self.controller, "_story_region", return_value=None):
+        with patch.object(self.controller.capture, "story_region", return_value=None):
             self.assertIs(self.controller.scene.select(self.frame), self.frame)
 
     def test_switching_to_source_free_game_does_not_reuse_discovered_source_authority(
         self,
     ):
         self.controller.prepared_audio.current = Mock(discovered_matcher=self.matcher)
-        with patch.object(self.controller, "_create_capture_target", return_value=None):
+        with patch.object(self.controller.capture, "create_target", return_value=None):
             self.controller.apply_settings(
                 AppSettings(
                     discover_text_layouts=True, game_window_title="Another game"
@@ -494,20 +496,20 @@ class CaptionSourceAuthorityTest(unittest.TestCase):
             return self.frame
 
         with (
-            patch("vntts.controller.capture_live_frame", side_effect=capture),
+            patch("vntts.reading.capture.capture_live_frame", side_effect=capture),
             patch.object(app.scene, "hold", wraps=app.scene.hold) as hold,
             patch.object(
-                app,
-                "_capture_calibration",
+                app.capture,
+                "calibration",
                 return_value=CaptureCalibration(
                     ("window", "Novel"), self.region, None, None
                 ),
             ),
         ):
             with self.assertRaises(OCRPreviewCancelled):
-                app._capture_live_frame()
+                app.capture.live_frame()
             hold.assert_not_called()
-            self.assertIs(app._capture_live_frame(), self.frame)
+            self.assertIs(app.capture.live_frame(), self.frame)
         self.worker.detect.assert_not_called()
 
     def test_snapshot_cannot_adopt_a_new_catalog_between_capture_and_selection(self):

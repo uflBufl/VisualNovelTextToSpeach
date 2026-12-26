@@ -42,7 +42,7 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides):
                 controller.settings = settings.updated(**overrides)
-                controller._capture_calibration.return_value = CaptureCalibration(
+                controller.capture.calibration.return_value = CaptureCalibration(
                     (
                         controller.settings.capture_mode,
                         controller.settings.game_window_title,
@@ -66,7 +66,7 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
         scheduler_factory = Mock()
         self.enterContext(
             patch(
-                "vntts.controller.resolve_capture_calibration",
+                "vntts.reading.capture.resolve_capture_calibration",
                 return_value=CaptureCalibration(
                     ("screen", None),
                     DialogRegion(0, 0.7, 1, 0.3),
@@ -199,7 +199,7 @@ class ReadingRuntimeSettingsTest(unittest.TestCase):
             return WindowCaptureTarget("Game")
 
         with patch.object(
-            controller, "_create_capture_target", side_effect=rebind
+            controller.capture, "create_target", side_effect=rebind
         ) as bind:
             self.assertTrue(
                 controller.apply_settings(

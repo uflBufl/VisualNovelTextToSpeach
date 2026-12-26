@@ -10,7 +10,7 @@ from tests.qt_task_fixtures import ManualThreadPool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
 from vntts.app import TrayApplication
 from vntts.capture.targets import WindowCaptureTarget
-from vntts.capture.window import WindowInfo
+from vntts.capture.window import WindowInfo, WindowNotFoundError
 from vntts.ocr.regions import DialogRegion
 from vntts.reading.areas import ReadingAreas
 from vntts.settings import AppSettings, preserve_loaded_runtime_settings
@@ -31,7 +31,7 @@ class ReadingSetupTest(ReadingTrayTestCase):
             shutdown_complete=shutdown_complete,
             shutdown_requested=shutdown_requested,
         )
-        controller._capture_calibration.return_value = Mock(dialogue=None, scene=None)
+        controller.capture.calibration.return_value = Mock(dialogue=None, scene=None)
         controller.runtime_control_snapshot.return_value = {}
         controller.request_shutdown.side_effect = shutdown_requested.set
         controller.prepare_startup.side_effect = shutdown_requested.clear
@@ -127,6 +127,39 @@ class ReadingSetupTest(ReadingTrayTestCase):
         preview_options = controller.preview_story_area.call_args.kwargs
         self.assertIs(preview_options["target"], capture_target)
         self.assertTrue(preview_options["read_screen_pages"])
+
+    def test_capture_failure_reports_only_the_current_window(self):
+        _, wizard, _, _ = self._open_setup()
+        page = wizard.calibration_page
+        wizard.draft_settings = wizard.draft_settings.updated(
+            capture_mode="window", game_window_title="Game"
+        )
+        chosen = WindowInfo(2, "Game", 20)
+        replacement = WindowInfo(3, "Game", 30)
+        target = WindowCaptureTarget(chosen.title)
+        target.bind_window(chosen)
+        page.capture_target_factory = Mock(return_value=target)
+        pool = ManualThreadPool()
+        page.capture_runner.thread_pool = pool
+        with (
+            patch(
+                "vntts.onboarding_ui.capture_calibration_preview",
+                side_effect=WindowNotFoundError("The captured window closed"),
+            ),
+            patch("vntts.onboarding_ui.show_calibration_overlay") as editor,
+        ):
+            for selection, message in (
+                (replacement, "The selected game changed"),
+                (chosen, "The game window is unavailable"),
+            ):
+                with self.subTest(selection=selection):
+                    wizard.draft_window = chosen
+                    page.calibrate()
+                    page.open_overlay()
+                    wizard.draft_window = selection
+                    pool.run_next()
+                    self.assertIn(message, page.status.text())
+                    editor.assert_not_called()
 
     def test_scrolling_page_mode_uses_live_voice_with_a_prepared_story(self):
         settings = AppSettings(

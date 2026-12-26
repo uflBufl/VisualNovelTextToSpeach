@@ -249,7 +249,7 @@ class LiveSessionCommands:
         if target.reader is None:
             return False
         stopped = target.reader.stop()
-        if target.run_while_current(app._close_capture_source, app.ocr.cancel_pending):
+        if target.run_while_current(app.capture.close, app.ocr.cancel_pending):
             app.narrator_fallback_speakers.clear()
             app.narrator_fallback_names.clear()
             self._deactivate(target, "Live reading stopping")
@@ -271,7 +271,7 @@ class LiveSessionCommands:
         ):
             return cancelled
         stopped = target.reader.emergency_stop()
-        if target.run_while_current(app._close_capture_source):
+        if target.run_while_current(app.capture.close):
             self._deactivate(target, READING_STOPPED_STATUS)
         return bool(stopped or cancelled)
 
@@ -295,7 +295,7 @@ class LiveSessionCommands:
             app._set_backend_live_mode(False)
         return (
             target.run_while_current(
-                reader.stop, app._close_capture_source, app.ocr.cancel_pending
+                reader.stop, app.capture.close, app.ocr.cancel_pending
             )
             and target.wait()
         )

@@ -10,6 +10,7 @@ from tests.capture.native_fixtures import native_frame
 from vntts.capture.native import CaptureError
 from vntts.capture.screenshot import ScreenCaptureError
 from vntts.capture.targets import DisplayCaptureTarget, WindowCaptureTarget
+from vntts.capture.window import WindowInfo
 from vntts.controller import AppController
 from vntts.dialogue_search import MemoryDialogueStore
 from vntts.ocr.regions import DialogRegion
@@ -285,8 +286,8 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         target = self.use_screen_capture()
         self.controller.diagnostics.update_capture(False, 1.6)
         with patch.object(
-            self.controller,
-            "_is_game_focused",
+            self.controller.capture,
+            "is_game_focused",
             side_effect=AssertionError("Window focus"),
         ):
             self.assertTrue(self.identify())
@@ -388,7 +389,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         worker.detect.side_effect = detect
         with (
             patch.object(
-                controller, "_capture_calibration", return_value=calibration
+                controller.capture, "calibration", return_value=calibration
             ) as regions,
             patch.object(target, "capture_native", return_value=native_frame()),
             patch("vntts.capture.screenshot.ensure_screen_capture_supported"),
@@ -509,6 +510,21 @@ class LiveScopeBootstrapTest(unittest.TestCase):
 
         self.read.side_effect = read
         self.assertFalse(self.identify())
+        self.assert_outcome("target-changed")
+
+    def test_recovered_process_with_same_ids_cannot_accept_an_old_story_match(self):
+        window = WindowInfo(42, "Game", 7)
+        backend = Mock()
+        backend.get_window.return_value = window
+        backend.get_foreground_handle.return_value = window.handle
+        backend.list_windows.return_value = [window]
+        target = self.controller.capture_target = WindowCaptureTarget("Game", backend)
+        target.bind_window(window)
+        prepared = self.controller.prepare_live_scope(cancellation=self.cancellation)
+        backend.get_window.return_value = None
+        target.retry_geometry()
+        backend.get_window.return_value = window
+        self.assertFalse(prepared.accept())
         self.assert_outcome("target-changed")
 
     def test_empty_ocr_remains_distinct_from_story_mismatch(self):

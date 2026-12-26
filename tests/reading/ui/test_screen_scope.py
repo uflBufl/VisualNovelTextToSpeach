@@ -17,7 +17,9 @@ class ScreenLiveScopeTest(unittest.TestCase):
             capture_target=DisplayCaptureTarget(),
             observation_serial=0,
             live_scope_identification_failure=None,
-            _is_game_focused=Mock(side_effect=AssertionError("Window focus")),
+            capture=Mock(
+                is_game_focused=Mock(side_effect=AssertionError("Window focus"))
+            ),
             prepare_live_scope=Mock(),
             unresolved_live_speakers=Mock(return_value=()),
         )
@@ -39,7 +41,7 @@ class ScreenLiveScopeTest(unittest.TestCase):
         self.scope.finished(self.match, None)
         self.match.accept.assert_called_once_with()
         self.tray._toggle_controller_live.assert_called_once_with()
-        self.controller._is_game_focused.assert_not_called()
+        self.controller.capture.is_game_focused.assert_not_called()
         self.assertFalse(self.scope.waiting_for_focus)
 
     def test_screen_scope_retry_never_waits_for_window_focus(self):
@@ -49,7 +51,7 @@ class ScreenLiveScopeTest(unittest.TestCase):
             self.controller.prepare_live_scope,
             cancellation=self.scope.request.cancellation,
         )
-        self.controller._is_game_focused.assert_not_called()
+        self.controller.capture.is_game_focused.assert_not_called()
         self.assertFalse(self.scope.waiting_for_focus)
 
     def test_cancelled_screen_scope_cannot_start(self):

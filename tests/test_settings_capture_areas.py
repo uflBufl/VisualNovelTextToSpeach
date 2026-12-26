@@ -209,7 +209,7 @@ class SettingsCaptureAreasTest(unittest.TestCase):
             "New", settings, region=dialogue, story_region=scene
         )
         owner.settings = settings.updated(active_profile_id=profile.id)
-        owner.controller._story_region.return_value = DialogRegion(0, 0, 1, 1)
+        owner.controller.capture.story_region.return_value = DialogRegion(0, 0, 1, 1)
         with patch("vntts.app.SettingsDialog") as factory:
             TrayApplication._create_settings_dialog(owner)
         self.assertEqual(factory.call_args.kwargs["dialogue_region"], dialogue)

@@ -1718,6 +1718,13 @@ class CalibrationPage(QWizardPage):
     def _capture_finished(self, preview: object, error: Exception | None) -> None:
         if self._calibration_cancelled:
             return
+        binding = self._capture_binding
+        if binding != self.flow.capture_binding():
+            self.restore_wizard()
+            self.status_notice.show_message(
+                "The selected game changed. Capture the reading areas again.",
+            )
+            return
         if (
             error is not None
             or not isinstance(preview, tuple)
@@ -1727,13 +1734,6 @@ class CalibrationPage(QWizardPage):
             self._capture_failed(error)
             return
         geometry, background = preview
-        binding = self._capture_binding
-        if binding != self.flow.capture_binding():
-            self.restore_wizard()
-            self.status_notice.show_message(
-                "The selected game changed. Capture the reading areas again.",
-            )
-            return
 
         def validate_selection(_areas: ReadingAreas) -> None:
             if binding != self.flow.capture_binding():

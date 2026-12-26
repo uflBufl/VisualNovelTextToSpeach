@@ -49,17 +49,17 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 second_region,
             )
             controller = AppController(first.apply(AppSettings()), profile_store=store)
-            with patch("vntts.controller.capture_live_frame") as capture:
-                controller._capture_live_frame()
+            with patch("vntts.reading.capture.capture_live_frame") as capture:
+                controller.capture.live_frame()
                 self.assertEqual(capture.call_args.kwargs["region"], first_region)
 
                 controller.settings = second.apply(AppSettings())
-                controller._capture_live_frame()
+                controller.capture.live_frame()
                 self.assertEqual(capture.call_args.kwargs["region"], second_region)
 
                 calibrated = DialogRegion(0.3, 0.3, 0.6, 0.5)
                 store.update_region(second.id, calibrated)
-                controller._capture_live_frame()
+                controller.capture.live_frame()
                 self.assertEqual(capture.call_args.kwargs["region"], calibrated)
 
     def test_environment_override_precedes_active_profile(self):
@@ -84,35 +84,35 @@ class ProfileCaptureRegionTest(unittest.TestCase):
             )
             with patch("vntts.dialog_capture.capture_dialog") as capture:
                 capture.return_value = (detected, None)
-                learned = controller._capture_live_frame()
+                learned = controller.capture.live_frame()
                 self.assertIsNotNone(learned.ocr_regions)
                 capture.return_value = (blank, None)
                 self.assertEqual(
-                    controller._capture_live_frame().ocr_regions, learned.ocr_regions
+                    controller.capture.live_frame().ocr_regions, learned.ocr_regions
                 )
 
                 controller.settings = second.apply(AppSettings())
-                self.assertIsNone(controller._capture_live_frame().ocr_regions)
+                self.assertIsNone(controller.capture.live_frame().ocr_regions)
 
                 capture.return_value = (detected, None)
-                self.assertIsNotNone(controller._capture_live_frame().ocr_regions)
+                self.assertIsNotNone(controller.capture.live_frame().ocr_regions)
                 capture.return_value = (blank, None)
                 controller.live_reader.run_id = "second-run"
-                self.assertIsNone(controller._capture_live_frame().ocr_regions)
+                self.assertIsNone(controller.capture.live_frame().ocr_regions)
 
                 capture.return_value = (detected, None)
-                self.assertIsNotNone(controller._capture_live_frame().ocr_regions)
+                self.assertIsNotNone(controller.capture.live_frame().ocr_regions)
                 capture.return_value = (blank, None)
                 calibrated = DialogRegion(0, 0.5, 1, 0.5)
                 store.update_region(second.id, calibrated)
-                self.assertIsNone(controller._capture_live_frame().ocr_regions)
+                self.assertIsNone(controller.capture.live_frame().ocr_regions)
 
                 capture.return_value = (detected, None)
-                self.assertIsNotNone(controller._capture_live_frame().ocr_regions)
+                self.assertIsNotNone(controller.capture.live_frame().ocr_regions)
                 capture.return_value = (blank, None)
                 store.update_capture_regions(second.id, calibrated, configured)
                 self.assertEqual(
-                    controller._capture_live_frame().ocr_regions, configured
+                    controller.capture.live_frame().ocr_regions, configured
                 )
 
     def test_configured_layout_is_captured_with_its_profile_and_manual_diagnostics(
@@ -133,15 +133,15 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 "Second", AppSettings(), region=DialogRegion(0, 0.5, 1, 0.5)
             )
             controller = AppController(first.apply(AppSettings()), profile_store=store)
-            with patch("vntts.controller.capture_live_frame") as capture:
-                controller._capture_live_frame()
+            with patch("vntts.reading.capture.capture_live_frame") as capture:
+                controller.capture.live_frame()
                 self.assertEqual(capture.call_args.kwargs["ocr_regions"], regions)
                 controller.settings = second.apply(AppSettings())
-                controller._capture_live_frame()
+                controller.capture.live_frame()
                 self.assertIsNone(capture.call_args.kwargs["ocr_regions"])
             controller.settings = first.apply(AppSettings())
             with patch.dict(os.environ, {"VNTTS_DIALOG_REGION": "0,0.5,1,0.5"}):
-                self.assertIsNone(controller._capture_calibration().ocr_regions)
+                self.assertIsNone(controller.capture.calibration().ocr_regions)
             with patch("vntts.dialog_capture.analyze_dialog_snapshot") as analyze:
                 from vntts.diagnostics import DiagnosticSnapshot
 
@@ -165,7 +165,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                 profile_store=GameProfileStore(Path(directory) / "profiles.json"),
             )
             with patch.dict(os.environ, {"VNTTS_DIALOG_REGION_FILE": str(path)}):
-                self.assertEqual(controller._capture_calibration().ocr_regions, regions)
+                self.assertEqual(controller.capture.calibration().ocr_regions, regions)
 
     def test_live_and_manual_captures_pin_geometry_to_one_global_revision(self):
         first_dialogue = DialogRegion(0, 0.7, 1, 0.3)
@@ -241,7 +241,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                     return_value=OCRResult("Narrator", "", 0, "dialogue", 1),
                 ),
             ):
-                for request in (controller._capture_live_frame, inspect, read_once):
+                for request in (controller.capture.live_frame, inspect, read_once):
                     with self.subTest(request=request.__name__):
                         path.write_text(original, encoding="utf-8")
                         with patch(
@@ -259,7 +259,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                             first_scene,
                         )
 
-                frame = controller._capture_live_frame()
+                frame = controller.capture.live_frame()
                 self.assertEqual(frame.capture_region, next_dialogue)
                 self.assertEqual(frame.ocr_regions, next_split)
                 self.assertEqual(
@@ -270,7 +270,7 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                     discover_text_layouts=False
                 )
                 self.assertEqual(
-                    controller._capture_live_frame().ocr_regions, next_split
+                    controller.capture.live_frame().ocr_regions, next_split
                 )
                 worker.detect.assert_not_called()
 
@@ -293,9 +293,9 @@ class ProfileCaptureRegionTest(unittest.TestCase):
                     os.environ,
                     {"VNTTS_DIALOG_REGION_FILE": str(path), "VNTTS_DIALOG_REGION": ""},
                 ),
-                patch("vntts.controller.capture_live_frame") as capture,
+                patch("vntts.reading.capture.capture_live_frame") as capture,
             ):
-                controller._capture_live_frame()
+                controller.capture.live_frame()
             self.assertIs(capture.call_args.args[1], second)
             self.assertEqual(capture.call_args.kwargs["region"], region)
             self.assertIsNone(capture.call_args.kwargs["ocr_regions"])

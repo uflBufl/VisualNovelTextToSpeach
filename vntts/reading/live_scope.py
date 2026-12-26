@@ -11,6 +11,7 @@ from uuid import uuid4
 from vntts.capture.screenshot import ScreenCaptureError
 from vntts.dialog import is_empty
 from vntts.ocr.timeout import OCRPreviewCancelled
+from vntts.reading.capture import observed_window
 from vntts.reading.dialogue import StoryMatchingCancelled
 from vntts.reading.snapshot import SnapshotSource, read_scope_snapshot
 from vntts.reading_diagnostics import record_diagnostic_event
@@ -116,9 +117,7 @@ class _ScopeRequest:
         )
 
     def _window(self) -> object | None:
-        if self.source.settings.capture_mode == "window":
-            return getattr(self.source.target, "last_window", None)
-        return None
+        return observed_window(self.source.settings, self.source.target)
 
     def _target_changed(self) -> bool:
         app = self.app
@@ -152,7 +151,7 @@ class _ScopeRequest:
         if refusal is None:
             mode = self.source.settings.capture_mode
             if mode == "screen":
-                if not app._is_live_capture_available():
+                if not app.capture.available():
                     refusal = "capture-target-unavailable"
             elif mode != "window" or target is None:
                 refusal = "capture-target-unavailable"

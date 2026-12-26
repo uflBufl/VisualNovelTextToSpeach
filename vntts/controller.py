@@ -16,14 +16,8 @@ from vntts.audio.playback import (
     ReplayAudio,
     spoken_text_for_backend,
 )
-from vntts.capture.screenshot import get_screenshot_directory
-from vntts.capture.targets import (
-    DisplayCaptureTarget,
-    WindowCaptureTarget,
-    capture_target_binding,
-)
+from vntts.capture.targets import WindowCaptureTarget
 from vntts.capture.window import (
-    WindowCaptureUnavailableError,
     WindowGeometry,
     WindowInfo,
 )
@@ -34,8 +28,6 @@ from vntts.controller_components import (
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    DialogLayoutSession,
-    capture_live_frame,
     report_runtime_error,
 )
 from vntts.games.reverse1999.advance import advance_for_layout
@@ -43,30 +35,21 @@ from vntts.games.reverse1999.anecdote_reading import AnecdoteReading
 from vntts.history import DialogueHistory
 from vntts.history_playback import HistoryAudioPlayer
 from vntts.model_assets import ModelAssetManager
-from vntts.numeric_values import optional_finite_number
 from vntts.ocr.corrections import OCRCorrectionStore
-from vntts.ocr.regions import (
-    CaptureRegionNeedsCalibration,
-    DialogRegion,
-    OCRRegions,
-)
+from vntts.ocr.regions import DialogRegion
 from vntts.ocr.result import OCRResult
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.prepared_audio.store import PreparedAudioStore
-from vntts.profiles import (
-    GameProfileStore,
-    resolve_capture_calibration,
-    resolve_story_region,
-)
+from vntts.profiles import GameProfileStore
 from vntts.reading.advance.request import AutoAdvanceAttempt
 from vntts.reading.announcements import ReadingSpeakerAnnouncements
-from vntts.reading.areas import CaptureCalibration
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_diagnostics import ReadingAudioDiagnostics
 from vntts.reading.audio_routes import AudioRouteTrace
 from vntts.reading.audio_routing import ReadingAudioRouting
 from vntts.reading.auto_advance import DialogueAdvancer
 from vntts.reading.auto_advance_policy import auto_advance_allowed
+from vntts.reading.capture import CaptureTarget, ReadingCapture
 from vntts.reading.commands import LiveSessionCommands, ReadingCommandTarget
 from vntts.reading.commands import create_live_toggle as create_live_toggle
 from vntts.reading.content.discovery import discover_prepared_audio
@@ -83,9 +66,7 @@ from vntts.reading.live_ocr.contracts import (
     SilentDialogRoute,
 )
 from vntts.reading.live_scope import PreparedLiveScope, prepare_live_scope
-from vntts.reading.matching.matcher import (
-    DialogueMatcher,
-)
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.ocr_runtime import ReadingOCR
 from vntts.reading.one_shot import DialogReadScheduler
 from vntts.reading.one_shot import (
@@ -97,9 +78,7 @@ from vntts.reading.recognition import StoryRecognition
 from vntts.reading.runtime_settings import ReadingRuntimeSettings
 from vntts.reading.scene import ReadingScene
 from vntts.reading.sequence.contracts import SequencePlan
-from vntts.reading.sequence.cursor import (
-    load_live_sequence_plan,
-)
+from vntts.reading.sequence.cursor import load_live_sequence_plan
 from vntts.reading.sequence.navigation import ReadingNavigation
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,
@@ -122,10 +101,7 @@ from vntts.runtime_config import (
     initialize_voice_registry,
     initialize_voice_router,
 )
-from vntts.settings import (
-    AppSettings,
-    capture_target_identity,
-)
+from vntts.settings import AppSettings
 from vntts.speech.backends.coqui.engine import TTSEngine
 from vntts.speech.contracts import SpeechBackend
 from vntts.speech.worker.factories import (
@@ -170,11 +146,6 @@ class _Executor(Protocol):
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None: ...
 
 
-class _CaptureTarget(Protocol):
-    def get_geometry(self) -> WindowGeometry | None: ...
-    def is_focused(self) -> bool: ...
-
-
 class _SpeechBackpressure(Protocol):
     def observe_playback(self, *, underflowed: bool) -> tuple[int, bool]: ...
     def reset(self) -> int: ...
@@ -188,7 +159,7 @@ def _is_typed_playback_backend(value: object) -> TypeGuard[TypedPlaybackBackend]
 
 class AppController:
     settings: AppSettings
-    capture_target: _CaptureTarget | None
+    capture_target: CaptureTarget | None = None
     capture_executor: _Executor | None
     ocr_executor: _Executor | None
     speech_executor: _Executor | None
@@ -224,7 +195,7 @@ class AppController:
         unknown_speaker_handler: Callable[[str], object] | None = None,
         error_handler: Callable[[Exception], object] = report_runtime_error,
         capture_target_factory: Callable[
-            [str | None], _CaptureTarget
+            [str | None], CaptureTarget
         ] = WindowCaptureTarget,
         model_asset_manager_factory: Callable[
             [], ModelAssetManager
@@ -269,8 +240,6 @@ class AppController:
             self, prepared_audio_store, prepared_audio_discovery_factory
         )
         self.capture_target_factory = capture_target_factory
-        self.selected_game_window: WindowInfo | None = None
-        self._selected_capture_target: WindowCaptureTarget | None = None
         self.model_assets = model_asset_manager_factory()
         self.chatterbox_backend_factory = chatterbox_backend_factory
         self.moss_backend_factory = moss_backend_factory
@@ -340,8 +309,8 @@ class AppController:
         self.navigation = ReadingNavigation(self)
         self.reading_feedback = ReadingFeedback(self)
         self.navigation.load_plan()
-        self.capture_target = self._create_capture_target()
-        self.live_dialog_layout = DialogLayoutSession()
+        self.capture = ReadingCapture(self)
+        self.capture_target = self.capture.create_target()
         self.anecdotes = AnecdoteReading(self)
         self.scene = ReadingScene(self)
         self.ocr = ReadingOCR(self)
@@ -467,7 +436,7 @@ class AppController:
         reader = self.live_reader
         if reader is not None:
             reader.workers.request_stop()
-        self._close_capture_source()
+        self.capture.close()
 
     def apply_settings(
         self,
@@ -609,7 +578,7 @@ class AppController:
         )
 
     def get_capture_geometry(self) -> WindowGeometry | None:
-        return self.diagnostic_tools.capture_geometry()
+        return self.capture.geometry()
 
     def get_latest_diagnostic(self) -> DiagnosticSnapshot | None:
         return self.diagnostics.latest()
@@ -707,101 +676,20 @@ class AppController:
             self.correction_store = store
             self.correction_dictionary = corrections
 
-    def _create_capture_target(self) -> _CaptureTarget | None:
-        if self.settings.capture_mode != "window":
-            self.selected_game_window = None
-            self._selected_capture_target = None
-            return DisplayCaptureTarget()
-        selected = self.selected_game_window
-        if selected is not None:
-            if self._selected_window_matches_title(self.settings.game_window_title):
-                return self.window_capture_target(self.settings.game_window_title)
-            self.selected_game_window = None
-            self._selected_capture_target = None
-        return self.capture_target_factory(self.settings.game_window_title)
+    @property
+    def selected_game_window(self) -> WindowInfo | None:
+        return self.capture.selected_window
 
     def window_capture_target(self, title: str | None) -> WindowCaptureTarget:
-        selected = self.selected_game_window
-        if selected is None or not self._selected_window_matches_title(title):
-            return WindowCaptureTarget(title)
-        if self._selected_capture_target is None:
-            target = self.capture_target_factory(title)
-            if not isinstance(target, WindowCaptureTarget):
-                raise WindowCaptureUnavailableError(
-                    "This capture backend cannot bind the selected game window"
-                )
-            target.bind_window(selected)
-            self._selected_capture_target = target
-        return self._selected_capture_target
-
-    def _selected_window_matches_title(self, title: str | None) -> bool:
-        selected = self.selected_game_window
-        if selected is None:
-            return False
-        expected = (title or "").strip().casefold()
-        if selected.title.strip().casefold() == expected:
-            return True
-        target = self._selected_capture_target
-        return (
-            target is not None
-            and target.selected_window == selected
-            and target.window_title.casefold() == expected
-        )
+        return self.capture.window_target(title)
 
     def select_game_window(
         self, window: WindowInfo, *, bind_current: bool = False
     ) -> None:
-        self.selected_game_window = window
-        self._selected_capture_target = None
-        target = self.capture_target
-        if (
-            bind_current
-            and isinstance(target, WindowCaptureTarget)
-            and target.window_title.casefold() == window.title.strip().casefold()
-        ):
-            # A completed setup preview already built the reader with this target.
-            target.bind_window(window)
-            self._selected_capture_target = target
+        self.capture.select_window(window, bind_current=bind_current)
 
     def check_reading_window(self, title: str | None, *, retry: bool = False) -> None:
-        """Validate the selected window and refresh its owner only on explicit retry."""
-        use_runtime_target = (
-            self.settings.capture_mode == "window"
-            and (self.settings.game_window_title or "").strip().casefold()
-            == (title or "").strip().casefold()
-        )
-        if use_runtime_target and (
-            self.is_live_running or self.is_one_shot_read_running
-        ):
-            if self.capture_target is not None:
-                self.capture_target.get_geometry()
-            return
-        target: _CaptureTarget | None
-        if self._selected_window_matches_title(title):
-            target = self.window_capture_target(title)
-        else:
-            target = (
-                self.capture_target
-                if use_runtime_target
-                else self.capture_target_factory(title)
-            )
-        if isinstance(target, WindowCaptureTarget):
-            if retry:
-                target.retry_geometry()
-            else:
-                target.get_geometry()
-            if target.selected_window is not None:
-                self.selected_game_window = target.selected_window
-                self._selected_capture_target = target
-        elif target is not None:
-            target.get_geometry()
-        if use_runtime_target and target is not self.capture_target:
-            self._close_capture_source()
-            self.capture_target = target
-
-    def _close_capture_source(self) -> None:
-        if isinstance(self.capture_target, DisplayCaptureTarget):
-            self.capture_target.close()
+        self.capture.check_window(title, retry=retry)
 
     def preview_story_area(
         self,
@@ -817,152 +705,16 @@ class AppController:
         read_screen_pages: bool | None = None,
     ) -> OCRResult:
         """Test a frozen image without changing saved permission or reading state."""
-        request = self.scene.begin(cancel_event, source_only=True)
-        settings = request.settings
-        if not story_region.contains(dialogue_region):
-            raise ValueError("The scene area must contain the dialogue box")
-        minimum = optional_finite_number(
-            settings.ocr_minimum_confidence
-            if minimum_confidence is None
-            else minimum_confidence
-        )
-        if minimum is None or not 0 <= minimum <= 100:
-            raise ValueError("OCR minimum confidence must be between 0 and 100")
-        pages = (
-            settings.read_screen_pages
-            if read_screen_pages is None
-            else read_screen_pages
-        )
-        if pages:
-            # The whole scene is eligible, including text over the dialogue box.
-            frame = CapturedDialogFrame(
-                image,
-                0,
-                canonical_image=image,
-                layout_kind="page",
-                navigation_allowed=False,
-            )
-        else:
-            frame = CapturedDialogFrame(
-                dialogue_region.crop(image),
-                0,
-                ocr_regions=self._preview_split(settings, target, dialogue_region),
-                canonical_image=image,
-                capture_region=dialogue_region,
-            )
-        return self.scene.preview(
-            frame,
+        return self.capture.preview_story_area(
+            image,
             story_region,
-            minimum,
-            request,
-            detect_anecdotes=settings.detect_anecdotes
-            if detect_anecdotes is None
-            else detect_anecdotes,
-            read_map_content=settings.read_map_content
-            if read_map_content is None
-            else read_map_content,
-            read_screen_pages=pages,
-        )
-
-    def _capture_live_frame(self) -> object:
-        request = self.scene.begin()
-        calibration = self._capture_calibration(
-            settings=request.settings, target=request.target
-        )
-        frame = capture_live_frame(
-            get_screenshot_directory(request.settings),
-            request.target,
-            region=calibration.dialogue,
-            ocr_regions=calibration.ocr_regions,
-            run_id=getattr(request.reader, "run_id", None),
-            provenance_handler=self._record_capture_provenance,
-            layout_session=self.live_dialog_layout,
-            layout_context=(request.settings.active_profile_id, calibration),
-        )
-        return self.scene.live(frame, calibration, request)
-
-    def _record_capture_provenance(self, provenance: object) -> None:
-        from vntts.capture.provenance import CaptureProvenance
-
-        if not isinstance(provenance, CaptureProvenance):
-            return
-        reader = self.live_reader
-        health = (
-            reader.pipeline.ocr.snapshot()
-            if isinstance(reader, LiveDialogReader)
-            else {}
-        )
-        details = {
-            key: value
-            for key, value in provenance.as_dict().items()
-            if key not in {"requested_window_title", "window_title", "session_id"}
-        }
-        details["capture_session_id"] = provenance.session_id
-        details.update(health)
-        self.pipeline_event_handler(
-            "capture",
-            max(1, reader.active_generation if reader else 1),
-            provenance.completed_monotonic,
-            **details,
-        )
-
-    def _story_region(self) -> DialogRegion | None:
-        return resolve_story_region(self.settings, self.profile_store)
-
-    def _capture_calibration(
-        self,
-        *,
-        settings: AppSettings | None = None,
-        target: object | None = None,
-        include_scene: bool | None = None,
-    ) -> CaptureCalibration:
-        settings = self.settings if settings is None else settings
-        binding = settings.capture_mode, settings.game_window_title
-        actual = capture_target_binding(target)
-        if actual is not None and capture_target_identity(
-            *actual
-        ) != capture_target_identity(*binding):
-            binding = actual
-        return resolve_capture_calibration(
-            settings,
-            self.profile_store,
-            include_scene=include_scene,
-            target_binding=binding,
-        )
-
-    def _preview_split(
-        self, settings: AppSettings, target: object | None, region: DialogRegion
-    ) -> OCRRegions | None:
-        if target is not None and not self._preview_matches_capture_target(
-            settings, target
-        ):
-            return None
-        try:
-            calibration = self._capture_calibration(
-                settings=settings, target=target, include_scene=False
-            )
-        except CaptureRegionNeedsCalibration:
-            # A draft can replace obsolete coordinates.
-            return None
-        return calibration.ocr_regions if calibration.dialogue == region else None
-
-    def _preview_matches_capture_target(
-        self, settings: AppSettings, target: object
-    ) -> bool:
-        binding = capture_target_binding(target)
-        if binding is None or capture_target_identity(
-            *binding
-        ) != capture_target_identity(settings.capture_mode, settings.game_window_title):
-            return False
-        current = self.capture_target
-        if not isinstance(target, WindowCaptureTarget) or target is current:
-            return True
-        saved = self.selected_game_window
-        if isinstance(current, WindowCaptureTarget):
-            saved = current.selected_window or current.last_window or saved
-        draft = target.selected_window or target.last_window
-        return (
-            saved is not None and draft is not None and saved.identity == draft.identity
+            dialogue_region,
+            cancel_event,
+            target=target,
+            minimum_confidence=minimum_confidence,
+            detect_anecdotes=detect_anecdotes,
+            read_map_content=read_map_content,
+            read_screen_pages=read_screen_pages,
         )
 
     def _speak_with_live_backend(
@@ -1165,20 +917,6 @@ class AppController:
     def _resolve_voice_label(self, character: str) -> str:
         return str(resolve_voice_label(self.voice_router, character))
 
-    def _is_game_focused(self) -> bool:
-        return (
-            self.settings.capture_mode == "window"
-            and self.capture_target is not None
-            and self.capture_target.is_focused()
-        )
-
-    def _is_live_capture_available(self) -> bool:
-        if self.settings.capture_mode == "screen":
-            return isinstance(
-                self.capture_target, DisplayCaptureTarget
-            ) and not isinstance(self.capture_target, WindowCaptureTarget)
-        return self._is_game_focused()
-
     def _auto_advance_dialog(
         self, *, focus_verified: bool = False, reports: ExitStack | None = None
     ) -> bool | AutoAdvanceAttempt:
@@ -1189,7 +927,7 @@ class AppController:
                 self.settings.live_sequence_mode,
                 read_screen_pages=self.settings.read_screen_pages,
             )
-            or (not focus_verified and not self._is_game_focused())
+            or (not focus_verified and not self.capture.is_game_focused())
         ):
             return False
         if focus_verified:

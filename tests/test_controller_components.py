@@ -9,8 +9,6 @@ from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from tests.reading.test_shutdown import create_reader
 from vntts.audio.observer import observe_playback_start, playback_started_context
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
-from vntts.capture.targets import WindowCaptureTarget
-from vntts.capture.window import WindowGeometry, WindowInfo, WindowNotFoundError
 from vntts.controller import AppController
 from vntts.controller_components import RuntimeLifecycleComponent
 from vntts.game_audio_decoder import DecoderSetupCancelled
@@ -83,147 +81,6 @@ class ControllerComponentsTest(unittest.TestCase):
         with patch("vntts.reading.ocr_runtime.open_ocr_worker"):
             self.assertFalse(controller.start())
         self.assertEqual(errors, [error])
-
-    def test_screen_runtime_captures_without_focus_and_never_auto_advances(self):
-        factory = Mock()
-        controller = AppController(
-            AppSettings(capture_mode="screen", auto_advance_enabled=True),
-        )
-        controller.live_reader_factory = factory
-        controller.thread_pool_executor_factory = Mock()
-        lifecycle = RuntimeLifecycleComponent(controller)
-        with (
-            patch.object(controller.ocr, "configure_native"),
-            patch.object(
-                controller,
-                "_is_game_focused",
-                side_effect=AssertionError("Window focus"),
-            ),
-        ):
-            lifecycle._construct_live_runtime()
-            self.assertTrue(factory.call_args.kwargs["focus_probe"]())
-        self.assertIsNone(factory.call_args.kwargs["auto_advance"])
-        self.assertFalse(controller._is_game_focused())
-        self.assertFalse(controller._auto_advance_dialog())
-        controller.settings = controller.settings.updated(capture_mode="window")
-        with patch.object(controller, "_is_game_focused", return_value=False) as focus:
-            self.assertFalse(factory.call_args.kwargs["focus_probe"]())
-        focus.assert_called_once_with()
-
-    def test_explicit_window_binding_survives_runtime_reconfiguration_until_reselected(
-        self,
-    ):
-        selected = WindowInfo(100, "Game", 42)
-        backend = Mock()
-        backend.get_window.return_value = selected
-        backend.get_client_geometry.return_value = WindowGeometry(0, 0, 1280, 720)
-        controller = AppController(
-            AppSettings(capture_mode="window", game_window_title="Game"),
-            capture_target_factory=lambda title: WindowCaptureTarget(title, backend),
-        )
-        self.addCleanup(controller.shutdown)
-        controller.select_game_window(selected)
-        controller.apply_settings(controller.settings)
-        bound = controller.capture_target
-        self.assertEqual(bound.get_geometry().width, 1280)
-        controller.apply_settings(controller.settings.updated(output_volume_percent=25))
-        self.assertIs(controller.capture_target, bound)
-        self.assertIs(controller.window_capture_target("Game"), bound)
-        controller.shutdown()
-        controller.apply_settings(
-            controller.settings.updated(live_sequence_mode="audio-manual")
-        )
-        self.assertIs(controller.capture_target, bound)
-        replacement = WindowInfo(200, "Game", 84)
-        backend.get_window.return_value = replacement
-        controller.select_game_window(replacement)
-        controller.apply_settings(controller.settings)
-        self.assertIsNot(controller.capture_target, bound)
-        self.assertEqual(controller.capture_target.get_geometry().width, 1280)
-        backend.get_client_geometry.assert_called_with(replacement.handle)
-        controller.apply_settings(controller.settings.updated(capture_mode="screen"))
-        self.assertIsNone(controller.selected_game_window)
-
-    def test_committing_setup_rebinds_the_target_already_used_by_the_reader(self):
-        first, second = (WindowInfo(handle, "Game", 42) for handle in (10, 20))
-        controller = AppController(
-            AppSettings(capture_mode="window", game_window_title="Game"),
-            capture_target_factory=lambda title: WindowCaptureTarget(title, Mock()),
-        )
-        self.addCleanup(controller.shutdown)
-        reader_target = controller.capture_target
-        reader_target.bind_window(first)
-        controller.select_game_window(second, bind_current=True)
-
-        self.assertIs(controller.window_capture_target("Game"), reader_target)
-        self.assertEqual(reader_target.selected_window, second)
-
-    def test_explicit_retry_refreshes_runtime_and_cached_binding_after_reopen(self):
-        for explicit_selection in (False, True):
-            with self.subTest(explicit_selection=explicit_selection):
-                title = "Game" if explicit_selection else "Game - Story"
-                original = WindowInfo(100, title, 42)
-                reopened = WindowInfo(200, title, 84)
-                backend = Mock()
-                backend.list_windows.return_value = [original]
-                backend.get_window.return_value = original
-                backend.get_client_geometry.return_value = WindowGeometry(
-                    0, 0, 1280, 720
-                )
-                controller = AppController(
-                    AppSettings(capture_mode="window", game_window_title="Game"),
-                    capture_target_factory=lambda title: WindowCaptureTarget(
-                        title, backend
-                    ),
-                )
-                self.addCleanup(controller.shutdown)
-                if explicit_selection:
-                    controller.select_game_window(original)
-                controller.check_reading_window("Game")
-                runtime_target = controller.capture_target
-                backend.get_window.side_effect = lambda handle: (
-                    reopened if handle == reopened.handle else None
-                )
-                backend.list_windows.return_value = [reopened]
-
-                with (
-                    patch.object(controller, "live_reader", Mock(is_running=True)),
-                    self.assertRaises(WindowNotFoundError),
-                ):
-                    controller.check_reading_window("Game", retry=True)
-                with self.assertRaises(WindowNotFoundError):
-                    controller.check_reading_window("Game")
-                controller.check_reading_window("Game", retry=True)
-
-                self.assertIs(controller.capture_target, runtime_target)
-                self.assertEqual(controller.selected_game_window, reopened)
-                self.assertIs(controller.window_capture_target("Game"), runtime_target)
-                self.assertIs(controller._create_capture_target(), runtime_target)
-                controller.capture_target.get_geometry()
-                backend.get_client_geometry.assert_called_with(reopened.handle)
-
-    def test_explicit_start_honors_reselection_before_runtime_settings_are_applied(
-        self,
-    ):
-        selected = WindowInfo(200, "Game", 84)
-        backend = Mock()
-        backend.get_window.return_value = selected
-        controller = AppController(
-            AppSettings(capture_mode="window", game_window_title="Game"),
-            capture_target_factory=lambda title: WindowCaptureTarget(title, backend),
-        )
-        self.addCleanup(controller.shutdown)
-        previous = controller.capture_target
-        controller.select_game_window(selected)
-
-        with patch.object(previous, "close") as close:
-            controller.check_reading_window("Game")
-
-        close.assert_called_once_with()
-        self.assertEqual(controller.capture_target.selected_window, selected)
-        self.assertIs(
-            controller.window_capture_target("Game"), controller.capture_target
-        )
 
     def test_history_replay_carries_actual_start_observer_into_speech_executor(self):
         controller = AppController(AppSettings())
@@ -301,8 +158,8 @@ class ControllerComponentsTest(unittest.TestCase):
                 self.assertTrue(preparing.wait(1))
                 self.assertTrue(unfocused.wait(1))
                 with patch.object(
-                    controller,
-                    "_close_capture_source",
+                    controller.capture,
+                    "close",
                     side_effect=lambda: stopped_at_close.append(
                         reader.stop_event.is_set()
                     ),

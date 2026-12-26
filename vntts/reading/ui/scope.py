@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 
 from vntts.action_icons import set_action_icon
 from vntts.async_ui import LatestTaskRunner
+from vntts.reading.capture import observed_window
 from vntts.reading.status import FINDING_CHAPTER, WAITING_FOR_WINDOW
 from vntts.support import collect_active_content_identity
 
@@ -76,9 +77,7 @@ class _ScopeRequest:
         self.window = self.current_window()
 
     def current_window(self) -> object | None:
-        if self.settings.capture_mode == "screen":
-            return None
-        return getattr(self.target, "last_window", None)
+        return observed_window(self.settings, self.target)
 
     def refusal(
         self, controller: AppController, *, check_observation: bool
@@ -203,7 +202,7 @@ class LiveScopeController(QObject):
         try:
             focused = (
                 request.settings.capture_mode == "screen"
-                or self.tray.controller._is_game_focused()
+                or self.tray.controller.capture.is_game_focused()
             )
         except Exception as error:
             self._fail(request, error)

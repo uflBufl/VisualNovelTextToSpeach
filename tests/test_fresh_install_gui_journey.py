@@ -180,7 +180,7 @@ def _complete_fresh_onboarding(application, settings):
         is_live_running=False,
         voice_library=application_voice_library(),
     )
-    onboarding_controller._capture_calibration.return_value = Mock(
+    onboarding_controller.capture.calibration.return_value = Mock(
         dialogue=None, scene=None
     )
     onboarding_controller.apply_settings.return_value = True
