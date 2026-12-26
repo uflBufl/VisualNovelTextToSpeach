@@ -50,7 +50,7 @@ class LiveShutdownTest(unittest.TestCase):
                 with reader.pause_condition:
                     reader.playback_pause.set_paused(True)
                     reader.active_generation = 3
-                    reader.current_chunk = chunk = SpeechChunk(3, "Ada", "line")
+                    reader.playback.current = chunk = SpeechChunk(3, "Ada", "line")
                     reader.advance.timer = Mock()
                     reader.advance.timer.cancel.side_effect = primary
                     serial = reader.advance.timer_serial
@@ -58,7 +58,7 @@ class LiveShutdownTest(unittest.TestCase):
                 def paused_playback():
                     with reader.pause_condition:
                         waiting.set()
-                        return reader.wait_until_playable(chunk)
+                        return reader.playback.wait_until_playable(chunk)
 
                 playback = executor.submit(paused_playback)
                 self.assertTrue(waiting.wait(1))
@@ -122,7 +122,7 @@ class LiveShutdownTest(unittest.TestCase):
             def paused_playback():
                 with reader.pause_condition:
                     waiting.set()
-                    return reader.wait_until_playable(chunk)
+                    return reader.playback.wait_until_playable(chunk)
 
             reader.workers.ocr_future = executor.submit(paused_playback)
             try:
@@ -149,8 +149,8 @@ class LiveShutdownTest(unittest.TestCase):
                 reader.workers.ocr_executor.submit.return_value = Future()
                 self.assertTrue(reader.start())
                 chunk = SpeechChunk(reader.active_generation, "Ada", "line")
-                reader.current_chunk = chunk
-                self.assertTrue(reader.record_playback_start(chunk))
+                reader.playback.current = chunk
+                self.assertTrue(reader.playback.start_output(chunk))
                 self.assertTrue(reader.toggle_pause())
                 pause = reader.playback_pause
                 interrupt.side_effect = lambda: pauses_at_interruption.append(
@@ -161,7 +161,7 @@ class LiveShutdownTest(unittest.TestCase):
                 getattr(reader, control)()
 
                 self.assertTrue(reader.emergency_stopped)
-                self.assertFalse(reader.is_playback_current(chunk))
+                self.assertFalse(reader.playback.is_allowed(chunk))
                 self.assertTrue(reader.paused)
                 self.assertTrue(pause.is_paused())
                 interrupt.assert_not_called()
@@ -176,7 +176,7 @@ class LiveShutdownTest(unittest.TestCase):
         pauses = []
         interrupt = Mock()
         reader = create_reader(interrupt_speech=interrupt)
-        reader.current_chunk = SpeechChunk(0, "Ada", "Still paused.")
+        reader.playback.current = SpeechChunk(0, "Ada", "Still paused.")
         self.assertTrue(reader.toggle_pause())
 
         def stop_device():
@@ -194,7 +194,7 @@ class LiveShutdownTest(unittest.TestCase):
         requested = Event()
         reader = create_reader(shutdown_requested=requested)
         chunk = SpeechChunk(0, "Ada", "line")
-        reader.current_chunk = chunk
+        reader.playback.current = chunk
         reader.shutdown()
         requested.clear()
 
@@ -202,7 +202,7 @@ class LiveShutdownTest(unittest.TestCase):
         self.assertFalse(reader.start())
         self.assertFalse(reader.resume_after_emergency())
         self.assertFalse(reader.enqueue("Ada", "new line"))
-        self.assertFalse(reader.wait_until_playable(chunk))
+        self.assertFalse(reader.playback.wait_until_playable(chunk))
         reader.speech.schedule([chunk])
         reader.workers.capture_executor.submit.assert_not_called()
         reader.speech_executor.submit.assert_not_called()
@@ -275,7 +275,9 @@ class LiveShutdownTest(unittest.TestCase):
                     reader.workers.capture_future = pending
                 else:
                     reader.workers.ocr_future = pending
-                reader.current_chunk = chunk = SpeechChunk(0, "Ada", "Still playing.")
+                reader.playback.current = chunk = SpeechChunk(
+                    0, "Ada", "Still playing."
+                )
                 self.assertTrue(reader.stop())
                 with patch.object(
                     reader.workers, "wait_until_idle", side_effect=TimeoutError
@@ -285,7 +287,7 @@ class LiveShutdownTest(unittest.TestCase):
                         drain.assert_not_called()
                     else:
                         drain.assert_called_once()
-                self.assertTrue(reader.is_playback_current(chunk))
+                self.assertTrue(reader.playback.is_allowed(chunk))
                 self.assertFalse(reader.paused)
                 pending.set_result(None)
 
@@ -469,10 +471,10 @@ class LiveShutdownTest(unittest.TestCase):
 
     def test_late_generation_change_cannot_reenable_emergency_playback(self):
         reader = create_reader()
-        reader.current_chunk = chunk = SpeechChunk(3, "Ada", "line")
+        reader.playback.current = chunk = SpeechChunk(3, "Ada", "line")
         reader.active_generation = 3
         reader.emergency_stop()
 
         reader._set_generation(4)
 
-        self.assertFalse(reader.wait_until_playable(chunk))
+        self.assertFalse(reader.playback.wait_until_playable(chunk))

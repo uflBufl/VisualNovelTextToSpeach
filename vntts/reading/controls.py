@@ -174,10 +174,10 @@ class PlaybackControls:
             if (
                 (
                     chunk.generation != reader.active_generation
-                    and reader.current_chunk is not chunk
+                    and reader.playback.current is not chunk
                 )
                 or (reader.stop_event.is_set() and not chunk.one_shot)
-                or not reader.is_playback_current(chunk)
+                or not reader.playback.is_allowed_locked(chunk)
             ):
                 return False
             self._pause_locked(chunk)
@@ -208,19 +208,10 @@ class PlaybackControls:
             self.release_waiters_locked()
         return True
 
-    def forget_replaced_locked(self, chunk: SpeechChunk) -> None:
-        """A withdrawn line must not return through Repeat, even mid-admission."""
-        reader = self._reader
-        if reader.last_spoken_chunk is chunk:
-            reader.last_spoken_chunk = None
-            self.discard_interruption_locked()
-        if reader.last_completed_chunk is chunk:
-            reader.last_completed_chunk = None
-
     def repeat_last(self) -> bool:
         reader = self._reader
         with reader.state_lock:
-            chunk = reader.last_spoken_chunk
+            chunk = reader.playback.last_dispatched
             state = self.replay_state_locked()
             if chunk is None or state.interrupted is not None:
                 return False
@@ -251,7 +242,7 @@ class PlaybackControls:
     def skip_current(self) -> bool:
         reader = self._reader
         with ExitStack() as cleanup, reader.pause_condition:
-            current = reader.current_chunk
+            current = reader.playback.current
             if current is None:
                 return False
             reader.speech.cancel_locked(current, cleanup)

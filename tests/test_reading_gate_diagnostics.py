@@ -108,7 +108,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
             lambda reader: reader.playback_pause.set_paused(True),
             lambda reader: reader.request_emergency_stop(),
             lambda reader: reader.shutdown_requested.set(),
-            lambda reader: setattr(reader, "current_chunk", object()),
+            lambda reader: setattr(reader.playback, "current", object()),
             lambda reader: reader.speech.admit(SpeechChunk(3, "Ada", "Queued.")),
             lambda reader: reader.speech.futures.update(
                 {object(): SpeechChunk(3, "Ada", "Playing.")}

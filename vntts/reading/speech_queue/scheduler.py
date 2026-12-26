@@ -90,7 +90,7 @@ class LiveSpeechQueue:
         return bool(
             self._pending
             or self.futures
-            or self._reader.current_chunk
+            or self._reader.playback.current
             or self._interruptions
         )
 
@@ -115,7 +115,7 @@ class LiveSpeechQueue:
 
     def gate_details_locked(self) -> dict[str, object]:
         return {
-            "current_chunk_present": self._reader.current_chunk is not None,
+            "current_chunk_present": self._reader.playback.current is not None,
             "speech_future_count": len(self.futures) + len(self.prepared),
             "deferred_chunk_present": any(self.waiting_locked()),
         }
@@ -123,7 +123,7 @@ class LiveSpeechQueue:
     def diagnostic_context_locked(self) -> dict[str, object]:
         reader = self._reader
         chunk = (
-            reader.current_chunk
+            reader.playback.current
             or next(iter(self._pending.values()), None)
             or next(iter(self.futures.values()), self._submitting)
         )
@@ -322,7 +322,7 @@ class LiveSpeechQueue:
             for chunk in tuple(self._pending.values()):
                 if (
                     chunk.generation == generation
-                    and chunk is not reader.current_chunk
+                    and chunk is not reader.playback.current
                     and chunk.tracks_dialogue
                 ):
                     self.cancel_locked(chunk, cleanup)
@@ -343,12 +343,12 @@ class LiveSpeechQueue:
         self._pending.clear()
         self.prepared.clear()
         reader.pipeline.clear_locked()
-        if reader.current_chunk is not None:
-            self.cancelled.add(reader.current_chunk.playback_id)
+        if reader.playback.current is not None:
+            self.cancelled.add(reader.playback.current.playback_id)
         reader.pause_condition.notify_all()
         # A running preparation needs interruption even before the first sound.
         active = (
-            reader.current_chunk is not None
+            reader.playback.current is not None
             or bool(self.futures)
             or self._submitting is not None
             or reader.notices.occupies_output
@@ -493,7 +493,7 @@ class LiveSpeechQueue:
             if (
                 prepared is not None
                 and self._pending.get(chunk.playback_id) is chunk
-                and reader.is_playback_current(chunk)
+                and reader.playback.is_allowed_locked(chunk)
             ):
                 self.prepared[chunk.playback_id] = prepared
                 reader.pipeline.synthesized_locked()
@@ -517,7 +517,7 @@ class LiveSpeechQueue:
             release = (cancelled or error is not None) and self._withdraw_locked(chunk)
         try:
             # A playback-end notification must see only the remaining queue.
-            reader.finish_playback(chunk)
+            reader.playback.finish_output(chunk)
             self._report_result(chunk, release, error)
         finally:
             self.dispatch()

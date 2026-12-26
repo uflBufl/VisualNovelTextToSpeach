@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from tests.pocket_model_fixtures import pocket_model_readiness
+from tests.reading import test_live as live_tests
 from tests.test_main import RecordingAnnouncementBackend
 from vntts.audio.observer import playback_started_context
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, ReplayAudio
@@ -34,7 +35,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
             dialog_handler=Mock(),
         )
         self.controller.live_reader = Mock(run_id="live-run", max_speech_jobs=2)
-        self.controller.live_reader.wait_until_playable.return_value = True
+        self.controller.live_reader.playback.wait_until_playable.return_value = True
         self.backend = RecordingAnnouncementBackend()
         self.controller.speech_backend = self.backend
         self.controller.voice_router = Mock(
@@ -167,10 +168,106 @@ class LiveDialogueHistoryTest(unittest.TestCase):
                 self.play(resumed)
                 self.assertEqual(self.texts(), ["First sentence. Second sentence."])
 
+    def test_delayed_onset_and_end_of_skipped_line_cannot_replace_new_dialogue(self):
+        delayed = []
+        transitions = []
+
+        def play(prepared, *, playback_guard):
+            notify = playback_started_context.get()
+            self.assertTrue(playback_guard())
+            if not delayed:
+                delayed.append((reader.playback.current, notify))
+                reader.toggle_pause()
+                self.assertTrue(reader.skip_current())
+                self.assertFalse(playback_guard())
+                return PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
+
+            notify()
+            before = reader.runtime_control_snapshot()
+            self.assertTrue(before["speaking"])
+            self.assertEqual(before["speaking_text"], "Next.")
+            old, late_start = delayed[0]
+            late_start()
+            reader.playback.set_audio(old, "Old route", "Old voice")
+            reader.playback.finish_output(old)
+            self.assertEqual(reader.runtime_control_snapshot(), before)
+            return PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0)
+
+        def changed():
+            self.assertFalse(reader.state_lock._is_owned())
+            transitions.append(reader.runtime_control_snapshot()["speaking"])
+
+        self.backend.play_prepared = play
+        reader = self.controller.live_reader = (
+            live_tests.LiveDialogReaderTest().create_reader(
+                prepare_chunk=lambda chunk: self.backend.prepare_playback(
+                    chunk.character, chunk.text
+                ),
+                play_prepared=self.controller.dialogue_playback.play,
+                playback_state_changed=changed,
+            )
+        )
+        reader.enqueue("Ada", "Skipped.")
+        self.assertTrue(reader.paused)
+        self.assertEqual(self.texts(), [])
+        reader.enqueue("Ada", "Next.")
+        reader.toggle_pause()
+
+        reader.report_error.assert_not_called()
+        self.assertEqual(self.texts(), ["Next."])
+        self.assertEqual(transitions, [True, False])
+        self.assertEqual(reader.playback.last_completed.text, "Next.")
+
     def test_stale_playback_without_audio_does_not_enter_history(self):
-        self.controller.live_reader.is_playback_current.return_value = False
+        self.controller.live_reader.playback.is_allowed.return_value = False
         self.assertFalse(self.play(SpeechChunk(1, "Ada", "Stale line.", ordinal=1)))
         self.assertEqual(self.texts(), [])
+
+    def test_announcement_onset_belongs_only_to_its_own_output(self):
+        self.controller.settings = self.controller.settings.updated(
+            speaker_announcement_mode="all-speakers"
+        )
+        for delayed in (False, True):
+            with self.subTest(delayed=delayed):
+                self.controller.speaker_announcements.reset_speaker()
+                self.controller.history = DialogueHistory()
+                announcement = []
+                spoken = []
+
+                def play(prepared, *, playback_guard):
+                    self.assertTrue(playback_guard())
+                    notify = playback_started_context.get()
+                    if prepared.payload.character == "Narrator":
+                        announcement.append(notify)
+                        if not delayed:
+                            notify()
+                    else:
+                        notify()
+                        if delayed:
+                            announcement[0]()
+                        self.assertEqual(
+                            reader.runtime_control_snapshot()["speaking_text"], "Hello."
+                        )
+                    return PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0)
+
+                def changed():
+                    state = reader.runtime_control_snapshot()
+                    if state["speaking"]:
+                        spoken.append(state["speaking_text"])
+
+                self.backend.play_prepared = play
+                reader = live_tests.LiveDialogReaderTest().create_reader(
+                    prepare_chunk=self.controller.audio_routing.prepare_chunk,
+                    play_prepared=self.controller.dialogue_playback.play,
+                    playback_state_changed=changed,
+                )
+                self.controller.live_reader = reader
+                reader.enqueue("Ada", "Hello.")
+
+                reader.report_error.assert_not_called()
+                self.assertEqual(len(announcement), 1)
+                self.assertEqual(spoken, ["Hello."] if delayed else ["Ada.", "Hello."])
+                self.assertEqual(self.texts(), ["Hello."])
 
     def test_speaker_announcement_without_dialogue_audio_does_not_enter_history(self):
         self.controller.settings = self.controller.settings.updated(

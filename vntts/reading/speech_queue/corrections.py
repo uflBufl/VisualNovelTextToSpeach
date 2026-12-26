@@ -48,7 +48,7 @@ class SpeechCorrections:
                 or chunk.generation == self._admitted_generation
                 or chunk.generation in reader.speech.sealed
                 or reader.speech.accepted.get(chunk.playback_id) is not chunk
-                or not reader.is_playback_current(chunk)
+                or not reader.playback.is_allowed_locked(chunk)
                 or reader.stop_event.is_set()
             ):
                 return False
@@ -59,9 +59,7 @@ class SpeechCorrections:
         """Dialogue and its speaker announcement share this admission."""
         reader = self._reader
         with reader.state_lock:
-            if reader.current_chunk is not chunk or not reader.is_playback_current(
-                chunk
-            ):
+            if not reader.playback.owns_output_locked(chunk):
                 return False
             # Older queued audio can still play while a new line is eligible.
             if not chunk.screen_page and chunk.generation == reader.active_generation:
@@ -93,7 +91,7 @@ class SpeechCorrections:
             and candidate.character == character
             and candidate.text == committed_text
         ):
-            reader.controls.forget_replaced_locked(candidate)
+            reader.playback.forget_replaced_locked(candidate)
             queue.cancel_locked(candidate, cleanup)
             return Correction.REPLACE
         if queue.has_pending_raw_locked(generation, character, committed_text):

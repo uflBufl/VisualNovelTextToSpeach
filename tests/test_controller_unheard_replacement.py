@@ -96,7 +96,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     if reason == "replaced":
                         controller.live_reader = Mock()
                     elif reason == "stopped":
-                        controller.live_reader.is_playback_current.return_value = False
+                        controller.live_reader.playback.is_allowed.return_value = False
                     else:
                         controller.shutdown_requested.set()
                     return route

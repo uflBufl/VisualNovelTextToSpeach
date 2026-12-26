@@ -3875,7 +3875,7 @@ class MainTest(unittest.TestCase):
                 cursor = controller.navigation.cursor
                 cursor.anchor_event("event-1")
                 cursor.begin_playback()
-                reader.current_chunk = SpeechChunk(
+                reader.playback.current = SpeechChunk(
                     4, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
                 )
                 if control == "clear":
@@ -4017,7 +4017,9 @@ class MainTest(unittest.TestCase):
         self.assertEqual(details["ocr_confidence"], 10)
         self.assertEqual(details["minimum_confidence"], 60)
         self.assertEqual(details["run_id"], reader.run_id)
-        self.assertEqual(details["playback_id"], reader.last_spoken_chunk.playback_id)
+        self.assertEqual(
+            details["playback_id"], reader.playback.last_dispatched.playback_id
+        )
         self.assertNotIn("noise", repr(details))
 
     def test_nonsequence_uncertainty_retains_admitted_audio_and_recovery_deduplicates(
@@ -4077,7 +4079,7 @@ class MainTest(unittest.TestCase):
             controller._ocr_uncertain(
                 OCRResult("Narrator", "more noise", 10, "test", 1), 60
             )
-            self.assertTrue(reader.wait_until_playable(chunk))
+            self.assertTrue(reader.playback.wait_until_playable(chunk))
             played.append(audio)
 
         reader.play_prepared = play
@@ -4143,7 +4145,7 @@ class MainTest(unittest.TestCase):
                 reader.enqueue("Alice", "Trusted line.")
                 speech.run_next()
                 pending, _, (chunk, _) = playback.jobs[0]
-                reader.current_chunk = chunk
+                reader.playback.current = chunk
                 if control == "skip":
                     reader.skip_current()
                 elif control == "clear":
@@ -4156,7 +4158,7 @@ class MainTest(unittest.TestCase):
                     OCRResult("Narrator", "noise", 10, "test", 1), 60
                 )
                 self.assertEqual(
-                    reader.wait_until_playable(chunk), control == "replacement"
+                    reader.playback.wait_until_playable(chunk), control == "replacement"
                 )
                 playback.run_next()
                 self.assertEqual(
@@ -4636,7 +4638,7 @@ class MainTest(unittest.TestCase):
         )
         reader.active_generation = 1
         chunk = reader.speech.admit(chunk)
-        reader.current_chunk = chunk
+        reader.playback.current = chunk
         route = SourceAudioRoute(
             PreparedSourceAudioPassThrough(
                 lines[0].line_id, text_sha256(lines[0].text), completion_seconds=1.0
@@ -4660,7 +4662,7 @@ class MainTest(unittest.TestCase):
             self.assertEqual(len(controller.navigation.playback_leases), 1)
             self.assertEqual(controller.navigation.terminal_routes, {})
             self.assertFalse(controller.navigation.cursor.can_auto_advance)
-            self.assertIs(reader.current_chunk, chunk)
+            self.assertIs(reader.playback.current, chunk)
             self.assertNotIn(chunk.playback_id, reader.speech.completed)
             reader.toggle_pause()
             return True
@@ -4669,7 +4671,7 @@ class MainTest(unittest.TestCase):
             patch.object(
                 controller.dialogue_playback, "dispatch", side_effect=dispatch
             ),
-            patch.object(reader, "wait_until_playable", side_effect=resume),
+            patch.object(reader.playback, "wait_until_playable", side_effect=resume),
         ):
             self.assertTrue(controller.dialogue_playback.play(chunk, route))
         self.assertFalse(controller.navigation.playback_leases)
@@ -4684,7 +4686,7 @@ class MainTest(unittest.TestCase):
         chunk = reader.speech.admit(
             SpeechChunk(1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id)
         )
-        reader.current_chunk = chunk
+        reader.playback.current = chunk
         announcement = LiveTTSRoute(
             PreparedPlayback("announcement", None, None, None, "live:test"),
             stub_route_trace("live-accessibility-announcement"),
@@ -4702,19 +4704,19 @@ class MainTest(unittest.TestCase):
             return PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0, audio_source="live")
 
         controller.speech_backend = SimpleNamespace(play_prepared=play)
-        wait = reader.wait_until_playable
+        wait = reader.playback.wait_until_playable
 
         def resume(completing):
             if reader.paused:
                 self.assertEqual(played, ["announcement"])
                 self.assertEqual(len(controller.navigation.playback_leases), 1)
                 self.assertEqual(controller.navigation.terminal_routes, {})
-                self.assertIs(reader.current_chunk, chunk)
+                self.assertIs(reader.playback.current, chunk)
                 self.assertFalse(controller.navigation.cursor.can_auto_advance)
                 reader.toggle_pause()
             return wait(completing)
 
-        with patch.object(reader, "wait_until_playable", side_effect=resume):
+        with patch.object(reader.playback, "wait_until_playable", side_effect=resume):
             self.assertTrue(
                 controller.dialogue_playback.play(
                     chunk,
@@ -5829,7 +5831,7 @@ class MainTest(unittest.TestCase):
         )
         controller.speech_backend = backend
         reader = Mock()
-        reader.is_playback_current.return_value = True
+        reader.playback.is_allowed.return_value = True
         controller.live_reader = reader
         chunk = SpeechChunk(
             1, line.speaker, line.text, line_id=line.line_id, first_observed_at=10.0
@@ -5838,7 +5840,7 @@ class MainTest(unittest.TestCase):
         def materialize(prepared, *, cancellation):
             self.assertIs(prepared, pending)
             self.assertFalse(cancellation())
-            reader.is_playback_current.return_value = False
+            reader.playback.is_allowed.return_value = False
             self.assertTrue(cancellation())
             return materialized
 
@@ -5849,7 +5851,7 @@ class MainTest(unittest.TestCase):
         live_backend.materialize_prepared.assert_called_once_with(
             pending, cancellation=ANY
         )
-        reader.is_playback_current.assert_called_with(chunk)
+        reader.playback.is_allowed.assert_called_with(chunk)
         self.assertIsInstance(prepared, LiveTTSRoute)
         self.assertIs(prepared.prepared, materialized)
         self.assertEqual(prepared.synthesis_ms, materialized.synthesis_ms)
@@ -7734,7 +7736,7 @@ class MainTest(unittest.TestCase):
             controller.speech_backend.prepared, voice_label="Station announcer"
         )
         controller.dialogue_playback.dispatch(reader, chunk, prepared)
-        reader.set_playback_audio.assert_called_once_with(
+        reader.playback.set_audio.assert_called_once_with(
             chunk,
             controller.audio_diagnostics.describe_source(prepared),
             "Station announcer",
@@ -7785,7 +7787,7 @@ class MainTest(unittest.TestCase):
             status_handler=statuses.append,
         )
         controller.live_reader = Mock(active_generation=7)
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend(
             PlaybackOutcome(PlaybackStatus.PASSTHROUGH_UNOBSERVED, None)
         )
@@ -7890,7 +7892,7 @@ class MainTest(unittest.TestCase):
             ),
         )
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend()
         route = LiveTTSRoute(
             PreparedPlayback("live", 10.0, 5.0, None, "live:pocket-tts"),
@@ -7932,7 +7934,7 @@ class MainTest(unittest.TestCase):
             ),
         )
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend(outcome)
         chunk = SpeechChunk(4, "Rhiannon", "A line.")
 
@@ -8012,7 +8014,7 @@ class MainTest(unittest.TestCase):
     def test_source_audio_with_completion_keeps_auto_advance_enabled(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
         controller.live_reader = Mock(active_generation=7)
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend()
         prepared = SourceAudioRoute(
             PreparedSourceAudioPassThrough(
@@ -8040,7 +8042,7 @@ class MainTest(unittest.TestCase):
             AppSettings(live_sequence_mode="audio-auto"), tts_factory=Mock()
         )
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.navigation.playback.begin = Mock(return_value=None)
         controller.navigation.audio_active = Mock(return_value=True)
         controller.speech_backend = StubTypedPlaybackBackend()
@@ -8059,7 +8061,7 @@ class MainTest(unittest.TestCase):
     def test_generated_audio_completion_seals_late_ocr_suffixes(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend()
         prepared = GeneratedAudioRoute(
             PreparedGeneratedAudio("reverse1999:314601:41", "hash", Mock(), 48_000),
@@ -8078,7 +8080,7 @@ class MainTest(unittest.TestCase):
     def test_streaming_playback_records_reconstructed_first_pcm_timestamp(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend(
             PlaybackOutcome(
                 PlaybackStatus.COMPLETED,
@@ -8104,7 +8106,7 @@ class MainTest(unittest.TestCase):
 
         controller = AppController(AppSettings(), tts_factory=Mock())
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = InterruptedBackend()
         route = GeneratedAudioRoute(
             PreparedGeneratedAudio(
@@ -8135,7 +8137,7 @@ class MainTest(unittest.TestCase):
     def test_interrupted_playback_after_first_pcm_seals_the_occurrence(self):
         controller = AppController(AppSettings(), tts_factory=Mock())
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend(
             PlaybackOutcome(
                 PlaybackStatus.INTERRUPTED,
@@ -8186,7 +8188,7 @@ class MainTest(unittest.TestCase):
             ),
         )
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = FailedBackend()
         route = GeneratedAudioRoute(
             PreparedGeneratedAudio(
@@ -8232,7 +8234,7 @@ class MainTest(unittest.TestCase):
             ),
         )
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speech_backend = StubTypedPlaybackBackend(
             PlaybackOutcome(
                 PlaybackStatus.COMPLETED,
@@ -8792,7 +8794,7 @@ class MainTest(unittest.TestCase):
             diagnostic_handler=diagnostics.append,
         )
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.commit_diagnostic_snapshot(DiagnosticSnapshot(None))
 
         class ConcurrentPrepareBackend:
@@ -8917,8 +8919,8 @@ class MainTest(unittest.TestCase):
                     else backend
                 )
                 reader = Mock(active_generation=1)
-                reader.wait_until_playable.return_value = True
-                reader.is_playback_current.return_value = True
+                reader.playback.wait_until_playable.return_value = True
+                reader.playback.is_allowed.return_value = True
                 controller.live_reader = reader
                 chunk = IncrementalDialogTracker().observe_identified(
                     "Ada", "?!", "symbol", exact=True
@@ -8952,7 +8954,7 @@ class MainTest(unittest.TestCase):
                         ),
                         "prepared",
                     )
-                reader.is_playback_current.return_value = False
+                reader.playback.is_allowed.return_value = False
                 outcome = controller.dialogue_playback.dispatch(reader, chunk, prepared)
                 self.assertEqual(outcome.status, PlaybackStatus.INTERRUPTED)
                 self.assertEqual(backend.prepare_calls, [])
@@ -8967,7 +8969,7 @@ class MainTest(unittest.TestCase):
         backend = RecordingAnnouncementBackend()
         controller.speech_backend = backend
         controller.live_reader = Mock(active_generation=1)
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.navigation.cursor.anchor_event("event-1")
         chunk = IncrementalDialogTracker().observe_canonical(
             row.speaker, row.text, row.line_id
@@ -9089,8 +9091,10 @@ class MainTest(unittest.TestCase):
                     controller.live_reader = Mock(
                         active_generation=1, max_speech_jobs=2
                     )
-                    controller.live_reader.wait_until_playable.return_value = True
-                    controller.live_reader.is_playback_current.return_value = True
+                    controller.live_reader.playback.wait_until_playable.return_value = (
+                        True
+                    )
+                    controller.live_reader.playback.is_allowed.return_value = True
                     if wrapped:
                         wrapper = GeneratedAudioFallbackBackend(
                             lease,
@@ -9130,12 +9134,12 @@ class MainTest(unittest.TestCase):
                         )
                         self.assertEqual(wrapper.play_route.call_count, 2)
                     controller.error_handler.assert_not_called()
-                    controller.live_reader.is_playback_current.return_value = False
+                    controller.live_reader.playback.is_allowed.return_value = False
                     cancelled = controller.dialogue_playback.dispatch(
                         controller.live_reader, chunk, prepared.dialogue
                     )
                     self.assertEqual(cancelled.status, PlaybackStatus.INTERRUPTED)
-                    controller.live_reader.is_playback_current.assert_called_with(chunk)
+                    controller.live_reader.playback.is_allowed.assert_called_with(chunk)
 
     def test_retained_leases_reject_untyped_preparation_and_playback(self):
         for kind in ("worker", "native"):
@@ -9151,7 +9155,7 @@ class MainTest(unittest.TestCase):
                     kind, backend, registry, root
                 )
                 controller.live_reader = Mock()
-                controller.live_reader.wait_until_playable.return_value = True
+                controller.live_reader.playback.wait_until_playable.return_value = True
                 chunk = SpeechChunk(1, "Rhiannon", "A line.", ordinal=1)
                 dialogue = backend.prepare_playback(chunk.character, chunk.text)
                 announcement, label = controller.speaker_announcements.prepare(
@@ -9192,7 +9196,7 @@ class MainTest(unittest.TestCase):
         controller.voice_router = Mock(registry=registry, narrator_speaker="Centurion")
         controller.speech_backend = backend
         controller.live_reader = Mock(max_speech_jobs=2)
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
 
         first = SpeechChunk(1, "Rhiannon", "First line.", ordinal=1)
         prepared = controller.audio_routing.prepare_chunk(first)
@@ -9301,7 +9305,7 @@ class MainTest(unittest.TestCase):
             generated("Poacher I"),
         )
         controller.live_reader = Mock(max_speech_jobs=2)
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         controller.speaker_announcements.play(
             SpeechChunk(2, "Poacher I", "Stop there.", ordinal=1),
             poacher,
@@ -9481,7 +9485,7 @@ class MainTest(unittest.TestCase):
         )
         controller.speech_backend = backend
         controller.live_reader = Mock(max_speech_jobs=2)
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         chunk = SpeechChunk(1, "Rhiannon", "Line.", ordinal=1)
 
         prepared = controller.audio_routing.prepare_chunk(chunk)
@@ -9551,7 +9555,7 @@ class MainTest(unittest.TestCase):
         )
         controller.speech_backend = backend
         controller.live_reader = Mock(max_speech_jobs=2)
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         chunk = SpeechChunk(1, "Rhiannon", "Line.", ordinal=1)
 
         prepared = controller.audio_routing.prepare_chunk(chunk)

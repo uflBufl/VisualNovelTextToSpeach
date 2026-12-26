@@ -88,7 +88,7 @@ class PipelineRecorder:
             "auto-advance-timeout",
             "reading-control",
         }:
-            chunk = reader.last_spoken_chunk
+            chunk = reader.playback.last_dispatched
             if (
                 chunk is not None
                 and chunk.generation == generation
@@ -231,14 +231,14 @@ class PipelineRecorder:
         )
 
     def discard_locked(self, chunk: SpeechChunk) -> None:
-        if self._reader.current_chunk is not chunk:
+        if self._reader.playback.current is not chunk:
             self._timings.pop(chunk.playback_id, None)
         self.queue_changed_locked()
 
     def clear_locked(self) -> None:
         # A player can still report audio it wrote before the interruption.
         # Its finally block retires these origins after that last callback.
-        playing = self._reader.current_chunk
+        playing = self._reader.playback.current
         self._timings = {
             key: timing
             for key, timing in self._timings.items()
@@ -305,7 +305,7 @@ class PipelineRecorder:
     def prepared_pcm(self, chunk: SpeechChunk) -> None:
         """Opaque prepared audio has no player callback to measure its onset."""
         with self._reader.state_lock:
-            if not self._reader.is_playback_current(chunk):
+            if not self._reader.playback.is_allowed_locked(chunk):
                 return
             now = monotonic()
             self._record_first_pcm_locked(chunk.generation, now)
@@ -330,7 +330,7 @@ class PipelineRecorder:
         occurred_at = monotonic() if timestamp is None else timestamp
         measured = provenance == "measured"
         with reader.state_lock:
-            chunk = chunk or reader.current_chunk
+            chunk = chunk or reader.playback.current
             generation = (
                 chunk.generation if chunk is not None else reader.active_generation
             )

@@ -298,7 +298,7 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         controller.live_reader = reader
         reader.active_generation = 1
         chunk = SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)
-        reader.current_chunk = chunk
+        reader.playback.current = chunk
         route = controller.audio_routing.prepare_chunk(chunk)
         snapshots = []
 

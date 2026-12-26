@@ -1456,12 +1456,10 @@ class AppController:
             event = cursor.current_event
             if event is not None:
                 context["line_id"] = event.line_id
-        elif (
-            isinstance(reader, LiveDialogReader)
-            and reader.last_spoken_chunk is not None
-            and reader.last_spoken_chunk.generation == generation
-        ):
-            context["line_id"] = reader.last_spoken_chunk.line_id
+        elif isinstance(reader, LiveDialogReader):
+            dispatched = reader.playback.last_dispatched
+            if dispatched is not None and dispatched.generation == generation:
+                context["line_id"] = dispatched.line_id
 
         def report(details: dict[str, object]) -> None:
             details = {**context, **details, **self._input_focus_diagnostics("after")}

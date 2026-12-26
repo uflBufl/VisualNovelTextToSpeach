@@ -84,7 +84,7 @@ class ReadingDialoguePlayback:
 
         def record_dialogue_start() -> None:
             nonlocal history_entry
-            if not reader.record_playback_start(chunk):
+            if not reader.playback.start_output(chunk):
                 return
             if part is None:
                 return
@@ -105,7 +105,9 @@ class ReadingDialoguePlayback:
                     chunk, audio
                 )
                 audio = audio.dialogue
-                if interruption is None and not reader.wait_until_playable(chunk):
+                if interruption is None and not reader.playback.wait_until_playable(
+                    chunk
+                ):
                     return False
 
             source = app.audio_diagnostics.describe_source(audio)
@@ -127,7 +129,9 @@ class ReadingDialoguePlayback:
                     app.history.retain_audio(
                         history_entry.id, part[1], outcome.replay_audio
                     )
-                if outcome.successful and not reader.wait_until_playable(chunk):
+                if outcome.successful and not reader.playback.wait_until_playable(
+                    chunk
+                ):
                     outcome = replace(outcome, status=PlaybackStatus.INTERRUPTED)
                 self._complete(reader, chunk, audio, outcome, started, lead_ms)
                 return outcome.successful
@@ -223,7 +227,7 @@ class ReadingDialoguePlayback:
     def is_current(
         self, reader: LiveDialogReader, chunk: SpeechChunk, audio: object
     ) -> bool:
-        if not reader.is_playback_current(chunk):
+        if not reader.playback.is_allowed(chunk):
             return False
         if not isinstance(
             audio,
@@ -248,7 +252,7 @@ class ReadingDialoguePlayback:
             # Require the visible occurrence while waiting. After dispatch,
             # the reader alone decides whether playback can continue.
             if pending_dispatched:
-                return reader.is_playback_current(chunk)
+                return reader.playback.is_allowed(chunk)
             return self.is_current(reader, chunk, audio)
 
         def pending_dispatch(route: RouteDecision) -> bool:
@@ -332,12 +336,12 @@ class ReadingDialoguePlayback:
             except OSError, VoiceManifestError:
                 # Looking up a display name must not interrupt prepared audio.
                 voice = None
-        reader.set_playback_audio(
+        reader.playback.set_audio(
             chunk, self._app.audio_diagnostics.describe_source(route), voice or ""
         )
         if isinstance(route, (SourceAudioRoute, PreparedSourceAudioPassThrough)):
             # The original has no local PCM onset. Its text is still current.
-            reader.record_playback_start(chunk, game_audio=True)
+            reader.playback.start_output(chunk, game_audio=True)
 
     def observe_backpressure(self, underflowed: bool) -> None:
         jobs, changed = self._app.live_speech_backpressure.observe_playback(

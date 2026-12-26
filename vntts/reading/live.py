@@ -3,7 +3,6 @@ from contextlib import ExitStack
 from functools import partial
 from threading import Condition, Event, RLock
 from time import monotonic
-from typing import NamedTuple
 from uuid import uuid4
 
 from vntts.audio.control import PlaybackPause
@@ -46,15 +45,9 @@ from vntts.reading.pipeline.ocr import (
 )
 from vntts.reading.pipeline.recorder import PipelineRecorder
 from vntts.reading.session import ReadingSession
+from vntts.reading.speech_queue.playback import LivePlayback
 from vntts.reading.speech_queue.scheduler import LiveSpeechQueue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
-
-
-class _ActivePlayback(NamedTuple):
-    chunk: SpeechChunk
-    character: str
-    text: str
-    game_audio: bool
 
 
 class LiveDialogReader:
@@ -150,7 +143,6 @@ class LiveDialogReader:
             tracker_factory=tracker_factory,
             tracker_options=tracker_options or {},
         )
-        self.playback_state_changed = playback_state_changed or (lambda: None)
         self.advance = LiveAdvance(
             self,
             callback=auto_advance,
@@ -172,11 +164,7 @@ class LiveDialogReader:
         self._explicit_generation_offset = 0
         self.suppressed_generation: int | None = None
         self.speech = LiveSpeechQueue(self, max_jobs=max_speech_jobs)
-        self.current_chunk: SpeechChunk | None = None
-        self._active_playback: _ActivePlayback | None = None
-        self.last_spoken_chunk: SpeechChunk | None = None
-        self.last_completed_chunk: SpeechChunk | None = None
-        self._playback_audio: tuple[str, str, str] = ("", "", "")
+        self.playback = LivePlayback(self, playback_state_changed)
         self.notices = ReadingNotices(self)
         self.controls = PlaybackControls(self)
         self._reset_frame_observations()
@@ -242,85 +230,29 @@ class LiveDialogReader:
     def runtime_control_snapshot(self) -> dict[str, bool | str]:
         """Return the lock-consistent reading state used by all UI transports."""
         with self.state_lock:
-            queued = self.speech.queued_locked()
-            chunk = self.current_chunk
-            if chunk is not None and not self.is_playback_current(chunk):
-                chunk = None
-            active = self._active_playback
-            if active is not None and active.chunk is not chunk:
-                active = None
             interruption = self.controls.replay_state_locked().interrupted
-            if active is None and interruption is not None:
-                chunk = interruption
-            elif active is None and (chunk is not None or self.current_chunk is None):
-                # Preparing a new line must not replace the last spoken one.
-                chunk = self.last_completed_chunk
-            playback_id, source, voice = self._playback_audio
-            has_audio = chunk is not None and chunk.playback_id == playback_id
+            playback = self.playback.snapshot_locked(interruption)
             message, document, reading_document = self.notices.snapshot_locked()
             if document is not None:
-                speaker, text = document.speaker, document.text
-                has_audio = False
-            elif active is not None:
-                speaker, text = active.character, active.text
-            elif chunk is not None:
-                speaker, text = chunk.character, chunk.text
-            else:
-                speaker, text = "", ""
+                playback.update(
+                    speaking_character=document.speaker,
+                    speaking_text=document.text,
+                    audio_source="",
+                    playback_voice="",
+                )
             return {
+                **playback,
                 "paused": self.paused,
-                "speaking": (active is not None and not active.game_audio)
-                or reading_document,
-                "game_audio": active is not None and active.game_audio,
+                "speaking": playback["speaking"] or reading_document,
                 "document_title": document.title if document else "",
-                "speaking_character": speaker,
-                "speaking_text": text,
-                "audio_source": source if has_audio else "",
-                "playback_voice": voice if has_audio else "",
                 "anecdote_active": (
                     not self.stop_event.is_set()
                     and observation_for(self.frames.latest.frame).anecdote_active
                 ),
                 "reading_notice": message,
-                "queued": queued,
+                "queued": self.speech.queued_locked(),
                 "output_interrupted": interruption is not None,
             }
-
-    def record_playback_start(
-        self,
-        chunk: SpeechChunk,
-        *,
-        character: str | None = None,
-        text: str | None = None,
-        game_audio: bool = False,
-    ) -> bool:
-        """Publish the current line at local audio onset or game audio dispatch."""
-        with self.state_lock:
-            if self.current_chunk is not chunk or not self.is_playback_current(chunk):
-                return False
-            self._active_playback = _ActivePlayback(
-                chunk,
-                chunk.character if character is None else character,
-                chunk.text if text is None else text,
-                game_audio,
-            )
-        self.playback_state_changed()
-        return True
-
-    def finish_playback(self, chunk: SpeechChunk) -> None:
-        with self.state_lock:
-            if (
-                self._active_playback is None
-                or self._active_playback.chunk is not chunk
-            ):
-                return
-            self._active_playback = None
-        self.playback_state_changed()
-
-    def set_playback_audio(self, chunk: SpeechChunk, source: str, voice: str) -> None:
-        with self.state_lock:
-            if self.current_chunk is chunk and self.is_playback_current(chunk):
-                self._playback_audio = (chunk.playback_id, source, voice)
 
     def start(
         self, *, paused: bool = False, prepare: Callable[[Event], bool] | None = None
@@ -333,7 +265,7 @@ class LiveDialogReader:
         self.active_generation = 0
         self._explicit_generation_offset = 0
         self.suppressed_generation = None
-        self.last_spoken_chunk = None
+        self.playback.restart_locked()
         self.speech.restart_locked()
         self.capture.restart_locked()
         self.advance.restart_locked()
@@ -515,10 +447,7 @@ class LiveDialogReader:
     def _clear_queue_locked(
         self, cleanup: ExitStack, *, reason: str = "clear-queue"
     ) -> bool:
-        self.last_completed_chunk = None
-        if self.reading_session is not None:
-            self.reading_session.clear_playback()
-        self.controls.discard_interruption_locked()
+        self.playback.clear_locked()
         cancelled_at = monotonic()
         self.discard_observed_dialog_locked()
         self.notices.clear_locked()
@@ -550,29 +479,6 @@ class LiveDialogReader:
             self.advance.discard_retry_locked()
             self._clear_observation_route()
             # Retain navigation intent; dispatch still needs fresh accepted OCR.
-
-    def wait_until_playable(self, chunk: SpeechChunk) -> bool:
-        with self.pause_condition:
-            while self.is_playback_current(chunk):
-                if not self.paused:
-                    return True
-                self.pause_condition.wait()
-            return False
-
-    def is_playback_current(self, chunk: SpeechChunk) -> bool:
-        """Check cancellation without blocking the audio event consumer on Pause."""
-        with self.state_lock:
-            return (
-                not self.emergency_stopped
-                and not self.is_shutting_down
-                and self.speech.owns_locked(chunk)
-                and (
-                    chunk.generation not in self.speech.sealed
-                    or self.current_chunk is chunk
-                    or not chunk.tracks_dialogue
-                )
-                and self.suppressed_generation != chunk.generation
-            )
 
     def fully_observed_dialog(self) -> RecognizedDialog | None:
         """Return fresh full OCR evidence, independent of early or finished audio."""

@@ -487,10 +487,10 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             worker = Thread(target=harness.playback_executor.run_next)
             worker.start()
             self.assertTrue(started.wait(timeout=1))
-            current = harness.reader.current_chunk
+            current = harness.reader.playback.current
             harness.push("Narrator", "", background="empty-ocr")
-            self.assertIs(harness.reader.current_chunk, current)
-            self.assertTrue(harness.reader.is_playback_current(current))
+            self.assertIs(harness.reader.playback.current, current)
+            self.assertTrue(harness.reader.playback.is_allowed(current))
             for _ in range(3):
                 harness.clock.advance(0.2)
                 harness.push("Ada", "The first reply.", background="first")
@@ -498,7 +498,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
             for _ in range(3):
                 harness.clock.advance(0.2)
                 harness.push("Ada", "A different answer.", background="next")
-            self.assertTrue(harness.reader.is_playback_current(current))
+            self.assertTrue(harness.reader.playback.is_allowed(current))
             release.set()
             worker.join(timeout=1)
             self.assertFalse(worker.is_alive())
@@ -2541,12 +2541,12 @@ class LiveDialogReaderTest(unittest.TestCase):
         chunk = SpeechChunk(3, "Alice", "Hello.")
         pending = Future()
         reader.active_generation = 3
-        reader.current_chunk = chunk
-        reader.record_playback_start(chunk)
+        reader.playback.current = chunk
+        reader.playback.start_output(chunk)
         reader.speech.futures[pending] = chunk
         reader.playback_pause.set_paused(True)
-        reader.set_playback_audio(chunk, "Live TTS (pocket-tts)", "Alba")
-        reader.set_playback_audio(
+        reader.playback.set_audio(chunk, "Live TTS (pocket-tts)", "Alba")
+        reader.playback.set_audio(
             SpeechChunk(3, "Alice", "Next."), "Next route", "Other voice"
         )
 
@@ -2601,7 +2601,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.active_generation = 1
 
         def play(current, _prepared):
-            self.assertIs(reader.current_chunk, current)
+            self.assertIs(reader.playback.current, current)
             before = reader.runtime_control_snapshot()
             self.assertFalse(before["speaking"])
             self.assertTrue(before["queued"])
@@ -2630,9 +2630,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                 )
                 reader.active_generation = 1
                 chunk = reader.speech.admit(SpeechChunk(1, "Ada", "Cancelled."))
-                reader.current_chunk = chunk
+                reader.playback.current = chunk
                 getattr(reader, action)()
-                self.assertFalse(reader.record_playback_start(chunk))
+                self.assertFalse(reader.playback.start_output(chunk))
                 self.assertFalse(reader.runtime_control_snapshot()["speaking"])
                 changed.assert_not_called()
                 interrupt.assert_called_once_with()
@@ -2773,9 +2773,9 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader()
         chunk = SpeechChunk(3, "Alice", "Previous line.", run_id=reader.run_id)
         reader.active_generation = 3
-        reader.current_chunk = chunk
-        reader.last_spoken_chunk = chunk
-        reader.record_playback_start(chunk)
+        reader.playback.current = chunk
+        reader.playback.last_dispatched = chunk
+        reader.playback.start_output(chunk)
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], chunk.text)
         reader.speech.cancelled.add(chunk.playback_id)
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], "")
@@ -2783,7 +2783,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.speech.cancelled.clear()
         reader.run_id = "next-run"
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], "")
-        reader.current_chunk = None
+        reader.playback.current = None
         self.assertEqual(reader.runtime_control_snapshot()["speaking_text"], "")
 
     def test_output_interruption_pauses_and_resume_restarts_current_line_once(self):
@@ -2880,7 +2880,7 @@ class LiveDialogReaderTest(unittest.TestCase):
     def test_repeat_during_output_interruption_does_not_queue_a_duplicate(self):
         reader = self.create_reader()
         chunk = SpeechChunk(0, "Alice", "Interrupted words.")
-        reader.last_spoken_chunk = chunk
+        reader.playback.last_dispatched = chunk
         self.assertTrue(reader.mark_output_interrupted(chunk))
         with patch.object(reader, "prepare_chunk") as prepare:
             self.assertFalse(reader.repeat_last())
@@ -3023,7 +3023,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         prepare_chunk.assert_called_once_with(chunk)
         play_prepared.assert_called_once_with(chunk, "prepared audio")
-        self.assertEqual(reader.last_spoken_chunk, chunk)
+        self.assertEqual(reader.playback.last_dispatched, chunk)
         metrics = reader.pipeline.snapshot()
         self.assertIsNotNone(metrics.last_generation_started_at)
         self.assertIsNotNone(metrics.last_first_pcm_at)
@@ -3221,7 +3221,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             ),
         )
         reader.active_generation = 3
-        reader.current_chunk = SpeechChunk(3, "Alice", "Hello.", ordinal=1)
+        reader.playback.current = SpeechChunk(3, "Alice", "Hello.", ordinal=1)
         with (
             reader.state_lock,
             patch("vntts.reading.pipeline.recorder.monotonic") as clock,
@@ -3229,11 +3229,11 @@ class LiveDialogReaderTest(unittest.TestCase):
             clock.return_value = 10.0
             reader.pipeline.text_visible_locked()
             clock.return_value = 10.25
-            reader.pipeline.sentence_ready_locked(reader.current_chunk)
+            reader.pipeline.sentence_ready_locked(reader.playback.current)
             clock.return_value = 10.5
-            reader.pipeline.preparing_locked(reader.current_chunk)
+            reader.pipeline.preparing_locked(reader.playback.current)
             clock.return_value = 10.75
-            reader.pipeline.playback_started_locked(reader.current_chunk)
+            reader.pipeline.playback_started_locked(reader.playback.current)
 
         reader.pipeline.first_pcm(11.0)
 
@@ -4014,7 +4014,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         interrupt_speech = Mock(return_value=True)
         reader = self.create_reader(interrupt_speech=interrupt_speech)
         reader.active_generation = 1
-        reader.current_chunk = SpeechChunk(1, "Alice", "Old text.")
+        reader.playback.current = SpeechChunk(1, "Alice", "Old text.")
 
         reader._set_generation(2)
 
@@ -4026,21 +4026,21 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.active_generation = 1
         chunk = SpeechChunk(1, "Alice", "Unaccepted line.")
         reader._set_generation(2)
-        self.assertFalse(reader.wait_until_playable(chunk))
+        self.assertFalse(reader.playback.wait_until_playable(chunk))
 
     def test_visible_change_preserves_admitted_current_and_queued_speech(self):
         reader = self.create_reader(interrupt_speech=Mock())
         reader.active_generation = 1
         current = reader.speech.admit(SpeechChunk(1, "Narrator", "First."))
-        reader.current_chunk = current
+        reader.playback.current = current
         reader._set_generation(2)
         queued = reader.speech.admit(SpeechChunk(2, "Alice", "Second."))
         pending = Future()
         reader.speech.futures[pending] = queued
         reader._set_generation(3)
-        self.assertTrue(reader.wait_until_playable(current))
-        self.assertTrue(reader.wait_until_playable(queued))
-        self.assertFalse(reader.wait_until_playable(replace(current)))
+        self.assertTrue(reader.playback.wait_until_playable(current))
+        self.assertTrue(reader.playback.wait_until_playable(queued))
+        self.assertFalse(reader.playback.wait_until_playable(replace(current)))
         self.assertFalse(pending.cancelled())
         reader.interrupt_speech.assert_not_called()
 
@@ -4049,7 +4049,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.active_generation = 1
         chunk = reader.speech.admit(SpeechChunk(1, "Alice", "Not started."))
         self.assertFalse(reader.speech.corrections.claim_first_pcm(chunk))
-        reader.current_chunk = chunk
+        reader.playback.current = chunk
         self.assertFalse(reader.speech.corrections.claim_first_pcm(replace(chunk)))
         reader._set_generation(2)
         self.assertTrue(reader.speech.corrections.claim_first_pcm(chunk))
@@ -4063,15 +4063,15 @@ class LiveDialogReaderTest(unittest.TestCase):
                 )
                 chunk = SpeechChunk(1, "Alice", "Finish unless cancelled.")
                 reader.active_generation = 1
-                reader.current_chunk = chunk
+                reader.playback.current = chunk
                 chunk = reader.speech.admit(chunk)
-                reader.current_chunk = chunk
+                reader.playback.current = chunk
                 reader._set_generation(2)
 
                 getattr(reader, action)()
-                self.assertFalse(reader.wait_until_playable(chunk))
+                self.assertFalse(reader.playback.wait_until_playable(chunk))
                 reader._set_generation(3)
-                self.assertFalse(reader.wait_until_playable(chunk))
+                self.assertFalse(reader.playback.wait_until_playable(chunk))
                 self.assertFalse(reader.speech.corrections.claim_first_pcm(chunk))
                 interrupt_speech.assert_called_once_with()
 
@@ -4081,9 +4081,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                 reader = self.create_reader()
                 chunk = SpeechChunk(1, "Alice", "Paused old line.")
                 reader.active_generation = 1
-                reader.current_chunk = chunk
+                reader.playback.current = chunk
                 chunk = reader.speech.admit(chunk)
-                reader.current_chunk = chunk
+                reader.playback.current = chunk
                 reader._set_generation(2)
                 reader.playback_pause.set_paused(True)
                 waiting = Event()
@@ -4095,7 +4095,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                     return wait()
 
                 worker = Thread(
-                    target=lambda: results.append(reader.wait_until_playable(chunk))
+                    target=lambda: results.append(
+                        reader.playback.wait_until_playable(chunk)
+                    )
                 )
                 with patch.object(reader.pause_condition, "wait", observed_wait):
                     worker.start()
@@ -4171,7 +4173,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
                 def change_visible_generation(*_args, **_kwargs):
                     reader._set_generation(2)
-                    accepted_after_change.append(reader.is_playback_current(chunk))
+                    accepted_after_change.append(reader.playback.is_allowed(chunk))
                     return DEFAULT
 
                 output_method = "query_devices" if change_before_dispatch else "wait"
@@ -4196,11 +4198,11 @@ class LiveDialogReaderTest(unittest.TestCase):
                 self.assertEqual(reader.active_generation, 2)
                 if change_before_dispatch:
                     self.assertEqual(output.plays, [])
-                    self.assertIsNone(reader.last_completed_chunk)
+                    self.assertIsNone(reader.playback.last_completed)
                     self.assertNotIn(chunk.generation, reader.speech.sealed)
                 else:
                     self.assertEqual(len(output.plays), 1)
-                    self.assertIs(reader.last_completed_chunk, chunk)
+                    self.assertIs(reader.playback.last_completed, chunk)
                     self.assertIn(chunk.generation, reader.speech.sealed)
 
     def test_generated_completion_starts_after_announcement_and_source_lead(self):
@@ -4278,7 +4280,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                         else "announcement"
                     )
                     if _prepared.payload == "fallback":
-                        self.assertEqual(reader.wait_until_playable(chunk), True)
+                        self.assertEqual(
+                            reader.playback.wait_until_playable(chunk), True
+                        )
                     status = (
                         PlaybackStatus.COMPLETED
                         if playback_guard()
@@ -4292,7 +4296,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
                 def playback():
                     advance_at("playback")
-                    self.assertTrue(reader.wait_until_playable(chunk))
+                    self.assertTrue(reader.playback.wait_until_playable(chunk))
                     return Mock(output_underflow=False)
 
                 live_backend.play_prepared.side_effect = announce
@@ -4312,7 +4316,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                 if transition == "pending":
                     self.assertEqual(live_backend.play_prepared.call_count, 1)
                     self.assertNotIn(chunk.generation, reader.speech.sealed)
-                    self.assertTrue(reader.wait_until_playable(chunk))
+                    self.assertTrue(reader.playback.wait_until_playable(chunk))
                 future.set_result(None)
                 reader.speech._playback_finished(future)
 
@@ -4321,9 +4325,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                     len(output.plays),
                     int(transition not in {"pending", "live-fallback"}),
                 )
-                self.assertIsNone(reader.current_chunk)
+                self.assertIsNone(reader.playback.current)
                 self.assertIn(chunk.playback_id, reader.speech.completed)
-                self.assertFalse(reader.wait_until_playable(chunk))
+                self.assertFalse(reader.playback.wait_until_playable(chunk))
 
     def test_equal_text_does_not_make_a_different_chunk_current(self):
         reader = self.create_reader()
@@ -4331,11 +4335,11 @@ class LiveDialogReaderTest(unittest.TestCase):
         repeated = SpeechChunk(1, "Alice", "Again.", ordinal=2)
         reader.active_generation = 1
         current = reader.speech.admit(current)
-        reader.current_chunk = current
+        reader.playback.current = current
         reader._set_generation(2)
 
-        self.assertTrue(reader.wait_until_playable(current))
-        self.assertFalse(reader.wait_until_playable(repeated))
+        self.assertTrue(reader.playback.wait_until_playable(current))
+        self.assertFalse(reader.playback.wait_until_playable(repeated))
 
     def test_exact_route_seals_generation_against_late_ocr_suffix(self):
         speech_executor = Mock()
@@ -4351,7 +4355,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 4
         current = SpeechChunk(4, "Rhiannon", "I, erhm ...", ordinal=1)
-        reader.current_chunk = current
+        reader.playback.current = current
 
         self.assertTrue(reader.speech.seal(4))
         reader.speech.schedule([SpeechChunk(4, "Rhiannon", "oe in", ordinal=2)])
@@ -4359,7 +4363,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         speech_executor.submit.assert_not_called()
         self.assertEqual(events[0][0], "late-chunk-suppressed")
         self.assertFalse(
-            reader.wait_until_playable(SpeechChunk(4, "Rhiannon", "oe in"))
+            reader.playback.wait_until_playable(SpeechChunk(4, "Rhiannon", "oe in"))
         )
 
     def test_new_dialog_unseals_previous_exact_route(self):
@@ -4370,7 +4374,9 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader._set_generation(5)
 
         self.assertIn(4, reader.speech.sealed)
-        self.assertTrue(reader.wait_until_playable(SpeechChunk(5, "Hotelier", "Next")))
+        self.assertTrue(
+            reader.playback.wait_until_playable(SpeechChunk(5, "Hotelier", "Next"))
+        )
 
     def test_new_dialog_retains_admitted_queued_speech(self):
         speech = QueuedExecutor()
@@ -4426,8 +4432,8 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader(interrupt_speech=interrupt_speech)
         reader.active_generation = 1
         reader.workers.capture_future = Future()
-        reader.current_chunk = SpeechChunk(1, "Alice", "Current dialogue.")
-        reader.record_playback_start(reader.current_chunk)
+        reader.playback.current = SpeechChunk(1, "Alice", "Current dialogue.")
+        reader.playback.start_output(reader.playback.current)
 
         self.assertTrue(reader.stop())
         self.assertTrue(reader.runtime_control_snapshot()["speaking"])
@@ -4445,11 +4451,11 @@ class LiveDialogReaderTest(unittest.TestCase):
                 chunk = SpeechChunk(1, "Alice", "Current line.", ordinal=0)
                 reader.active_generation = 1
                 chunk = reader.speech.admit(chunk)
-                reader.current_chunk = chunk
+                reader.playback.current = chunk
                 reader.speech.futures[Future()] = chunk
                 reader.speech.workers.prepared_ids.add(chunk.chunk_id)
                 reader.toggle_pause()
-                self.assertTrue(reader.is_playback_current(chunk))
+                self.assertTrue(reader.playback.is_allowed(chunk))
                 if action == "skip":
                     reader.skip_current()
                 elif action == "clear":
@@ -4458,7 +4464,7 @@ class LiveDialogReaderTest(unittest.TestCase):
                     reader._set_generation(2)
                 else:
                     reader.emergency_stop()
-                self.assertEqual(reader.is_playback_current(chunk), action == "replace")
+                self.assertEqual(reader.playback.is_allowed(chunk), action == "replace")
 
     def test_failed_playback_during_pause_finishes_without_waiting_for_resume(self):
         reader = self.create_reader()
@@ -4473,7 +4479,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         with patch.object(reader.pause_condition, "wait") as wait:
             reader.speech.workers.play(chunk, "audio")
         wait.assert_not_called()
-        self.assertIsNone(reader.current_chunk)
+        self.assertIsNone(reader.playback.current)
         self.assertTrue(reader.paused)
         reader.release_waiters()
 
@@ -4486,7 +4492,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader.request_emergency_stop()
 
         self.assertTrue(reader.stop_event.is_set())
-        self.assertFalse(reader.is_playback_current(chunk))
+        self.assertFalse(reader.playback.is_allowed(chunk))
         self.assertTrue(reader.playback_pause.is_paused())
         reader.emergency_stop()
         self.assertFalse(reader.playback_pause.is_paused())
@@ -4501,7 +4507,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             reader.toggle_pause()
 
         def stop_at_wait():
-            observed.append(reader.current_chunk)
+            observed.append(reader.playback.current)
             reader.emergency_stop()
 
         reader.play_prepared = play
@@ -4509,10 +4515,10 @@ class LiveDialogReaderTest(unittest.TestCase):
             reader.speech.workers.play(chunk, "audio")
 
         self.assertEqual(observed, [chunk])
-        self.assertIsNone(reader.current_chunk)
+        self.assertIsNone(reader.playback.current)
         self.assertFalse(reader.paused)
         self.assertFalse(reader.playback_pause.is_paused())
-        self.assertFalse(reader.is_playback_current(chunk))
+        self.assertFalse(reader.playback.is_allowed(chunk))
 
     def test_repeat_queues_last_spoken_chunk_for_current_dialog(self):
         prepare_chunk = Mock(return_value="prepared")
@@ -4523,7 +4529,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         reader.active_generation = 3
         reserved = Mock(spec=GeneratedAudioReference)
-        reader.last_spoken_chunk = SpeechChunk(
+        reader.playback.last_dispatched = SpeechChunk(
             1, "Alice", "Repeat me.", prepared_audio=reserved
         )
 
@@ -4547,14 +4553,18 @@ class LiveDialogReaderTest(unittest.TestCase):
             auto_advance=advance,
         )
         reader.active_generation = 4
-        reader.last_spoken_chunk = SpeechChunk(4, "Alice", "Repeat me.", line_id="a")
+        reader.playback.last_dispatched = SpeechChunk(
+            4, "Alice", "Repeat me.", line_id="a"
+        )
         reader.speech.seal(4)
         reader.advance.last_dispatched_generation = 4
         with patch("vntts.reading.advance.coordinator.Timer"):
             reader.advance.ready_generation = 4
             self.assertTrue(reader.repeat_last())
             reader.advance.request(4)
-        self.assertFalse(reader.wait_until_playable(SpeechChunk(4, "Alice", "suffix")))
+        self.assertFalse(
+            reader.playback.wait_until_playable(SpeechChunk(4, "Alice", "suffix"))
+        )
         reader.speech.schedule([SpeechChunk(4, "Alice", "suffix")])
         self.assertEqual(played, ["Repeat me."])
         reader.prepare_chunk.assert_called_once()
@@ -4596,7 +4606,9 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         controller.live_reader = reader
         reader.active_generation = 4
-        reader.last_spoken_chunk = SpeechChunk(4, "Alice", "Repeat me.", line_id="a")
+        reader.playback.last_dispatched = SpeechChunk(
+            4, "Alice", "Repeat me.", line_id="a"
+        )
         reader.speech.seal(4)
         reader.advance.ready_generation = 4
         reader.advance.last_dispatched_generation = 4
@@ -4616,9 +4628,9 @@ class LiveDialogReaderTest(unittest.TestCase):
         advance.assert_not_called()
         replay = SpeechChunk(4, "Alice", "Repeat me.", explicit_replay=True)
         reader.clear_queue()
-        self.assertFalse(reader.wait_until_playable(replay))
+        self.assertFalse(reader.playback.wait_until_playable(replay))
         reader._set_generation(5)
-        self.assertFalse(reader.wait_until_playable(replay))
+        self.assertFalse(reader.playback.wait_until_playable(replay))
 
     def test_queue_cancellation_reports_cause_and_identity_before_interrupting(self):
         events = []
@@ -4630,11 +4642,11 @@ class LiveDialogReaderTest(unittest.TestCase):
             ),
         )
         reader.active_generation = 4
-        reader.current_chunk = SpeechChunk(
+        reader.playback.current = SpeechChunk(
             4, "Alice", "Private dialogue.", run_id=reader.run_id, playback_id="play-4"
         )
         pending = Future()
-        reader.speech.futures[pending] = reader.current_chunk
+        reader.speech.futures[pending] = reader.playback.current
         pending.add_done_callback(lambda _: events.append(("cancel", None, {})))
 
         self.assertTrue(reader.clear_queue())
@@ -4663,7 +4675,7 @@ class LiveDialogReaderTest(unittest.TestCase):
             interrupt_speech=interrupt_speech,
         )
         reader.active_generation = 4
-        reader.current_chunk = SpeechChunk(4, "Alice", "Current text.")
+        reader.playback.current = SpeechChunk(4, "Alice", "Current text.")
 
         self.assertTrue(reader.emergency_stop())
         reader.speech.schedule([SpeechChunk(5, "Bob", "Pending OCR result.")])
@@ -4707,12 +4719,12 @@ class LiveDialogReaderTest(unittest.TestCase):
         reader = self.create_reader(interrupt_speech=interrupt_speech)
         chunk = SpeechChunk(7, "Alice", "Currently playing.")
         reader.active_generation = 7
-        reader.current_chunk = chunk
+        reader.playback.current = chunk
 
         self.assertTrue(reader.emergency_stop())
 
         interrupt_speech.assert_called_once_with()
-        self.assertFalse(reader.wait_until_playable(chunk))
+        self.assertFalse(reader.playback.wait_until_playable(chunk))
 
     def test_speech_jobs_are_bounded_and_pending_phrases_stay_separate(self):
         futures = [Future(), Future(), Future()]

@@ -486,7 +486,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 )
 
         def play(chunk, prepared):
-            self.assertIs(harness.reader.current_chunk, chunk)
+            self.assertIs(harness.reader.playback.current, chunk)
             confidence[0] = 52.5
             for _ in range(3):
                 harness.clock.advance(0.2)
@@ -514,7 +514,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             harness.finish_playback()
             self.assertIn(chunk.playback_id, harness.reader.speech.completed)
             self.assertNotIn(chunk.playback_id, harness.reader.speech.cancelled)
-            self.assertIsNone(harness.reader.current_chunk)
+            self.assertIsNone(harness.reader.playback.current)
             raw = observed(line.text, dialogue_confidence=52.5)
             resolved = controller.recognition.resolve_result(raw).ocr_result
             self.assertTrue(resolved.source_text_confirmed)

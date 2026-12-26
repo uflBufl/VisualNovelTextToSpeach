@@ -4193,7 +4193,7 @@ class TrayApplicationTest(unittest.TestCase):
                 reader = controller.live_reader
                 tray.set_ready(True)
                 reader.active_generation = 1
-                reader.last_completed_chunk = SpeechChunk(1, speaker, dialogue)
+                reader.playback.last_completed = SpeechChunk(1, speaker, dialogue)
                 controller.dialog_handler(speaker, dialogue)
                 self.assertEqual(
                     tray.compact_controller.dialogue.toPlainText(), dialogue
@@ -14295,13 +14295,13 @@ class TrayApplicationTest(unittest.TestCase):
                 )
             ),
         )
-        reader.current_chunk = SpeechChunk(0, "Alice", "Current speech")
-        reader.speech.futures[speech] = reader.current_chunk
+        reader.playback.current = SpeechChunk(0, "Alice", "Current speech")
+        reader.speech.futures[speech] = reader.playback.current
         reader.speech.futures[queued] = SpeechChunk(0, "Alice", "Queued speech")
 
         def speech_finished(future):
             if future is speech:
-                reader.current_chunk = None
+                reader.playback.current = None
             reader.speech._playback_finished(future)
 
         speech.add_done_callback(speech_finished)

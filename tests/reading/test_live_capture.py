@@ -152,11 +152,11 @@ class LiveCaptureTest(unittest.TestCase):
             interval_seconds=0.2,
             capture_state_changed=lambda *_: stop_event.set(),
         )
-        chunk = reader.current_chunk = SpeechChunk(1, "Alice", "Speaking now.")
+        chunk = reader.playback.current = SpeechChunk(1, "Alice", "Speaking now.")
         self.run_until_stopped(reader, stop_event)
         capture_frame.assert_called_once_with()
         self.assertEqual(reader.frames.latest.frame, "next frame")
-        self.assertIs(reader.current_chunk, chunk)
+        self.assertIs(reader.playback.current, chunk)
 
     def test_fresh_advance_request_skips_one_wait_then_pending_request_keeps_cadence(
         self,

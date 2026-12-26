@@ -34,11 +34,11 @@ class SpeechWorkers:
 
     def _prepare(self, chunk: SpeechChunk) -> object | None:
         reader = self._reader
-        if not reader.wait_until_playable(chunk):
+        if not reader.playback.wait_until_playable(chunk):
             return None
         chunk_id = chunk.chunk_id
         with reader.state_lock:
-            if not reader.is_playback_current(chunk):
+            if not reader.playback.is_allowed_locked(chunk):
                 return None
             duplicate = chunk_id is not None and chunk_id in self.prepared_ids
             if not duplicate:
@@ -57,13 +57,13 @@ class SpeechWorkers:
             return None
         reader.pipeline.report("generation-start", chunk.generation, started)
         for attempt in (1, 2):
-            if not reader.wait_until_playable(chunk):
+            if not reader.playback.wait_until_playable(chunk):
                 break
             try:
                 return reader.prepare_chunk(chunk)
             except Exception as error:
                 reader._report_worker_error(error)
-            if attempt == 1 and reader.wait_until_playable(chunk):
+            if attempt == 1 and reader.playback.wait_until_playable(chunk):
                 reader.pipeline.report(
                     "generation-start",
                     chunk.generation,
@@ -82,7 +82,7 @@ class SpeechWorkers:
             if (
                 attempt != 2
                 or chunk.screen_page
-                or not reader.is_playback_current(chunk)
+                or not reader.playback.is_allowed_locked(chunk)
                 or chunk.generation != reader.active_generation
             ):
                 return None
@@ -125,39 +125,36 @@ class SpeechWorkers:
         )
 
         reader = self._reader
-        if not reader.wait_until_playable(chunk):
+        playback = reader.playback
+        started = playback.begin_dispatch(chunk)
+        if started is None:
             return
-        with reader.state_lock:
-            if not reader.is_playback_current(chunk):
-                return
-            reader.current_chunk = chunk
-            reader.last_spoken_chunk = chunk
-            started = reader.pipeline.playback_started_locked(chunk)
-        reader.pipeline.report(
-            "playback-start",
-            chunk.generation,
-            started,
-            measurement="dispatch",
-            timing_provenance="measured",
-        )
-        if reader.first_pcm_on_prepare and not isinstance(
-            prepared,
-            (
-                GeneratedAudioRoute,
-                LiveFallbackRoute,
-                LiveTTSRoute,
-                SourceAudioRoute,
-                PreparedPlayback,
-            ),
-        ):
-            reader.pipeline.prepared_pcm(chunk)
 
         def playback_started() -> None:
-            reader.record_playback_start(chunk)
+            playback.start_output(chunk)
 
         completed = False
         try:
-            if not reader.wait_until_playable(chunk):
+            reader.pipeline.report(
+                "playback-start",
+                chunk.generation,
+                started,
+                measurement="dispatch",
+                timing_provenance="measured",
+            )
+            if reader.first_pcm_on_prepare and not isinstance(
+                prepared,
+                (
+                    GeneratedAudioRoute,
+                    LiveFallbackRoute,
+                    LiveTTSRoute,
+                    SourceAudioRoute,
+                    PreparedPlayback,
+                ),
+            ):
+                reader.pipeline.prepared_pcm(chunk)
+
+            if not playback.wait_until_playable(chunk):
                 return
             with observe_playback_start(playback_started):
                 completed = reader.play_prepared(chunk, prepared) is not False
@@ -166,17 +163,7 @@ class SpeechWorkers:
         except Exception as error:
             reader._report_worker_error(error)
         finally:
-            if completed:
-                reader.wait_until_playable(chunk)
-            with reader.state_lock:
-                ended = reader.pipeline.playback_finished_locked(chunk, completed)
-                if reader.current_chunk is chunk:
-                    # A short line can finish between two UI refreshes.
-                    if completed and reader.is_playback_current(chunk):
-                        reader.last_completed_chunk = chunk
-                        if reader.reading_session is not None:
-                            reader.reading_session.finish_part(chunk)
-                    reader.current_chunk = None
+            ended = playback.end_dispatch(chunk, completed=completed)
             reader.pipeline.report(
                 "playback-completion",
                 chunk.generation,

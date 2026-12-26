@@ -347,7 +347,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.speech.run_next().result()
         self.playback.run_next().result()
         self.assertEqual(self.played, [text])
-        self.assertTrue(self.reader.last_completed_chunk.anecdote)
+        self.assertTrue(self.reader.playback.last_completed.anecdote)
         self.assertFalse(self.speech.jobs)
 
     def test_one_shot_read_passes_anecdote_context(self):
@@ -356,7 +356,7 @@ class LiveLayoutsTest(unittest.TestCase):
         )
         self.speech.run_next().result()
         self.playback.run_next().result()
-        chunk = self.reader.last_completed_chunk
+        chunk = self.reader.playback.last_completed
         self.assertTrue(chunk.one_shot and chunk.anecdote)
 
     def test_completed_entry_survives_repeat_and_temporary_caption(self):
@@ -390,7 +390,7 @@ class LiveLayoutsTest(unittest.TestCase):
         self.assertTrue(self.reader.repeat_last())
         self.speech.run_next().result()
         self.playback.run_next().result()
-        self.assertTrue(self.reader.last_completed_chunk.explicit_replay)
+        self.assertTrue(self.reader.playback.last_completed.explicit_replay)
         verify_entry()
         self.push("Temporary caption", kind="caption")
         self.speech.run_next().result()

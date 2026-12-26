@@ -190,7 +190,7 @@ class NavigationDispatchTest(unittest.TestCase):
                 generation = reader.active_generation
                 self.send_key.reset_mock()
                 transitions = []
-                reader.playback_state_changed = lambda: transitions.append(
+                reader.playback.state_changed = lambda: transitions.append(
                     reader.runtime_control_snapshot()
                 )
 
@@ -209,7 +209,7 @@ class NavigationDispatchTest(unittest.TestCase):
                     self.assertFalse(harness.timer_scheduler.pending("request"))
                     return False
 
-                real_wait = reader.wait_until_playable
+                real_wait = reader.playback.wait_until_playable
 
                 def act_after_deadline(chunk):
                     if reader.paused:
@@ -234,7 +234,9 @@ class NavigationDispatchTest(unittest.TestCase):
                         side_effect=pause_during_wait,
                     ) as audio_wait,
                     patch.object(
-                        reader, "wait_until_playable", side_effect=act_after_deadline
+                        reader.playback,
+                        "wait_until_playable",
+                        side_effect=act_after_deadline,
                     ),
                     patch(
                         "vntts.controller_components.system_output_available",
@@ -250,13 +252,13 @@ class NavigationDispatchTest(unittest.TestCase):
                 self.assertFalse(transitions[-1]["game_audio"])
                 if stop:
                     self.assertFalse(harness.timer_scheduler.pending("request"))
-                    self.assertIsNone(reader.last_completed_chunk)
+                    self.assertIsNone(reader.playback.last_completed)
                     self.assertFalse(controller.navigation.playback_leases)
                     self.assertFalse(controller.navigation.terminal_routes)
                     self.send_key.assert_not_called()
                     continue
 
-                self.assertEqual(reader.last_completed_chunk.generation, generation)
+                self.assertEqual(reader.playback.last_completed.generation, generation)
                 self.assertFalse(transitions[-1]["queued"])
                 self.assertEqual(transitions[-1]["speaking_text"], line.text)
                 harness.timer_scheduler.fire_next("request")

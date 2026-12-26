@@ -332,9 +332,14 @@ class ReadingSpeakerAnnouncements:
         if reader is None:
             raise RuntimeError("The speech engine is not ready")
 
+        announcement = None
+
         def announcement_started() -> None:
-            if reader.record_playback_start(
-                chunk, character="Narrator", text=f"{announced_speaker}."
+            if announcement is not None and reader.playback.start_output(
+                chunk,
+                character="Narrator",
+                text=f"{announced_speaker}.",
+                expected=announcement,
             ):
                 self._app.status_handler(f"Announcing speaker: {announced_speaker}")
 
@@ -351,24 +356,26 @@ class ReadingSpeakerAnnouncements:
             }
         )
         try:
-            reader.set_playback_audio(chunk, "Speaker announcement", voice_label or "")
+            announcement = reader.playback.set_audio(
+                chunk, "Speaker announcement", voice_label or ""
+            )
             with observe_playback_start(announcement_started):
                 if callable(play_route):
                     outcome = play_route(
                         route,
-                        playback_guard=lambda: reader.is_playback_current(chunk),
+                        playback_guard=lambda: reader.playback.is_allowed(chunk),
                     )
                 else:
                     assert callable(play_prepared)
                     outcome = play_prepared(
                         route.prepared,
-                        playback_guard=lambda: reader.is_playback_current(chunk),
+                        playback_guard=lambda: reader.playback.is_allowed(chunk),
                     )
         except PcmAdmissionRejected:
             outcome = PlaybackOutcome(PlaybackStatus.INTERRUPTED, None)
         finally:
             audio_lifecycle_context.reset(context_token)
-            reader.finish_playback(chunk)
+            reader.playback.finish_output(chunk, expected=announcement)
         if not isinstance(outcome, PlaybackOutcome):
             raise TypeError("Live backend returned an untyped announcement outcome")
         if (

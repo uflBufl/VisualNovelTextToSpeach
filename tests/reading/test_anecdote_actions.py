@@ -151,7 +151,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.assertIsNone(match(pair))
         self.assertIsNone(match(replace(detected, anecdote="narration")))
         self.assertEqual(match(detected), "reverse1999:hero-story-plot:11")
-        repeated = replace(self.reader.last_completed_chunk, explicit_replay=True)
+        repeated = replace(self.reader.playback.last_completed, explicit_replay=True)
         self.finish_entry(repeated)
         self.assertIsNone(match(detected))
         self.finish_entry(replace(repeated, resumed_part=(1, 1)))
@@ -326,7 +326,7 @@ class AnecdoteActionsTest(unittest.TestCase):
     def finish_entry(self, chunk):
         session = self.reader.reading_session
         session.clear_playback()
-        self.reader.last_completed_chunk = chunk
+        self.reader.playback.last_completed = chunk
         if chunk is not None:
             session.tracker.next_chunk_ordinal = 2
             session.bind_generation(session.tracker, chunk.generation)
@@ -411,7 +411,7 @@ class AnecdoteActionsTest(unittest.TestCase):
 
     def test_leaving_a_choice_for_normal_dialogue_releases_the_layout(self):
         dialogue = glyph_frame("The train has arrived.", cue=True)
-        for completed in (None, self.reader.last_completed_chunk):
+        for completed in (None, self.reader.playback.last_completed):
             with self.subTest(completed=completed):
                 self.finish_entry(completed)
                 self.assertIs(self.hold(dialogue), dialogue)
@@ -792,7 +792,7 @@ class AnecdoteActionsTest(unittest.TestCase):
         self.controller.anecdotes.script.hints = {
             "line": 'Select "Left" or "Right" in the game.'
         }
-        completed = self.reader.last_completed_chunk
+        completed = self.reader.playback.last_completed
         self.reader.advance.callback = Mock()
         for state in ("dispatched", "dialogue-hidden", "waiting", "failed"):
             self.controller._auto_advance_state_changed(state, 1, 1)
@@ -807,15 +807,15 @@ class AnecdoteActionsTest(unittest.TestCase):
             self.announce.call_args.args[:2],
             ("Narrator", 'Select "Left" or "Right" in the game.'),
         )
-        self.assertIs(self.reader.last_completed_chunk, completed)
+        self.assertIs(self.reader.playback.last_completed, completed)
         self.assertFalse(self.reader.speech.completed)
         self.reader.advance.callback.assert_not_called()
 
     def test_manual_gesture_waits_for_dialogue_and_has_text_fallback(self):
-        self.reader.current_chunk = self.reader.last_completed_chunk
+        self.reader.playback.current = self.reader.playback.last_completed
         self.hold(self.frame)
         self.assertFalse(self.playback.jobs)
-        self.reader.current_chunk = None
+        self.reader.playback.current = None
         self.hold(self.frame)
         self.announce.side_effect = RuntimeError("No narrator")
         with self.assertLogs("vntts.reading.notices", level="WARNING"):

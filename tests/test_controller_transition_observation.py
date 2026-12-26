@@ -181,7 +181,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader = self.reader_harness(controller).reader
         reader.active_generation = chunk.generation
         reader.speech.accepted[chunk.playback_id] = chunk
-        reader.current_chunk = chunk
+        reader.playback.current = chunk
         self.assertTrue(reader.toggle_pause())
         self.assertIn(lease, controller.navigation.playback_leases)
         self.assertNotIn(lease, controller.navigation.terminal_routes)
@@ -506,7 +506,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             Mock(), AudioRouteTrace(None, "game", "exact", None, None, "line-1", "test")
         )
         reader = Mock(active_generation=1)
-        reader.is_playback_current.return_value = True
+        reader.playback.is_allowed.return_value = True
 
         def play(_route, *, playback_guard):
             self.assertTrue(playback_guard())
@@ -612,7 +612,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     ),
                 )
                 reader = Mock(active_generation=1)
-                reader.is_playback_current.return_value = True
+                reader.playback.is_allowed.return_value = True
 
                 def play(_route, *, playback_guard, on_playback_dispatch):
                     self.assertTrue(playback_guard())
@@ -1672,7 +1672,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertFalse(controller.navigation.playback_leases)
                 self.assertEqual(reader.speech.futures, {})
                 self.assertFalse(tuple(reader.speech.waiting_locked()))
-                self.assertIsNone(reader.current_chunk)
+                self.assertIsNone(reader.playback.current)
                 self.assertTrue(controller.navigation.advance.dispatch())
                 controller._auto_advance_dialog.assert_called_once_with(
                     focus_verified=True, reports=ANY

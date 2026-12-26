@@ -981,7 +981,7 @@ class LiveReplayRunner:
             playback_started = monotonic()
             outcome = router.play_route(
                 prepared,
-                playback_guard=lambda: reader.is_playback_current(chunk),
+                playback_guard=lambda: reader.playback.is_allowed(chunk),
             )
             if (
                 isinstance(prepared, SourceAudioRoute)

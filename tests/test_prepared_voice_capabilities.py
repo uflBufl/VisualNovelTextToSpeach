@@ -301,13 +301,13 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         self.assertEqual(route.trace.chunk_ordinal, 0)
         backend.live_backend.prepare_playback.assert_not_called()
         controller.live_reader = Mock()
-        controller.live_reader.is_playback_current.return_value = False
+        controller.live_reader.playback.is_allowed.return_value = False
         interrupted = controller.speaker_announcements.play(
             chunk, route, routes.announced_speaker
         )
         self.assertIs(interrupted.status, PlaybackStatus.INTERRUPTED)
         self.assertFalse(backend.playback_owner.audio_output.plays)
-        controller.live_reader.is_playback_current.return_value = True
+        controller.live_reader.playback.is_allowed.return_value = True
         outcome = controller.speaker_announcements.play(
             chunk, route, routes.announced_speaker
         )
@@ -334,7 +334,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
     def test_announcement_setup_failure_restores_dialogue_playback_context(self):
         controller = self.announcement_controller()
         controller.live_reader = reader = Mock()
-        reader.set_playback_audio.side_effect = RuntimeError("Display failed")
+        reader.playback.set_audio.side_effect = RuntimeError("Display failed")
         chunk = SpeechChunk(1, "Ada", "Hello.")
         dialogue = PreparedPlayback(object(), None, None, None, "generated")
         announcements = controller.speaker_announcements
@@ -350,7 +350,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
             self.assertIs(audio_lifecycle_context.get(), context)
 
         self.assertIn("Display failed", logs.output[0])
-        reader.finish_playback.assert_called_once_with(chunk)
+        reader.playback.finish_output.assert_called_once_with(chunk, expected=None)
         self.assertIsNone(announcements.last_visible_speaker_key)
         self.assertEqual(self.errors, [])
 
@@ -389,7 +389,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         )
         self.assertIsInstance(announcement, LiveTTSRoute)
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         failed = PlaybackOutcome(
             PlaybackStatus.FAILED,
             None,
@@ -485,7 +485,7 @@ class PreparedVoiceCapabilitiesTest(unittest.TestCase):
         dialogue = PreparedPlayback(object(), None, None, None, "generated")
         backend.prepare_route = Mock(return_value=dialogue)
         controller.live_reader = Mock()
-        controller.live_reader.wait_until_playable.return_value = True
+        controller.live_reader.playback.wait_until_playable.return_value = True
         chunk = SpeechChunk(1, "Ada", "Hello.", ordinal=1)
         with (
             patch.object(

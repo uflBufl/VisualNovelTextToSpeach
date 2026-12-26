@@ -425,7 +425,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                     if chunk.explicit_replay and chunk.resumed_part is None:
                         self.assertFalse(reader.state_lock._is_owned())
                         self.assertTrue(
-                            reader.mark_output_interrupted(reader.current_chunk)
+                            reader.mark_output_interrupted(reader.playback.current)
                         )
                         if resume_inside_admission:
                             self.assertFalse(reader.toggle_pause())
@@ -544,9 +544,9 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 self.assertTrue(reader.toggle_pause())
                 try:
                     self.assertTrue(token.is_paused())
-                    self.assertIs(reader.current_chunk, chunk)
+                    self.assertIs(reader.playback.current, chunk)
                     reader._set_generation(3)
-                    self.assertTrue(reader.is_playback_current(chunk))
+                    self.assertTrue(reader.playback.is_allowed(chunk))
                 finally:
                     self.assertFalse(reader.toggle_pause())
                 self.assertFalse(token.is_paused())
@@ -615,13 +615,61 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.assertEqual(self.played, ["Fresh."])
         self.assertFalse(reader.speech.futures)
 
+    def test_skip_after_success_while_paused_revokes_completion(self):
+        paused = Event()
+        device_stops = []
+
+        def play(chunk, audio):
+            reader.toggle_pause()
+            paused.set()
+            return True
+
+        reader = self.create_reader(
+            play_prepared=play,
+            interrupt_speech=lambda: device_stops.append(reader.paused),
+        )
+        reader.enqueue("Ada", "Paused at the end.")
+        self.speech.run_next()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(self.playback.run_next)
+            try:
+                self.assertTrue(paused.wait(1))
+                self.assertTrue(reader.skip_current())
+                worker.result(timeout=1).result(timeout=0)
+                self.assertTrue(reader.paused)
+            finally:
+                reader.release_waiters()
+
+        self.assertEqual(device_stops, [True])
+        self.assertIsNone(reader.playback.current)
+        self.assertIsNone(reader.playback.last_completed)
+        self.assertIsNone(reader.pipeline.snapshot().last_playback_at)
+        self.assertIsNotNone(reader.pipeline.snapshot().last_playback_completed_at)
+        reader.report_error.assert_not_called()
+
+    def test_fatal_dispatch_report_releases_current_before_player_start(self):
+        def report(stage, *args, **details):
+            if stage == "playback-start":
+                raise KeyboardInterrupt
+
+        reader = self.create_reader(pipeline_event_handler=report)
+        chunk = SpeechChunk(0, "Ada", "Never played.")
+        with self.assertRaises(KeyboardInterrupt):
+            reader.speech.workers.play(chunk, "prepared")
+
+        self.assertIsNone(reader.playback.current)
+        self.assertIsNone(reader.playback.last_completed)
+        self.assertFalse(reader.skip_current())
+        self.assertIsNone(reader.pipeline.snapshot().last_playback_at)
+        self.assertEqual(self.played, [])
+
     def test_skip_stops_only_the_current_line_when_the_backend_cannot_interrupt(self):
         interrupt = Mock(return_value=False)
 
         def play(chunk, audio):
             if chunk.text == "First.":
                 self.assertTrue(reader.skip_current())
-            if reader.wait_until_playable(chunk):
+            if reader.playback.wait_until_playable(chunk):
                 self.played.append(audio)
 
         reader = self.create_reader(play_prepared=play, interrupt_speech=interrupt)

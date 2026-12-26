@@ -135,7 +135,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
             backend, "X", text, chunk.line_id
         )
         reader = Mock()
-        reader.is_playback_current.return_value = True
+        reader.playback.is_allowed.return_value = True
         controller._resolve_voice_label = Mock(return_value="voice")
         result = controller.dialogue_playback.dispatch(reader, chunk, audio)
         self.assertFalse(result.successful)

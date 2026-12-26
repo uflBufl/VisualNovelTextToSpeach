@@ -173,7 +173,7 @@ class ControllerComponentsTest(unittest.TestCase):
                 controller = AppController(AppSettings())
                 reader = controller.live_reader = AutoAdvanceFakeFrameHarness().reader
                 chunk = SpeechChunk(0, "Ada", "Interrupted.")
-                reader.last_spoken_chunk = chunk
+                reader.playback.last_dispatched = chunk
                 self.assertTrue(reader.mark_output_interrupted(chunk))
                 controller.status_handler = Mock()
                 with patch(
@@ -649,8 +649,8 @@ class ControllerComponentsTest(unittest.TestCase):
                     outcome,
                 )
                 backend.guard()
-                reader.is_playback_current.assert_called_with(chunk)
-                reader.wait_until_playable.assert_not_called()
+                reader.playback.is_allowed.assert_called_with(chunk)
+                reader.playback.wait_until_playable.assert_not_called()
 
     def test_interruption_uses_the_playback_backend_before_the_synthesis_engine(self):
         controller = AppController(AppSettings())

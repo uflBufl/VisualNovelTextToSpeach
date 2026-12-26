@@ -750,7 +750,7 @@ class ReadingAudioRouting:
                 app.shutdown_requested.is_set()
                 or app.live_reader is not reader
                 or app.speech_backend is not backend
-                or (reader is not None and not reader.is_playback_current(chunk))
+                or (reader is not None and not reader.playback.is_allowed(chunk))
             )
 
         target = app.diagnostics.audio_target(chunk)

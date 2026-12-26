@@ -268,7 +268,7 @@ class AudioEventOmissionTests(unittest.TestCase):
             controller.speech_backend = backend
             controller.dialogue_matcher = resolver
             controller.live_reader = Mock()
-            controller.live_reader.wait_until_playable.return_value = True
+            controller.live_reader.playback.wait_until_playable.return_value = True
             chunk = SpeechChunk(
                 1, queue_item.speaker, queue_item.text, line_id=queue_item.line_id
             )
