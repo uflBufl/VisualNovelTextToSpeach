@@ -209,7 +209,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                 fixture.accept(controller, lines[0])
                 reader = fixture.reader_harness(controller).reader
                 reader.clear_queue = Mock()
-                reader.enqueue = Mock(return_value=True)
+                reader.requests.enqueue_line = Mock(return_value=True)
                 cursor = controller.navigation.cursor.snapshot()
                 captured = FrameSnapshot(object(), visible=True, version=1)
                 latest = FrameSnapshot(
@@ -249,14 +249,14 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                     )
                 if change == "equivalent":
                     self.assertTrue(accepted)
-                    reader.enqueue.assert_called_once()
+                    reader.requests.enqueue_line.assert_called_once()
                     self.assertEqual(
                         controller.navigation.cursor.current_event_id, "event-2"
                     )
                 else:
                     self.assertFalse(accepted)
                     reader.clear_queue.assert_not_called()
-                    reader.enqueue.assert_not_called()
+                    reader.requests.enqueue_line.assert_not_called()
                     self.assertEqual(controller.navigation.cursor.snapshot(), cursor)
 
     def test_explicit_indexed_current_read_selects_visible_story_owner(self):

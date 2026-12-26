@@ -10,7 +10,6 @@ from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.dialog_capture import OCRUncertainError
 from vntts.reading.advance.coordinator import LiveAdvance
 from vntts.reading.controls import PlaybackControls
-from vntts.reading.documents import ReadingDocument
 from vntts.reading.frames import (
     Frame,
     FrameFingerprint,
@@ -39,13 +38,10 @@ from vntts.reading.observation import (
     ReadingObservation,
     observation_for,
 )
-from vntts.reading.page_progress import visible_page_text
-from vntts.reading.pipeline.ocr import (
-    frame_capture_evidence,
-)
 from vntts.reading.pipeline.recorder import PipelineRecorder
 from vntts.reading.session import ReadingSession
 from vntts.reading.speech_queue.playback import LivePlayback
+from vntts.reading.speech_queue.requests import SpeechRequests
 from vntts.reading.speech_queue.scheduler import LiveSpeechQueue
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
@@ -161,7 +157,7 @@ class LiveDialogReader:
         self.run_id = uuid4().hex
         self.pipeline = PipelineRecorder(self, pipeline_event_handler)
         self.active_generation = 0
-        self._explicit_generation_offset = 0
+        self.requests = SpeechRequests(self)
         self.suppressed_generation: int | None = None
         self.speech = LiveSpeechQueue(self, max_jobs=max_speech_jobs)
         self.playback = LivePlayback(self, playback_state_changed)
@@ -263,7 +259,7 @@ class LiveDialogReader:
         self.controls.restart_locked(paused=paused)
         self.run_id = uuid4().hex
         self.active_generation = 0
-        self._explicit_generation_offset = 0
+        self.requests.restart_locked()
         self.suppressed_generation = None
         self.playback.restart_locked()
         self.speech.restart_locked()
@@ -321,112 +317,6 @@ class LiveDialogReader:
     def release_waiters(self) -> None:
         with self.pause_condition:
             self.controls.release_waiters_locked()
-
-    def _explicit_generation(self, auto_advance_block_reason: str | None) -> int | None:
-        with ExitStack() as reports, self.state_lock:
-            if self.is_shutting_down:
-                return None
-            return self._explicit_generation_locked(auto_advance_block_reason, reports)
-
-    def _explicit_generation_locked(
-        self, auto_advance_block_reason: str | None, reports: ExitStack
-    ) -> int:
-        generation = self.active_generation + 1
-        # Explicit lines advance the shared queue without advancing the OCR tracker.
-        self._explicit_generation_offset += 1
-        self._set_generation_locked(generation, reports)
-        self.advance.explicit_line_locked(generation, auto_advance_block_reason)
-        return generation
-
-    def enqueue_page(self, frame: Frame) -> bool:
-        """Read one snapshot without advancing the live document position."""
-        texts = visible_page_text(observation_for(frame).page_lines)
-        capture_id, _ = frame_capture_evidence(frame)
-        with ExitStack() as reports, self.state_lock:
-            if (
-                not texts
-                or self.emergency_stopped
-                or self.is_shutting_down
-                or self.is_running
-            ):
-                return False
-            self._enqueue_page_locked(
-                texts, reports, one_shot=True, capture_id=capture_id
-            )
-        self.speech.dispatch()
-        return True
-
-    def _enqueue_page_locked(
-        self,
-        texts: tuple[str, ...],
-        reports: ExitStack,
-        *,
-        one_shot: bool = False,
-        capture_id: str | None = None,
-    ) -> None:
-        # A page cannot confirm a previously submitted dialogue input.
-        self.advance.stop_locked()
-        generation = self._explicit_generation_locked(
-            "screen-page" if one_shot else None, reports
-        )
-        self.speech.admit_page_locked(
-            SpeechChunk(
-                generation,
-                "Narrator",
-                text,
-                ordinal=ordinal,
-                run_id=self.run_id,
-                capture_id=capture_id,
-                one_shot=one_shot,
-                screen_page=True,
-            )
-            for ordinal, text in enumerate(texts, start=1)
-        )
-
-    def enqueue_document(self, document: ReadingDocument) -> bool:
-        """Keep a one-time map read in order and reuse each paragraph's audio."""
-        generation = self._explicit_generation("map")
-        if generation is None:
-            return False
-        self.speech.schedule(
-            SpeechChunk(
-                generation,
-                row.speaker,
-                row.text,
-                ordinal=ordinal,
-                line_id=row.line_id,
-                one_shot=True,
-            )
-            for ordinal, row in enumerate(document.rows, start=1)
-        )
-        return True
-
-    def enqueue(
-        self,
-        character: str,
-        text: str,
-        *,
-        line_id: str | None = None,
-        auto_advance_block_reason: str | None = None,
-        one_shot: bool = False,
-        anecdote: bool = False,
-    ) -> bool:
-        generation = self._explicit_generation(auto_advance_block_reason)
-        if generation is None:
-            return False
-        self.speech.schedule(
-            [
-                SpeechChunk(
-                    generation,
-                    character,
-                    text,
-                    line_id=line_id,
-                    one_shot=one_shot,
-                    anecdote=anecdote,
-                )
-            ]
-        )
-        return True
 
     def bind_current_frame_route(self) -> bool:
         with self.state_lock:

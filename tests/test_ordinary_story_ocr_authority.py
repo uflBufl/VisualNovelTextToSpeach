@@ -59,7 +59,9 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         )
         if owner is not None:
             self.assertTrue(
-                harness.reader.enqueue(owner.speaker, owner.text, line_id=owner.line_id)
+                harness.reader.requests.enqueue_line(
+                    owner.speaker, owner.text, line_id=owner.line_id
+                )
             )
         return controller, harness, library
 

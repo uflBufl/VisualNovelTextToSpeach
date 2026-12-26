@@ -4049,7 +4049,7 @@ class MainTest(unittest.TestCase):
             ),
         )
         chunks = tracker.observe_canonical("Alice", "Trusted line.", "story:1")
-        reader.speech.schedule_tracked(tracker, chunks)
+        reader.requests.schedule_tracked(tracker, chunks)
         generation = reader.active_generation
         controller._ocr_uncertain(OCRResult("Narrator", "noise", 12, "test", 1), 60)
         self.assertTrue(reader.frames.uncertain)
@@ -4106,12 +4106,12 @@ class MainTest(unittest.TestCase):
             prepare_chunk=prepare,
         )
         tracker = IncrementalDialogTracker()
-        reader.speech.schedule_tracked(
+        reader.requests.schedule_tracked(
             tracker, tracker.observe_canonical("Alice", "First line.", "story:1")
         )
         old_preparation = speech.jobs[0][0]
         controller._ocr_uncertain(OCRResult("Narrator", "noise", 10, "test", 1), 60)
-        reader.speech.schedule_tracked(
+        reader.requests.schedule_tracked(
             tracker, tracker.observe_canonical("Bob", "Next line.", "story:2")
         )
         self.assertFalse(old_preparation.cancelled())
@@ -4142,7 +4142,7 @@ class MainTest(unittest.TestCase):
                     prepare_chunk=lambda _chunk: "admitted audio",
                     interrupt_speech=Mock(return_value=True),
                 )
-                reader.enqueue("Alice", "Trusted line.")
+                reader.requests.enqueue_line("Alice", "Trusted line.")
                 speech.run_next()
                 pending, _, (chunk, _) = playback.jobs[0]
                 reader.playback.current = chunk
@@ -4304,7 +4304,7 @@ class MainTest(unittest.TestCase):
         self.assertFalse(controller._dialog_observed(third.speaker, third.text))
         self.assertTrue(controller.read_indexed_current_dialogue())
         controller.live_reader.bind_current_frame_route.assert_called_once_with()
-        controller.live_reader.enqueue.assert_called_once_with(
+        controller.live_reader.requests.enqueue_line.assert_called_once_with(
             third.speaker,
             third.text,
             line_id=third.line_id,
@@ -6362,14 +6362,14 @@ class MainTest(unittest.TestCase):
             reason="explicit-sequence-replacement"
         )
         running_reader.bind_current_frame_route.assert_called_once_with()
-        running_reader.enqueue.assert_called_once_with(
+        running_reader.requests.enqueue_line.assert_called_once_with(
             "Rhiannon",
             text,
             line_id="reverse1999:1:1",
         )
         self.assertIn("sequence 1", statuses[-1])
 
-        running_reader.enqueue.return_value = False
+        running_reader.requests.enqueue_line.return_value = False
 
         self.assertFalse(controller.resync_live_sequence("event-1"))
         self.assertEqual(
@@ -6443,7 +6443,7 @@ class MainTest(unittest.TestCase):
             live_sequence_plan_factory=Mock(return_value=plan),
         )
         reader = Mock(is_running=True)
-        reader.enqueue.return_value = True
+        reader.requests.enqueue_line.return_value = True
         controller.live_reader = reader
         controller.navigation.cursor.anchor_event("event-1")
         controller.history.add("Rhiannon", repeated)
@@ -6462,7 +6462,7 @@ class MainTest(unittest.TestCase):
 
         self.assertTrue(controller.select_expected_live_sequence_event("event-2"))
 
-        reader.enqueue.assert_called_once_with(
+        reader.requests.enqueue_line.assert_called_once_with(
             "Rhiannon",
             repeated,
             line_id="reverse1999:1:2",
@@ -6822,7 +6822,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertFalse(accepted)
-        controller.live_reader.enqueue.assert_not_called()
+        controller.live_reader.requests.enqueue_line.assert_not_called()
         self.assertEqual(
             controller.navigation.cursor.state, StoryCursorState.UNSYNCHRONIZED
         )

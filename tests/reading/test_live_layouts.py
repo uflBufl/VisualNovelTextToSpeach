@@ -352,7 +352,9 @@ class LiveLayoutsTest(unittest.TestCase):
 
     def test_one_shot_read_passes_anecdote_context(self):
         self.assertTrue(
-            self.reader.enqueue("Narrator", "Read once.", one_shot=True, anecdote=True)
+            self.reader.requests.enqueue_line(
+                "Narrator", "Read once.", one_shot=True, anecdote=True
+            )
         )
         self.speech.run_next().result()
         self.playback.run_next().result()
@@ -680,9 +682,7 @@ class LiveLayoutsTest(unittest.TestCase):
                 ),
                 complete=True,
             )
-        self.reader.advance.update_ready(
-            self.reader.reading_session.tracker, self.reader.active_generation
-        )
+        self.reader.advance.update_ready(self.reader.reading_session.tracker)
         self.assertIsNone(self.reader.advance.ready_generation)
 
     def switch_layout_after_sequence_dispatch(self):

@@ -197,9 +197,10 @@ class PageQueueTests(unittest.TestCase):
         texts = ("First page paragraph.", "Second page paragraph.")
         self.reader.stop_event.set()
         with patch(
-            "vntts.reading.live.frame_capture_evidence", return_value=("snapshot", 0.0)
+            "vntts.reading.speech_queue.requests.frame_capture_evidence",
+            return_value=("snapshot", 0.0),
         ):
-            self.assertTrue(self.reader.enqueue_page(page(*texts)))
+            self.assertTrue(self.reader.requests.enqueue_page(page(*texts)))
         self._play_all()
         self.assertFalse(self.reader.speech.accepted)
         self.assertIsNone(self.reader.speech.admit(self.played[-1]))
@@ -227,7 +228,7 @@ class PageQueueTests(unittest.TestCase):
             return True
 
         reader.play_prepared = play
-        self.assertTrue(reader.enqueue_page(page(*texts)))
+        self.assertTrue(reader.requests.enqueue_page(page(*texts)))
         while self.speech.jobs:
             self.speech.run_next().result()
         self.playback.run_next().result()
@@ -276,7 +277,7 @@ class PageQueueTests(unittest.TestCase):
                     ) as trace_lookup,
                     patch.object(app.speaker_announcements, "prepare") as announce,
                 ):
-                    self.assertTrue(self.reader.enqueue_page(page(text)))
+                    self.assertTrue(self.reader.requests.enqueue_page(page(text)))
                     self._play_all()
                     story_route.assert_not_called()
                     materialize.assert_not_called()

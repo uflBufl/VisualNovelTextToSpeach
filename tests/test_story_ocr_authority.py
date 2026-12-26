@@ -552,7 +552,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         harness = AutoAdvanceFakeFrameHarness()
         controller.live_reader = harness.reader
         self.assertTrue(
-            harness.reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+            harness.reader.requests.enqueue_line(
+                line.speaker, line.text, line_id=line.line_id
+            )
         )
         for text in (
             "Evrus ... Eurus ...",
@@ -605,7 +607,9 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                 raw = observed(line.text, dialogue_confidence=52.5)
                 if state != "no-owner":
                     self.assertTrue(
-                        reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+                        reader.requests.enqueue_line(
+                            line.speaker, line.text, line_id=line.line_id
+                        )
                     )
                     chunk = next(iter(reader.speech.accepted.values()))
                     resolved = controller.recognition.resolve_result(raw).ocr_result

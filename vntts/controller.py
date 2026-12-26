@@ -1269,11 +1269,13 @@ class AppController:
         if isinstance(reader, LiveDialogReader):
             reader.capture.observe_one_shot(frame)
         if frame is not None and frame.layout.page:
-            return isinstance(reader, LiveDialogReader) and reader.enqueue_page(frame)
+            return isinstance(
+                reader, LiveDialogReader
+            ) and reader.requests.enqueue_page(frame)
         if frame is not None and frame.document is not None and frame.document.rows:
-            return isinstance(reader, LiveDialogReader) and reader.enqueue_document(
-                frame.document
-            )
+            return isinstance(
+                reader, LiveDialogReader
+            ) and reader.requests.enqueue_document(frame.document)
         anecdote = frame is not None and frame.layout.anecdote
         canonical_character = self.recognition.canonical_character(character, text)
         resolved_line = self.recognition.resolve_early_dialogue(
@@ -1315,14 +1317,14 @@ class AppController:
                 prefer_synthesis=match is None,
                 fully_observed_line_id=self.recognition.fully_observed_line_id(),
             )
-            return reader.enqueue(
+            return reader.requests.enqueue_line(
                 routed_character,
                 routed_text,
                 line_id=line.line_id if line else None,
                 one_shot=True,
                 anecdote=anecdote,
             )
-        return reader.enqueue(
+        return reader.requests.enqueue_line(
             routed_character, routed_text, one_shot=True, anecdote=anecdote
         )
 

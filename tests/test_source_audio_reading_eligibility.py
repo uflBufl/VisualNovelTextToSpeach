@@ -388,8 +388,10 @@ class SourceAudioReadingEligibilityTests(unittest.TestCase):
         ):
             self.assertTrue(controller._enqueue_dialog("Ada", original.text))
 
-        character, text = controller.live_reader.enqueue.call_args.args
-        line_id = controller.live_reader.enqueue.call_args.kwargs["line_id"]
+        character, text = controller.live_reader.requests.enqueue_line.call_args.args
+        line_id = controller.live_reader.requests.enqueue_line.call_args.kwargs[
+            "line_id"
+        ]
         self.assertEqual(line_id, original.line_id)
         route = controller.speech_backend.prepare_route(
             character, text, line_id=line_id, resolve_unidentified=False

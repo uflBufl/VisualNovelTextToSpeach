@@ -1,8 +1,8 @@
 """Speech history, playback completion and advance ownership across layouts."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from copy import copy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from vntts.dialog import ocr_texts_equivalent
@@ -138,19 +138,6 @@ class ReadingSession:
             # Restoring a tracker assigns a new generation to the same entry.
             # Playback already queued can still complete under an older one.
             self._anecdote_occurrences[generation] = state.lease
-
-    def bind_chunks(
-        self,
-        tracker: IncrementalDialogTracker,
-        chunks: Iterable[SpeechChunk],
-        offset: int,
-    ) -> Iterable[SpeechChunk]:
-        self.bind_generation(tracker, tracker.generation + offset)
-        anecdote = self.reading_anecdote
-        return (
-            replace(chunk, generation=chunk.generation + offset, anecdote=anecdote)
-            for chunk in chunks
-        )
 
     def clear_playback(self) -> None:
         for state in self.advance_states.values():

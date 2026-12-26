@@ -54,7 +54,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         self.assertEqual(len(chunks), 1)
         if replay:
             chunks = [replace(chunks[0], explicit_replay=True)]
-        reader.speech.schedule_tracked(tracker, chunks)
+        reader.requests.schedule_tracked(tracker, chunks)
         chunk = speech.jobs[0][2][0]
         if qualify:
             self.assertEqual(
@@ -76,7 +76,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         reader, tracker, old, authority, speech, playback, writes = self.candidate()
         replacement = self.correct(reader, tracker, authority)
         self.assertEqual(replacement[0].line_id, "line")
-        reader.speech.schedule_tracked(tracker, replacement)
+        reader.requests.schedule_tracked(tracker, replacement)
         self.assertTrue(speech.jobs[0][0].cancelled())
         speech.run_next()
         speech.run_next()
@@ -146,7 +146,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         try:
             replacement = self.correct(reader, tracker, authority)
             self.assertIsNotNone(replacement)
-            reader.speech.schedule_tracked(tracker, replacement)
+            reader.requests.schedule_tracked(tracker, replacement)
             self.assertFalse(reader.repeat_last())
             new_generation = reader.active_generation
         finally:
@@ -165,7 +165,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
         reader, tracker, older, authority, speech, *_ = self.candidate()
         tracker.expect_new_dialog()
         chunks = tracker.observe("Narrator", FULL)
-        reader.speech.schedule_tracked(tracker, chunks)
+        reader.requests.schedule_tracked(tracker, chunks)
         current = speech.jobs[-1][2][0]
         self.assertNotEqual(older.generation, current.generation)
         self.assertTrue(reader.speech.corrections.allow_replacement(current))
@@ -218,7 +218,7 @@ class LiveUnheardReplacementTest(unittest.TestCase):
                 self.assertNotIn(old.playback_id, reader.speech.accepted)
                 reader.accept_chunk = lambda chunk: chunk
                 reader.play_prepared = play
-                reader.speech.schedule_tracked(tracker, replacement)
+                reader.requests.schedule_tracked(tracker, replacement)
                 speech.run_next().result()
                 playback.run_next().result()
                 self.assertEqual(writes, [FULL])

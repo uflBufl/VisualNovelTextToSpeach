@@ -232,8 +232,14 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertEqual(reader.speech.accepted, {})
 
         reader.accept_chunk = controller.navigation.playback.accept_chunk
-        self.assertTrue(reader.enqueue(line.speaker, line.text, line_id=line.line_id))
+        self.assertTrue(
+            reader.requests.enqueue_line(line.speaker, line.text, line_id=line.line_id)
+        )
 
+        # The same sequence occurrence already has an owner.
+        self.assertFalse(
+            reader.requests.enqueue_line(line.speaker, line.text, line_id=line.line_id)
+        )
         self.assertEqual(len(controller.navigation.admitted_chunks), 1)
         self.assertEqual(len(reader.speech.accepted), 1)
         reader.report_error.assert_not_called()
@@ -298,7 +304,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         reader.skip_current()
 
                 reader.pipeline.handler = skip_at_dispatch
-                reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+                reader.requests.enqueue_line(
+                    line.speaker, line.text, line_id=line.line_id
+                )
                 (lease,) = controller.navigation.admitted_chunks
                 if stage == "sealed":
                     reader.speech.seal(reader.active_generation)
@@ -310,7 +318,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 reader.play_prepared.assert_not_called()
                 self.assertEqual(controller.navigation.admitted_chunks, {})
                 self.assertEqual(controller.navigation.playback_leases, set())
-                reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+                reader.requests.enqueue_line(
+                    line.speaker, line.text, line_id=line.line_id
+                )
                 self.assertIn(lease, controller.navigation.admitted_chunks)
                 self.assertEqual(harness.errors, [])
 
@@ -323,7 +333,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 line = lines[0]
                 controller._dialog_observed(line.speaker, line.text)
                 self.assertTrue(
-                    reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+                    reader.requests.enqueue_line(
+                        line.speaker, line.text, line_id=line.line_id
+                    )
                 )
                 chunk = next(iter(reader.speech.accepted.values()))
                 lease = SequenceEventLease(

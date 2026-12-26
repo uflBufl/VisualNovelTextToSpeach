@@ -186,7 +186,7 @@ class NavigationDispatchTest(unittest.TestCase):
                     version=1,
                 )
                 self.assertTrue(reader.bind_current_frame_route())
-                reader.speech.schedule_tracked(tracker, chunks)
+                reader.requests.schedule_tracked(tracker, chunks)
                 generation = reader.active_generation
                 self.send_key.reset_mock()
                 transitions = []

@@ -201,7 +201,7 @@ class LiveShutdownTest(unittest.TestCase):
         self.assertTrue(reader.is_shutting_down)
         self.assertFalse(reader.start())
         self.assertFalse(reader.resume_after_emergency())
-        self.assertFalse(reader.enqueue("Ada", "new line"))
+        self.assertFalse(reader.requests.enqueue_line("Ada", "new line"))
         self.assertFalse(reader.playback.wait_until_playable(chunk))
         reader.speech.schedule([chunk])
         reader.workers.capture_executor.submit.assert_not_called()

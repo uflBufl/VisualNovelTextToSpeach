@@ -207,10 +207,10 @@ class LiveDialogueHistoryTest(unittest.TestCase):
                 playback_state_changed=changed,
             )
         )
-        reader.enqueue("Ada", "Skipped.")
+        reader.requests.enqueue_line("Ada", "Skipped.")
         self.assertTrue(reader.paused)
         self.assertEqual(self.texts(), [])
-        reader.enqueue("Ada", "Next.")
+        reader.requests.enqueue_line("Ada", "Next.")
         reader.toggle_pause()
 
         reader.report_error.assert_not_called()
@@ -262,7 +262,7 @@ class LiveDialogueHistoryTest(unittest.TestCase):
                     playback_state_changed=changed,
                 )
                 self.controller.live_reader = reader
-                reader.enqueue("Ada", "Hello.")
+                reader.requests.enqueue_line("Ada", "Hello.")
 
                 reader.report_error.assert_not_called()
                 self.assertEqual(len(announcement), 1)

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from vntts.cleanup import attempt_cleanup, cleanup_on_exit
 from vntts.reading.limits import positive_count
 from vntts.reading.speech_queue.corrections import SpeechCorrections
+from vntts.reading.speech_queue.requests import SpeechBatch
 from vntts.reading.speech_queue.workers import SpeechWorkers
 
 if TYPE_CHECKING:
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
     from vntts.reading.controls import ReplayState
     from vntts.reading.live import LiveDialogReader
-    from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
+    from vntts.reading.tracking import SpeechChunk
 
 
 class LiveSpeechQueue:
@@ -135,35 +136,41 @@ class LiveSpeechQueue:
             **self.gate_details_locked(),
         )
 
-    def _may_admit_locked(self, chunk: SpeechChunk) -> bool:
+    def _may_admit_locked(self, chunk: SpeechChunk, batch: SpeechBatch) -> bool:
         reader = self._reader
         return (
-            chunk.run_id in (None, reader.run_id)
+            batch.is_current_locked(reader)
             and chunk.generation >= reader.active_generation
             and reader.suppressed_generation != chunk.generation
             and chunk.playback_id not in self.cancelled
             and chunk.playback_id not in self.completed
-            and not reader.emergency_stopped
-            and not reader.is_shutting_down
         )
 
     def admit(
-        self, chunk: SpeechChunk, *, replay_state: ReplayState | None = None
+        self,
+        chunk: SpeechChunk,
+        *,
+        replay_state: ReplayState | None = None,
+        batch: SpeechBatch | None = None,
     ) -> SpeechChunk | None:
         reader = self._reader
         key = chunk.playback_id
         with reader.state_lock:
             if key in self.accepted:
                 return self.accepted[key]
-            if key in self._admitting or not self._may_admit_locked(chunk):
+            if batch is None:
+                batch = SpeechBatch.capture_locked(reader)
+            if (
+                key in self._admitting
+                or chunk.run_id not in (None, batch.run_id)
+                or not self._may_admit_locked(chunk, batch)
+            ):
                 return None
-            epoch = self.epoch
             self._admitting.add(key)
             chunk = replace(
                 chunk,
-                run_id=reader.run_id,
-                capture_id=chunk.capture_id
-                or reader.pipeline.snapshot().last_route_capture_id,
+                run_id=batch.run_id,
+                capture_id=chunk.capture_id or batch.capture_id,
             )
         # The controller may need the story lock, which precedes the reader lock.
         try:
@@ -176,10 +183,8 @@ class LiveSpeechQueue:
             self._admitting.discard(key)
             if accepted is None:
                 return None
-            valid = (
-                epoch == self.epoch
-                and accepted.run_id == reader.run_id
-                and self._may_admit_locked(accepted)
+            valid = accepted.run_id == batch.run_id and self._may_admit_locked(
+                accepted, batch
             )
             if valid and replay_state is not None:
                 valid = reader.controls.admit_replay_locked(replay_state)
@@ -206,10 +211,9 @@ class LiveSpeechQueue:
                 )
         if not accepted.screen_page:
             reader.reject_chunk(accepted)
-        if not valid:
-            return None
-        report()
-        return accepted
+        if valid:
+            report()
+        return None
 
     def _insert_locked(self, chunk: SpeechChunk, *, first: bool = False) -> None:
         # Admission and FIFO insertion are one commit. A later line must never
@@ -220,41 +224,25 @@ class LiveSpeechQueue:
             self._pending.move_to_end(key, last=False)
         self._reader.pipeline.sentence_ready_locked(chunk)
 
-    def admit_page_locked(self, chunks: Iterable[SpeechChunk]) -> None:
+    def insert_page_locked(self, chunks: Iterable[SpeechChunk]) -> None:
         for chunk in chunks:
             self._insert_locked(chunk)
 
-    def tracked_generation_locked(self, tracker: IncrementalDialogTracker) -> int:
-        return tracker.generation + self._reader._explicit_generation_offset
-
-    def schedule_tracked(
-        self, tracker: IncrementalDialogTracker, chunks: Iterable[SpeechChunk]
-    ) -> None:
-        """Bind tracker output to the reader generation, even for an empty batch."""
-        reader = self._reader
-        with ExitStack() as reports, reader.state_lock:
-            if reader.stop_event.is_set() or reader.is_shutting_down:
-                return
-            offset = reader._explicit_generation_offset
-            generation = self.tracked_generation_locked(tracker)
-            session = reader.reading_session
-            if session is not None:
-                scheduled = session.bind_chunks(tracker, chunks, offset)
-            else:
-                scheduled = (
-                    replace(chunk, generation=chunk.generation + offset)
-                    for chunk in chunks
-                )
-            reader._set_generation_locked(generation, reports)
-        self.schedule(scheduled)
-        reader.advance.update_ready(tracker, generation)
-
-    def schedule(self, chunks: Iterable[SpeechChunk]) -> None:
+    def schedule(
+        self, chunks: Iterable[SpeechChunk], *, batch: SpeechBatch | None = None
+    ) -> bool:
+        """Return whether any row was admitted, even if playback finished inline."""
+        if batch is None:
+            with self._reader.state_lock:
+                batch = SpeechBatch.capture_locked(self._reader)
+        admitted = False
         try:
             for chunk in chunks:
-                self.admit(chunk)
+                if self.admit(chunk, batch=batch) is not None:
+                    admitted = True
         finally:
             self.dispatch()
+        return admitted
 
     def _withdraw_locked(self, chunk: SpeechChunk) -> bool:
         if self.accepted.get(chunk.playback_id) is not chunk:

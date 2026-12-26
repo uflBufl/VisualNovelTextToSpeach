@@ -64,7 +64,7 @@ class LiveOCRWorker:
             current = frames.dialogue.tracker
             chunks = ocr.call("flushing-tracker", current.flush)
             ocr.call(
-                "scheduling-flush", reader.speech.schedule_tracked, current, chunks
+                "scheduling-flush", reader.requests.schedule_tracked, current, chunks
             )
         ocr.progress("finished")
 
@@ -160,7 +160,7 @@ class OCRFrameConsumer:
         if result.chunks is not None:
             ocr.call(
                 "scheduling-speech",
-                reader.speech.schedule_tracked,
+                reader.requests.schedule_tracked,
                 tracker,
                 result.chunks,
             )
@@ -197,7 +197,7 @@ class OCRFrameConsumer:
             texts = self.page_progress.observe(screen.page_lines)
             reader._record_route_observation(snapshot, "ocr")
             if texts:
-                reader._enqueue_page_locked(texts, reports, capture_id=capture_id)
+                reader.requests.admit_page_locked(texts, reports, capture_id=capture_id)
             reader.frames.screen_serial += 1
             serial = reader.frames.screen_serial
             queue_epoch = reader.speech.epoch

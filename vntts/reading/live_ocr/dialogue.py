@@ -60,7 +60,7 @@ class LiveDialogue:
             self.tracker = tracker
             self._previous = None
             reader._set_generation_locked(
-                reader.speech.tracked_generation_locked(tracker), reports
+                reader.requests.tracked_generation_locked(tracker), reports
             )
 
     def observe(
@@ -125,7 +125,7 @@ class LiveDialogue:
             ocr.call(
                 "tracking-empty", self.tracker.observe, character or "Narrator", ""
             )
-            reader.advance.update_ready(self.tracker, reader.active_generation)
+            reader.advance.update_ready(self.tracker)
         if silent_id:
             # This event bypasses the controller. Even identical words after it
             # belong to a new occurrence and need a new routing decision.
@@ -325,7 +325,7 @@ class LiveDialogue:
                 if canonical.check.state_refusal_locked() is not None:
                     return None
                 decision = queue.corrections.resolve_locked(
-                    queue.tracked_generation_locked(tracker),
+                    reader.requests.tracked_generation_locked(tracker),
                     character,
                     tracker.committed_text,
                     cleanup,
@@ -351,6 +351,9 @@ class LiveDialogue:
         ):
             with reader.state_lock:
                 queue.corrections.remember_identity_locked(
-                    queue.tracked_generation_locked(tracker), character, text, line_id
+                    reader.requests.tracked_generation_locked(tracker),
+                    character,
+                    text,
+                    line_id,
                 )
         return chunks

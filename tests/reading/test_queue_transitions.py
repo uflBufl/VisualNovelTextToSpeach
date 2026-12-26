@@ -2,10 +2,15 @@ import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from threading import Event, Thread
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tests.reading import test_live as live_tests
 from vntts.audio.control import playback_pause_context
+from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.documents import ReadingDocument
+from vntts.reading.observation import ReadingLayout
+from vntts.reading.session import ReadingSession
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 
 
@@ -41,15 +46,164 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         def accept(chunk):
             if chunk.text == "Old.":
                 reader.clear_queue()
-                reader.enqueue("Ada", "Fresh.")
+                reader.requests.enqueue_line("Ada", "Fresh.")
             return chunk
 
         reader = self.create_reader(accept_chunk=accept, reject_chunk=rejected)
-        reader.enqueue("Ada", "Old.")
+        self.assertFalse(reader.requests.enqueue_line("Ada", "Old."))
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
         self.assertEqual(rejected.call_args.args[0].text, "Old.")
+
+    def test_restart_from_generation_listener_cannot_admit_old_text_to_new_run(self):
+        def report(stage, *_args, **_details):
+            if stage == "stable-text" and reader.run_id == original:
+                self.assertFalse(reader.state_lock._is_owned())
+                self.assertTrue(reader.start())
+
+        reader = self.create_reader(
+            capture_executor=live_tests.QueuedExecutor(),
+            ocr_executor=live_tests.QueuedExecutor(),
+            pipeline_event_handler=report,
+        )
+        original = reader.run_id
+        self.assertFalse(reader.requests.enqueue_line("Ada", "Old.", one_shot=True))
+        self.assertNotEqual(reader.run_id, original)
+        self.assertFalse(reader.speech.accepted)
+        self.assertFalse(self.speech.jobs)
+
+        tracker = IncrementalDialogTracker()
+        chunks = tracker.observe_canonical("Ada", "Fresh.", "new")
+        reader.requests.schedule_tracked(tracker, chunks)
+        self.assertEqual(reader.active_generation, tracker.generation)
+        self.drain()
+        self.assertEqual(self.played, ["Fresh."])
+        reader.report_error.assert_not_called()
+
+    def test_capture_stop_during_admission_revokes_ocr_but_allows_manual_speech(self):
+        def accept(chunk):
+            self.assertFalse(reader.state_lock._is_owned())
+            if not chunk.one_shot:
+                self.assertTrue(reader.stop())
+            return chunk
+
+        released = Mock()
+        reader = self.create_reader(accept_chunk=accept, reject_chunk=released)
+        reader.workers.capture_future = Future()
+        tracker = IncrementalDialogTracker()
+        reader.requests.schedule_tracked(
+            tracker, tracker.observe_canonical("Ada", "Old.", "line")
+        )
+        reader.workers.capture_future.set_result(None)
+
+        released.assert_called_once()
+        self.assertEqual(released.call_args.args[0].text, "Old.")
+        self.assertIsNone(reader.advance.ready_generation)
+        self.assertFalse(reader.speech.accepted)
+        self.assertTrue(reader.requests.enqueue_line("Ada", "Manual.", one_shot=True))
+        self.drain()
+        self.assertEqual(self.played, ["Manual."])
+
+    def test_document_uses_the_original_capture_for_every_row_and_only_one_generation(
+        self,
+    ):
+        def frame(identity):
+            return SimpleNamespace(provenance=SimpleNamespace(capture_id=identity))
+
+        def accept(chunk):
+            self.assertFalse(reader.state_lock._is_owned())
+            reader.capture.observe_one_shot(frame("later"))
+            return chunk
+
+        reader = self.create_reader(accept_chunk=accept)
+        reader.capture.observe_one_shot(frame("original"))
+        rows = (
+            ChapterDialogue("first", "chapter", 1, "Ada", "First.", None),
+            ChapterDialogue("second", "chapter", 2, "Bob", "Next.", None),
+        )
+        document = ReadingDocument("note", "Note", "First. Next.", rows=rows)
+        reader.stop_event.set()
+        self.assertTrue(reader.requests.enqueue_document(document))
+        chunks = list(reader.speech.accepted.values())
+        self.assertEqual(
+            [(c.generation, c.ordinal, c.line_id, c.capture_id) for c in chunks],
+            [(1, 1, "first", "original"), (1, 2, "second", "original")],
+        )
+        self.assertEqual(reader.advance.block_reason, "map")
+        self.drain()
+        self.assertEqual(self.played, ["First.", "Next."])
+        reader.report_error.assert_not_called()
+
+    def test_document_reports_whether_any_paragraph_entered_the_queue(self):
+        reader = self.create_reader(
+            accept_chunk=lambda chunk: chunk if chunk.line_id == "second" else None
+        )
+        rows = (
+            ChapterDialogue("first", "chapter", 1, "Ada", "First.", None),
+            ChapterDialogue("second", "chapter", 2, "Bob", "Next.", None),
+            ChapterDialogue("last", "chapter", 3, "Ada", "Last.", None),
+        )
+        self.assertTrue(
+            reader.requests.enqueue_document(
+                ReadingDocument("note", "Note", "First. Next. Last.", rows=rows)
+            )
+        )
+        self.assertFalse(
+            reader.requests.enqueue_document(
+                ReadingDocument("other", "Other", "First.", rows=rows[:1])
+            )
+        )
+        self.drain()
+        self.assertEqual(self.played, ["Next."])
+
+    def test_manual_read_keeps_anecdote_completion_on_the_queued_generation(self):
+        reader = self.create_reader()
+        session = ReadingSession(
+            IncrementalDialogTracker(), IncrementalDialogTracker, {}
+        )
+        reader.reading_session = session
+        tracker = session.select(ReadingLayout("story", "anecdote"))
+        self.assertTrue(reader.requests.enqueue_line("Ada", "Manual.", one_shot=True))
+        self.drain()
+
+        reader.requests.schedule_tracked(
+            tracker, tracker.observe_canonical("Bob", "Next.", "next")
+        )
+        self.drain()
+        self.assertEqual(self.played, ["Manual.", "Next."])
+        self.assertEqual(reader.active_generation, tracker.generation + 1)
+        self.assertIsNotNone(reader.playback.last_completed)
+        self.assertIsNone(session.completed_anecdote(tracker.generation))
+        self.assertIs(
+            session.completed_anecdote(reader.active_generation),
+            reader.playback.last_completed,
+        )
+
+    def test_unavailable_explicit_requests_do_not_advance_the_tracker_offset(self):
+        accept = Mock(side_effect=lambda chunk: chunk)
+        reader = self.create_reader(accept_chunk=accept)
+        tracker = IncrementalDialogTracker()
+        empty = ReadingDocument("note", "Empty", "")
+        self.assertFalse(reader.requests.enqueue_document(empty))
+        self.assertTrue(reader.requests.enqueue_line("Ada", "First."))
+        original = reader.active_generation
+        reader.emergency_stop()
+        accept.reset_mock()
+        document = ReadingDocument(
+            "note",
+            "Note",
+            "Hello.",
+            rows=(ChapterDialogue("id", "chapter", 1, "Ada", "Hello.", None),),
+        )
+        self.assertFalse(reader.requests.enqueue_line("Ada", "Blocked."))
+        self.assertFalse(reader.requests.enqueue_document(document))
+        self.assertEqual(reader.active_generation, original)
+        with reader.state_lock:
+            self.assertEqual(
+                reader.requests.tracked_generation_locked(tracker), original
+            )
+        accept.assert_not_called()
 
     def test_admitted_head_owns_the_only_slot_before_its_caller_dispatches(self):
         reader = self.create_reader(max_speech_jobs=1)
@@ -73,11 +227,11 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader = self.create_reader(max_speech_jobs=1)
         reader.workers.capture_future = Future()
         reader.toggle_pause()
-        reader.enqueue("Ada", "Paused.")
+        reader.requests.enqueue_line("Ada", "Paused.")
         self.assertFalse(self.speech.jobs)
         self.assertTrue(reader.stop())
         reader.workers.capture_future.set_result(None)
-        reader.enqueue("Ada", "Later.")
+        reader.requests.enqueue_line("Ada", "Later.")
         self.drain()
         reader.wait(timeout_seconds=1)
         self.assertEqual(self.played, ["Paused.", "Later."])
@@ -85,7 +239,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
     def test_cancelled_queued_preparation_only_updates_queue_depth(self):
         prepare = Mock()
         reader = self.create_reader(prepare_chunk=prepare, first_pcm_on_prepare=True)
-        reader.enqueue("Ada", "Cancelled.")
+        reader.requests.enqueue_line("Ada", "Cancelled.")
         pending = self.speech.jobs[0][0]
         queued = reader.pipeline.snapshot()
         self.assertEqual(queued.speech_queue_depth, 1)
@@ -109,7 +263,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 reader = self.create_reader(
                     prepare_chunk=prepare, first_pcm_on_prepare=True
                 )
-                reader.enqueue("Ada", "No audio.")
+                reader.requests.enqueue_line("Ada", "No audio.")
                 self.assertEqual(reader.pipeline.snapshot().speech_queue_depth, 1)
 
                 self.drain()
@@ -123,9 +277,9 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
     def test_older_preparation_does_not_record_first_pcm_for_newer_dialogue(self):
         reader = self.create_reader(max_speech_jobs=1, first_pcm_on_prepare=True)
-        reader.enqueue("Ada", "Earlier.")
+        reader.requests.enqueue_line("Ada", "Earlier.")
         earlier_generation = reader.active_generation
-        reader.enqueue("Ada", "Later.")
+        reader.requests.enqueue_line("Ada", "Later.")
         later_generation = reader.active_generation
 
         self.speech.run_next()
@@ -286,16 +440,18 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 executor.submit = submit
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     if stage == "prepare":
-                        producer = pool.submit(reader.enqueue, "Ada", "Revoked.")
+                        producer = pool.submit(
+                            reader.requests.enqueue_line, "Ada", "Revoked."
+                        )
                     else:
-                        reader.enqueue("Ada", "Revoked.")
+                        reader.requests.enqueue_line("Ada", "Revoked.")
                         producer = pool.submit(self.speech.run_next)
                     try:
                         self.assertTrue(submitted.wait(2))
                         self.assertTrue(reader.clear_queue())
                         with self.assertRaises(TimeoutError):
                             reader.wait(timeout_seconds=0)
-                        reader.enqueue("Ada", "Next.")
+                        reader.requests.enqueue_line("Ada", "Next.")
                     finally:
                         publish.set()
                     producer.result(timeout=2)
@@ -313,7 +469,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 events = []
 
                 def stop():
-                    reader.enqueue("Ada", "Fresh.")
+                    reader.requests.enqueue_line("Ada", "Fresh.")
                     events.append("device stopped")
 
                 def play(chunk, audio):
@@ -330,7 +486,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                     return submit(fn, chunk)
 
                 self.speech.submit = trace_submit
-                reader.enqueue("Ada", "Old.")
+                reader.requests.enqueue_line("Ada", "Old.")
                 if action == "clear":
                     reader.clear_queue()
                 self.drain()
@@ -343,8 +499,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 report = Mock(side_effect=RuntimeError("Reporter closed"))
                 reader = self.create_reader(max_speech_jobs=1, report_error=report)
-                reader.enqueue("Ada", "Failed.")
-                reader.enqueue("Ada", "Fresh.")
+                reader.requests.enqueue_line("Ada", "Failed.")
+                reader.requests.enqueue_line("Ada", "Fresh.")
                 if stage == "play":
                     self.speech.run_next()
                 executor = self.speech if stage == "prepare" else self.playback
@@ -378,7 +534,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         tracker = IncrementalDialogTracker()
         chunks = tracker.observe_canonical("Ada", "Accepted.", "A")
 
-        reader.speech.schedule_tracked(tracker, chunks)
+        reader.requests.schedule_tracked(tracker, chunks)
         self.drain()
 
         self.assertEqual(lock_states, [False])
@@ -400,8 +556,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
     def test_paused_repeats_play_the_last_spoken_line_across_a_dialogue_seal(self):
         reader = self.create_reader(prepare_chunk=lambda chunk: chunk.line_id)
-        reader.enqueue("Ada", "Again.", line_id="first")
-        reader.enqueue("Ada", "Again.", line_id="second")
+        reader.requests.enqueue_line("Ada", "Again.", line_id="first")
+        reader.requests.enqueue_line("Ada", "Again.", line_id="second")
         self.drain()
         reader.toggle_pause()
 
@@ -441,7 +597,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 reader = self.create_reader(
                     accept_chunk=accept, reject_chunk=rejected, play_prepared=play
                 )
-                reader.enqueue("Ada", "Interrupted.")
+                reader.requests.enqueue_line("Ada", "Interrupted.")
                 self.drain()
 
                 self.assertEqual(attempts, [False])
@@ -458,11 +614,11 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
     def test_start_does_not_repeat_the_last_line_of_an_earlier_run(self):
         reader = self.create_reader()
-        reader.enqueue("Ada", "Previous session.")
+        reader.requests.enqueue_line("Ada", "Previous session.")
         self.drain()
         self.assertTrue(reader.start())
         self.assertFalse(reader.repeat_last())
-        reader.enqueue("Ada", "Current session.")
+        reader.requests.enqueue_line("Ada", "Current session.")
         self.drain()
         self.assertTrue(reader.repeat_last())
         self.drain()
@@ -482,9 +638,9 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return True
 
         reader = self.create_reader(play_prepared=play, max_speech_jobs=2)
-        reader.enqueue("Ada", "First.", line_id="first")
-        reader.enqueue("Ada", "Second.", line_id="second")
-        reader.enqueue("Ada", "Third.", line_id="third")
+        reader.requests.enqueue_line("Ada", "First.", line_id="first")
+        reader.requests.enqueue_line("Ada", "Second.", line_id="second")
+        reader.requests.enqueue_line("Ada", "Third.", line_id="third")
         timers = live_tests.ManualTimerScheduler()
         self.enterContext(
             patch("vntts.reading.advance.coordinator.Timer", side_effect=timers.create)
@@ -522,9 +678,9 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return True
 
         reader = self.create_reader(play_prepared=play, max_speech_jobs=2)
-        reader.enqueue("Ada", "First.")
-        reader.enqueue("Ada", "Second.")
-        reader.enqueue("Ada", "Third.")
+        reader.requests.enqueue_line("Ada", "First.")
+        reader.requests.enqueue_line("Ada", "Second.")
+        reader.requests.enqueue_line("Ada", "Third.")
         self.drain()
 
         self.assertEqual(self.played, ["First.", "First.", "Second.", "Third."])
@@ -555,8 +711,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader = self.create_reader(
             prepare_chunk=prepare, play_prepared=play, interrupt_speech=interrupt
         )
-        reader.enqueue("Ada", "First.")
-        reader.enqueue("Ada", "Second.")
+        reader.requests.enqueue_line("Ada", "First.")
+        reader.requests.enqueue_line("Ada", "Second.")
         self.drain()
 
         reader.report_error.assert_not_called()
@@ -577,8 +733,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return chunk.text
 
         reader = self.create_reader(prepare_chunk=prepare)
-        reader.enqueue("Ada", "First.")
-        reader.enqueue("Ada", "Second.")
+        reader.requests.enqueue_line("Ada", "First.")
+        reader.requests.enqueue_line("Ada", "Second.")
         worker = Thread(target=self.speech.run_next)
         worker.start()
         try:
@@ -603,12 +759,12 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return chunk.text
 
         reader = self.create_reader(max_speech_jobs=1, prepare_chunk=prepare)
-        reader.enqueue("Ada", "Old.")
+        reader.requests.enqueue_line("Ada", "Old.")
         self.speech.run_next()
         old = next(iter(reader.speech.accepted.values()))
         with ExitStack() as cleanup, reader.state_lock:
             reader.speech.cancel_locked(old, cleanup)
-        reader.enqueue("Ada", "Fresh.")
+        reader.requests.enqueue_line("Ada", "Fresh.")
         reader.toggle_pause()
         self.drain()
 
@@ -628,7 +784,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             play_prepared=play,
             interrupt_speech=lambda: device_stops.append(reader.paused),
         )
-        reader.enqueue("Ada", "Paused at the end.")
+        reader.requests.enqueue_line("Ada", "Paused at the end.")
         self.speech.run_next()
         with ThreadPoolExecutor(max_workers=1) as pool:
             worker = pool.submit(self.playback.run_next)
@@ -673,8 +829,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
                 self.played.append(audio)
 
         reader = self.create_reader(play_prepared=play, interrupt_speech=interrupt)
-        reader.enqueue("Ada", "First.")
-        reader.enqueue("Ada", "Second.")
+        reader.requests.enqueue_line("Ada", "First.")
+        reader.requests.enqueue_line("Ada", "Second.")
         self.assertFalse(reader.skip_current())
         interrupt.assert_not_called()
 
@@ -695,8 +851,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return chunk.text
 
         reader = self.create_reader(prepare_chunk=prepare, interrupt_speech=interrupt)
-        reader.enqueue("Ada", "First.")
-        reader.enqueue("Ada", "Second.")
+        reader.requests.enqueue_line("Ada", "First.")
+        reader.requests.enqueue_line("Ada", "Second.")
         pending = self.speech.jobs[1][0]
 
         self.speech.run_next()
@@ -708,7 +864,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         self.assertEqual(self.played, [])
         interrupt.assert_called_once_with()
 
-        reader.enqueue("Ada", "Fresh.")
+        reader.requests.enqueue_line("Ada", "Fresh.")
         self.drain()
         reader.report_error.assert_not_called()
         self.assertEqual(prepared, ["First.", "Fresh."])
@@ -716,13 +872,13 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
     def test_clear_releases_buffered_preparation_capacity(self):
         reader = self.create_reader()
-        reader.enqueue("Ada", "First.")
-        reader.enqueue("Ada", "Second.")
+        reader.requests.enqueue_line("Ada", "First.")
+        reader.requests.enqueue_line("Ada", "Second.")
         self.speech.run_next()
         self.speech.run_next()
 
         reader.clear_queue()
-        reader.enqueue("Ada", "Fresh.")
+        reader.requests.enqueue_line("Ada", "Fresh.")
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
@@ -746,7 +902,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
     def test_late_completed_playback_callback_cannot_replay_current_generation(self):
         reader = self.create_reader()
-        reader.enqueue("Ada", "Once.")
+        reader.requests.enqueue_line("Ada", "Once.")
         self.drain()
         chunk = next(iter(reader.speech.accepted.values()))
 
@@ -768,8 +924,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return submit(*args)
 
         self.speech.submit = submit_after_failure
-        reader.enqueue("Ada", "Rejected.")
-        reader.enqueue("Ada", "Fresh.")
+        reader.requests.enqueue_line("Ada", "Rejected.")
+        reader.requests.enqueue_line("Ada", "Fresh.")
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
@@ -789,8 +945,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return submit(*args)
 
         self.playback.submit = submit_after_failure
-        reader.enqueue("Ada", "Rejected.")
-        reader.enqueue("Ada", "Fresh.")
+        reader.requests.enqueue_line("Ada", "Rejected.")
+        reader.requests.enqueue_line("Ada", "Fresh.")
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
@@ -803,11 +959,11 @@ class LiveQueueTransitionsTest(unittest.TestCase):
 
         def accept(chunk):
             if chunk.text == "Old.":
-                reader.enqueue("Ada", "Fresh.")
+                reader.requests.enqueue_line("Ada", "Fresh.")
             return chunk
 
         reader = self.create_reader(accept_chunk=accept, reject_chunk=rejected)
-        reader.enqueue("Ada", "Old.")
+        self.assertFalse(reader.requests.enqueue_line("Ada", "Old."))
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
@@ -822,8 +978,8 @@ class LiveQueueTransitionsTest(unittest.TestCase):
             return chunk
 
         reader = self.create_reader(accept_chunk=accept)
-        reader.enqueue("Ada", "Old.")
-        reader.enqueue("Ada", "Fresh.")
+        self.assertFalse(reader.requests.enqueue_line("Ada", "Old."))
+        reader.requests.enqueue_line("Ada", "Fresh.")
         self.drain()
 
         self.assertEqual(self.played, ["Fresh."])
@@ -842,7 +998,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader.speech.schedule([SpeechChunk(1, "Ada", "First.", ordinal=1)])
         suffix = SpeechChunk(1, "Ada", "OCR suffix.", ordinal=2)
         reader.speech.schedule([suffix])
-        reader.enqueue("Ada", "Next.")
+        reader.requests.enqueue_line("Ada", "Next.")
         self.drain()
 
         self.assertEqual(self.played, ["First.", "Next."])
@@ -855,7 +1011,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
         reader._set_generation(1)
         suffix = SpeechChunk(1, "Ada", "OCR suffix.", ordinal=2)
         reader.speech.schedule([suffix])
-        reader.enqueue("Ada", "Next.")
+        reader.requests.enqueue_line("Ada", "Next.")
 
         reader.speech.seal(1)
         reader.toggle_pause()
@@ -867,7 +1023,7 @@ class LiveQueueTransitionsTest(unittest.TestCase):
     def test_all_accepted_lines_survive_capacity_pressure_in_order(self):
         reader = self.create_reader(max_speech_jobs=2)
         for text in ("First.", "Second.", "Third.", "Fourth."):
-            reader.enqueue("Ada", text)
+            reader.requests.enqueue_line("Ada", text)
         self.drain()
 
         self.assertEqual(self.played, ["First.", "Second.", "Third.", "Fourth."])

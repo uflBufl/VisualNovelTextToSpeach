@@ -605,7 +605,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
                     raise uncertainty
 
                 reader.recognize_frame = recognize
-                with patch.object(reader.speech, "schedule_tracked"):
+                with patch.object(reader.requests, "schedule_tracked"):
                     reader.ocr.run(harness.stop_event)
                 if barrier in {"current", "growth"}:
                     admitted.assert_called_once()
@@ -2293,7 +2293,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         tracker.observe_canonical.assert_called_once()
         self.assertEqual(speech.jobs, [])
         self.assertEqual(reader.active_generation, 0)
-        self.assertTrue(reader.enqueue("Alice", "Explicit read."))
+        self.assertTrue(reader.requests.enqueue_line("Alice", "Explicit read."))
         self.assertEqual(len(speech.jobs), 1)
 
     def test_canonical_visual_route_uses_its_frame_and_does_not_fabricate_ocr(self):
@@ -2371,14 +2371,14 @@ class LiveDialogReaderTest(unittest.TestCase):
         )
         self.assertTrue(reader.start())
         first = reader.run_id
-        reader.enqueue("Alice", "Same line.")
+        reader.requests.enqueue_line("Alice", "Same line.")
         reader.repeat_last()
         reader.stop()
         capture.run_next()
         ocr.run_next()
         self.assertTrue(reader.start())
         second = reader.run_id
-        reader.enqueue("Alice", "Same line.")
+        reader.requests.enqueue_line("Alice", "Same line.")
         self.assertNotEqual(first, second)
         stable_runs = [d["run_id"] for stage, _, d in events if stage == "stable-text"]
         self.assertEqual(stable_runs, [first, second])
@@ -2690,7 +2690,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
                 def announce(_current):
                     events.append(reader.state_lock._is_owned())
-                    reader.enqueue("Ada", "Next.")
+                    reader.requests.enqueue_line("Ada", "Next.")
                     events.append("notice finished")
 
                 if kind == "message":
@@ -2712,7 +2712,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         with self.assertLogs("vntts.reading.notices", level="WARNING"):
             reader.notices.set_message(0, "Tap", announce=Mock())
         reader.playback_executor = ImmediateExecutor()
-        reader.enqueue("Ada", "Next.")
+        reader.requests.enqueue_line("Ada", "Next.")
         reader.play_prepared.assert_called_once()
         reader.wait(timeout_seconds=0)
 
@@ -3127,9 +3127,9 @@ class LiveDialogReaderTest(unittest.TestCase):
         chunk = chunks[0]
 
         with patch("vntts.reading.advance.coordinator.Timer") as timer:
-            reader.speech.schedule_tracked(tracker, chunks)
+            reader.requests.schedule_tracked(tracker, chunks)
             speech_executor.run_next()
-            reader.speech.schedule_tracked(
+            reader.requests.schedule_tracked(
                 tracker, tracker.observe_canonical("Alice", "Hello.", "story:1")
             )
 
@@ -3151,7 +3151,7 @@ class LiveDialogReaderTest(unittest.TestCase):
         prepare.side_effect = None
         prepare.return_value = "recovered audio"
         self.assertIsNone(reader.speech.workers.prepare(chunk))
-        reader.enqueue("Alice", "Next accepted line.")
+        reader.requests.enqueue_line("Alice", "Next accepted line.")
         speech_executor.run_next()
         playback_executor.run_next()
         reader.play_prepared.assert_called_once()
@@ -3483,9 +3483,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                 if source == "tracker":
                     tracker = IncrementalDialogTracker()
                     tracker.generation = 4
-                    reader.speech.schedule_tracked(tracker, ())
+                    reader.requests.schedule_tracked(tracker, ())
                 else:
-                    reader.enqueue("Alice", "A different line.")
+                    reader.requests.enqueue_line("Alice", "A different line.")
 
                 self.assertEqual(
                     reports,
@@ -4154,7 +4154,9 @@ class LiveDialogReaderTest(unittest.TestCase):
                     first_pcm_on_prepare=False,
                 )
                 controller.live_reader = reader
-                reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+                reader.requests.enqueue_line(
+                    line.speaker, line.text, line_id=line.line_id
+                )
                 chunk, route = playback.jobs[0][2]
                 self.assertIsInstance(route, PendingGeneratedAudioRoute)
 
@@ -4916,13 +4918,13 @@ class LiveDialogReaderTest(unittest.TestCase):
             return False
 
         reader.dialog_observed = hold_frame
-        reader.speech.schedule_tracked = Mock()
+        reader.requests.schedule_tracked = Mock()
         reader.ocr.run(end)
 
         reader.report_error.assert_not_called()
         first.flush.assert_not_called()
         last.flush.assert_called_once_with()
-        reader.speech.schedule_tracked.assert_called_once_with(last, [])
+        reader.requests.schedule_tracked.assert_called_once_with(last, [])
 
     def test_ocr_worker_prepares_before_waiting_for_capture(self):
         prepare = Mock()
@@ -5111,7 +5113,7 @@ class LiveDialogReaderTest(unittest.TestCase):
 
         def resolve_line(character, _text):
             if character == "Alice":
-                reader.enqueue("Alice", "Selected line.", line_id="old")
+                reader.requests.enqueue_line("Alice", "Selected line.", line_id="old")
                 with reader.pause_condition:
                     reader.frames.publish_locked(
                         "next",

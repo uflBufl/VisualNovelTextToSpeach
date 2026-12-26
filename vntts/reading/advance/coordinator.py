@@ -29,6 +29,7 @@ from vntts.support_timeline_acquisition import CONTINUATION_GATE_REASONS
 if TYPE_CHECKING:
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.live_ocr.contracts import RecognizedDialog
+    from vntts.reading.speech_queue.requests import SpeechBatch
     from vntts.reading.tracking import IncrementalDialogTracker
 
 
@@ -287,10 +288,18 @@ class LiveAdvance:
         if self.retry is not None and self.retry.owner != owner:
             self.retry = None
 
-    def update_ready(self, tracker: IncrementalDialogTracker, generation: int) -> None:
+    def update_ready(
+        self,
+        tracker: IncrementalDialogTracker,
+        *,
+        batch: SpeechBatch | None = None,
+    ) -> None:
         reader = self._reader
         with reader.state_lock:
-            if generation != reader.active_generation:
+            generation = reader.active_generation
+            if batch is not None and (
+                batch.generation != generation or not batch.is_current_locked(reader)
+            ):
                 return
             self.ready_generation = (
                 generation

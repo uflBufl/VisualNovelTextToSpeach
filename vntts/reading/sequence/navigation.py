@@ -806,13 +806,15 @@ class ReadingNavigation:
         if reader is None:
             return False
         if manual_continuation:
-            return reader.enqueue(
+            return reader.requests.enqueue_line(
                 line.speaker,
                 line.text,
                 line_id=line.line_id,
                 auto_advance_block_reason="explicit-current-read-manual-continuation",
             )
-        return reader.enqueue(line.speaker, line.text, line_id=line.line_id)
+        return reader.requests.enqueue_line(
+            line.speaker, line.text, line_id=line.line_id
+        )
 
     def _report_selection(
         self,

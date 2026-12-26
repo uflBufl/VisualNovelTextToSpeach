@@ -67,7 +67,7 @@ class AnecdoteSpeechTest(unittest.TestCase):
             read(*args, **job.kwargs)
         controller.error_handler.assert_not_called()
         lower.assert_not_called()
-        call = controller.live_reader.enqueue.call_args
+        call = controller.live_reader.requests.enqueue_line.call_args
         self.assertEqual(call.args, ("X", text))
         self.assertTrue(call.kwargs["one_shot"])
         self.assertTrue(call.kwargs["anecdote"])
