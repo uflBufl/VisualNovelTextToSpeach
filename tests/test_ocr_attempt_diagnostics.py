@@ -386,7 +386,7 @@ class OCRAttemptDiagnosticsTest(unittest.TestCase):
             OCRResult("Name", "private dialogue", 39, "sauvola", 1), 60
         )
         self.reader.recognize_frame = Mock(side_effect=error)
-        self.reader.ocr_uncertain = Mock()
+        self.reader.ocr_uncertain = Mock(return_value=None)
         self.assertIsNone(self.recognize())
         self.reader.ocr_uncertain.assert_called_once()
         self.assertEqual(self.screen_observations[-1].text, error.result.text)

@@ -4137,7 +4137,7 @@ class TrayApplicationTest(unittest.TestCase):
                 compact_hidden = tray.compact_controller.speaker.isHidden()
                 menu_dialogue = tray.dialog_action.text()
 
-                controller._ocr_uncertain(uncertain, 60)
+                controller.recognition.evidence.uncertain(uncertain, 60)
                 self.application.processEvents()
 
                 self.assertEqual(tray.dashboard.speaker.text(), speaker)
@@ -4159,7 +4159,9 @@ class TrayApplicationTest(unittest.TestCase):
                 self.assertNotIn(uncertain.character, logged)
 
         controller.status_handler("Reading resumed")
-        controller._ocr_uncertain(uncertain, 60, check=Mock(reader=object()))
+        controller.recognition.evidence.uncertain(
+            uncertain, 60, check=Mock(reader=object())
+        )
         self.assertEqual(tray.dashboard.status.text(), "Reading resumed")
         controller.dialog_handler("Sonetto", "Next recognized dialogue.")
         self.assertEqual(tray.dashboard.speaker.text(), "Sonetto")

@@ -260,7 +260,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         )
         controller.voice_router = SimpleNamespace(registry=CharacterVoiceRegistry())
         controller.uncertain_frame_recorder = None
-        controller._ocr_uncertain = Mock()
+        controller.recognition.evidence.uncertain = Mock()
         controller.diagnostics.publish = Mock()
         controller._resolve_voice_label = Mock(return_value="Prepared story voice")
         return controller
@@ -354,7 +354,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                     snapshot = controller.diagnostics.publish.call_args.args[0]
                     self.assertEqual(snapshot.confidence, 52.5)
                     self.assertEqual(snapshot.dialogue_confidence, 52.5)
-                    controller._ocr_uncertain.assert_not_called()
+                    controller.recognition.evidence.uncertain.assert_not_called()
 
     def test_low_confidence_source_authority_does_not_admit_other_matches(self):
         line = story_line("Remember Nowa Miedź?", "Elma")
@@ -542,7 +542,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
             )
             self.assertEqual(harness.advance_calls, [1])
             self.assertEqual(harness.errors, [])
-            controller._ocr_uncertain.assert_not_called()
+            controller.recognition.evidence.uncertain.assert_not_called()
 
     def test_current_line_authority_requires_its_complete_exact_text(self):
         line = story_line("Eurus ... Eurus ...", "Elma")
@@ -787,7 +787,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                         speaker, text, line.line_id, allow_unheard_replacement=False
                     ),
                 )
-                controller._ocr_uncertain.assert_not_called()
+                controller.recognition.evidence.uncertain.assert_not_called()
                 snapshot = controller.diagnostics.publish.call_args.args[0]
                 self.assertEqual(snapshot.character, speaker)
                 self.assertEqual(snapshot.speaker_confidence, 26)
@@ -1156,7 +1156,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
                         controller.recognition.recognize_frame(
                             CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
                         )
-                controller._ocr_uncertain.assert_not_called()
+                controller.recognition.evidence.uncertain.assert_not_called()
 
     def test_saved_narrator_frames_resolve_exact_and_normalized_text_only(self):
         for text, raw_text, noise in (

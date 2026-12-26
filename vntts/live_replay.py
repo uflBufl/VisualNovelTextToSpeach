@@ -41,7 +41,6 @@ from vntts.cli import cli_error, cli_messages
 from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    DialogFrameEquivalence,
     DialogLayoutSession,
     dialog_glyphs_visible,
     fingerprint_dialog_frame,
@@ -1190,7 +1189,7 @@ class LiveReplayRunner:
         played: list[ReplayPlayed] = []
 
         def recognize(frame: object) -> ReplayRecognition:
-            context = controller._live_frame_evidence_context()
+            record_evidence = controller.recognition.evidence.begin(frame)
             replay_frame = _replay_frame(frame)
             result = (
                 _recognize_replay_frame(
@@ -1223,9 +1222,8 @@ class LiveReplayRunner:
                     **ledger_event,
                 }
             )
-            comparison = reader.frame_equivalent
-            if isinstance(comparison, DialogFrameEquivalence) and context is not None:
-                comparison.record_admitted(frame, result[0], result[1], context)
+            if record_evidence is not None:
+                record_evidence(*result)
             return result
 
         def frame_routed(
@@ -1234,7 +1232,9 @@ class LiveReplayRunner:
             character: str | None,
             text: str,
         ) -> None:
-            controller._bind_live_frame_evidence(snapshot, route_kind, character, text)
+            controller.recognition.evidence.bind_route(
+                snapshot, route_kind, character, text
+            )
             replay_frame = _replay_frame(snapshot.frame)
             ledger_event = frame_source.acknowledge_route(
                 replay_frame,
@@ -1368,9 +1368,7 @@ class LiveReplayRunner:
             capture_frame=frame_source.capture,
             recognize_frame=recognize,
             frame_fingerprint=_fingerprint_replay_frame,
-            frame_equivalent=DialogFrameEquivalence(
-                controller._live_frame_evidence_context,
-            ),
+            frame_equivalent=controller.recognition.evidence.new_comparison(),
             frame_presence=dialog_glyphs_visible,
             frame_completion=frame_source.is_final_declared_frame,
             stable_frame_owner=controller.navigation.transitions.stable_frame_owner,

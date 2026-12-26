@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, NamedTuple
 
+from vntts.ocr.result import format_ocr_confidence
 from vntts.reading.auto_advance_policy import auto_advance_key_labels
+from vntts.reading.frames import FrameContext
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.status import (
     FOCUS_LOST,
@@ -85,6 +88,49 @@ class ReadingFeedback:
             session_id is None
             or (reader is not None and session_id == app.live_reader_session_id)
         )
+
+    def ocr_uncertain_locked(
+        self, reader: LiveDialogReader | None, confidence: float, minimum: float
+    ) -> Callable[[], None]:
+        """Bind the warning to the capture, even before a new speech queue starts."""
+        app = self._app
+        session_id = app.live_reader_session_id
+        serial = app.observation_serial
+        if isinstance(reader, LiveDialogReader):
+            frames = FrameContext.capture_locked(reader)
+            generation = reader.active_generation
+            queue_epoch = reader.speech.epoch
+            stopped = reader.stop_event.is_set()
+
+        def publish() -> None:
+            # A diagnostic listener can have moved on to another line or session.
+            if isinstance(reader, LiveDialogReader):
+                with reader.state_lock:
+                    if (
+                        reader.active_generation != generation
+                        or reader.speech.epoch != queue_epoch
+                        or reader.stop_event.is_set() != stopped
+                        or not frames.is_current_locked(reader)
+                    ):
+                        return
+            if (
+                app.shutdown_requested.is_set()
+                or not self._current(reader, session_id)
+                or serial != app.observation_serial
+            ):
+                return
+            score = format_ocr_confidence(confidence, minimum)
+            areas = (
+                "the reading areas"
+                if app.settings.discover_text_layouts
+                else "the dialogue box"
+            )
+            app.status_handler(
+                f"OCR uncertain: {score} (requires {minimum:g}%). "
+                f"Waiting for readable text. Check {areas} if the text moved."
+            )
+
+        return publish
 
     def _message(self, state: str, attempt: int) -> _Message | None:
         if state not in _MANUAL:

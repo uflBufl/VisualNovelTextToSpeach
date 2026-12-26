@@ -34,6 +34,44 @@ class ReadingFeedbackTest(unittest.TestCase):
         self.controller.runtime_lifecycle._construct_live_runtime()
         return self.controller.live_reader
 
+    def test_ocr_status_needs_current_evidence_even_with_an_empty_queue(self):
+        reader = self.construct_reader()
+        feedback = self.controller.reading_feedback
+        image = object()
+
+        def capture():
+            reader.frames.publish_locked(
+                image,
+                fingerprint="pixels",
+                captured_at=None,
+                visible=True,
+                complete=True,
+            )
+
+        with reader.state_lock:
+            capture()
+            before_clear = feedback.ocr_uncertain_locked(reader, 21, 60)
+        reader.clear_queue()
+        with reader.state_lock:
+            before_capture = feedback.ocr_uncertain_locked(reader, 22, 60)
+            capture()
+            before_resync = feedback.ocr_uncertain_locked(reader, 23, 60)
+        self.controller.recognition.invalidate()
+        with reader.state_lock:
+            before_stop = feedback.ocr_uncertain_locked(reader, 24, 60)
+        reader.workers.request_stop()
+        with reader.state_lock:
+            current = feedback.ocr_uncertain_locked(reader, 25, 60)
+
+        before_clear()
+        before_capture()
+        before_resync()
+        before_stop()
+        self.status.assert_not_called()
+        current()
+        self.status.assert_called_once()
+        self.assertIn("OCR uncertain: 25%", self.status.call_args.args[0])
+
     def test_retired_reader_cannot_change_feedback_for_the_same_generation(self):
         retired = self.construct_reader()
         retired._set_generation(1)

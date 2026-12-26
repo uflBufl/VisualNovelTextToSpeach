@@ -10,7 +10,6 @@ from tests import test_story_ocr_authority as authority
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    DialogFrameEquivalence,
     OCRUncertainError,
 )
 from vntts.generated_audio import PreparedGeneratedAudio
@@ -402,7 +401,7 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
         self.assertEqual(
             controller.diagnostics.publish.call_args.args[0].confidence, 52.5
         )
-        controller._ocr_uncertain.assert_not_called()
+        controller.recognition.evidence.uncertain.assert_not_called()
 
     def test_ordinary_first_capture_reaches_prepared_playback_and_advances_once(self):
         previous = authority.story_line(
@@ -1110,10 +1109,10 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
                 controller, harness, _ = self.ordinary((previous, line, following))
                 reader = harness.reader
                 reader.recognize_frame = controller.recognition.recognize_frame
-                reader.frame_equivalent = DialogFrameEquivalence(
-                    controller._live_frame_evidence_context
+                reader.frame_equivalent = (
+                    controller.recognition.evidence.new_comparison()
                 )
-                reader.frame_routed = controller._bind_live_frame_evidence
+                reader.frame_routed = controller.recognition.evidence.bind_route
 
                 def push(row, text):
                     harness.clock.advance(0.2)

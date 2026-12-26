@@ -17,7 +17,6 @@ from PIL import Image
 from scipy.ndimage import label, maximum_filter
 
 from vntts.audio.playback import spoken_text_for_backend
-from vntts.bounded_cache import BoundedCache
 from vntts.capture.provenance import CaptureProvenance, notify_capture_provenance
 from vntts.capture.screenshot import (
     PathInput,
@@ -30,7 +29,6 @@ from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import (
     is_empty,
     is_symbol_only_text,
-    ocr_texts_equivalent,
     speak_dialog,
     symbol_text_key,
 )
@@ -447,57 +445,6 @@ def fingerprint_dialog_frame(frame: object) -> bytes:
         ignore_continue_indicator=True,
     )
     return blake2b(label + dialog, digest_size=16).digest()
-
-
-class DialogFrameEquivalence:
-    """Compare admitted dialogue identities within their original frame/run/owner."""
-
-    def __init__(
-        self,
-        context: Callable[[], tuple[str, str | None] | None],
-    ) -> None:
-        self.context = context
-        self._results: BoundedCache[
-            int, tuple[object, tuple[str, str | None], str, str]
-        ] = BoundedCache(8)
-
-    def record_admitted(
-        self,
-        frame: object,
-        character: str,
-        text: str,
-        context: tuple[str, str | None],
-    ) -> None:
-        if text.strip():
-            self._results.put(id(frame), (frame, context, character, text))
-
-    def bind_route(self, frame: object, context: tuple[str, str | None]) -> None:
-        evidence = self._results.get(id(frame))
-        if (
-            evidence is not None
-            and evidence[0] is frame
-            and evidence[1][0] == context[0]
-        ):
-            self._results.put(id(frame), (frame, context, evidence[2], evidence[3]))
-
-    def __call__(self, previous: object, current: object) -> bool:
-        # Touch the fixed route anchor even while the latest frame lacks OCR.
-        before = self._results.get(id(previous))
-        after = self._results.get(id(current))
-        context = self.context()
-        if (
-            context is not None
-            and before is not None
-            and after is not None
-            and before[0] is previous
-            and after[0] is current
-            and before[1] == after[1] == context
-        ):
-            equivalent = ocr_texts_equivalent(
-                before[2], after[2]
-            ) and ocr_texts_equivalent(before[3], after[3], punctuation_fallback=True)
-            return equivalent and self.context() == context
-        return False
 
 
 def dialog_glyphs_visible(frame: object) -> bool:

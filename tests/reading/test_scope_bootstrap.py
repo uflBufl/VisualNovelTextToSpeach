@@ -463,6 +463,28 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.assert_outcome("ocr-uncertain")
         self.assertNotIn(self.line.text, repr(self.events.call_args))
 
+    def test_cancellation_between_focus_check_and_uncertainty_does_not_commit(self):
+        result = OCRResult(self.line.speaker, self.line.text, 25, "test", 1)
+        serial = self.controller.observation_serial
+        evidence = self.controller.recognition.evidence
+        admit = evidence.uncertain
+
+        def read(_request, uncertain):
+            uncertain(result, 60)
+            return None, ""
+
+        def cancel_then_admit(*args, **kwargs):
+            self.cancellation.set()
+            return admit(*args, **kwargs)
+
+        self.read.side_effect = read
+        with patch.object(evidence, "uncertain", side_effect=cancel_then_admit):
+            self.assertFalse(self.identify())
+
+        self.assert_outcome("cancelled")
+        self.assertEqual(self.controller.observation_serial, serial)
+        self.controller.live_reader.invalidate_observation.assert_not_called()
+
     def test_stale_uncertain_snapshot_has_no_uncertainty_side_effects(self):
         controller = self.controller
         settings = controller.settings

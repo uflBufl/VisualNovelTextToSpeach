@@ -56,7 +56,7 @@ class LiveDialogReader:
         playback_executor: WorkerExecutor,
         capture_frame: Callable[[], Frame],
         recognize_frame: Callable[[Frame], Observation | RecognizedDialog],
-        ocr_uncertain: Callable[[OCRUncertainError, LiveOCRCheck], object]
+        ocr_uncertain: Callable[[OCRUncertainError, LiveOCRCheck], str | None]
         | None = None,
         prepare_chunk: Callable[[SpeechChunk], object],
         play_prepared: Callable[[SpeechChunk, object], object],
@@ -169,7 +169,7 @@ class LiveDialogReader:
     def _initialize_recognition(
         self,
         recognize_frame: Callable[[Frame], Observation | RecognizedDialog],
-        ocr_uncertain: Callable[[OCRUncertainError, LiveOCRCheck], object] | None,
+        ocr_uncertain: Callable[[OCRUncertainError, LiveOCRCheck], str | None] | None,
         screen_observed: Callable[[ScreenObservation], object] | None,
     ) -> None:
         self.screen_observed = screen_observed or (lambda _observation: None)

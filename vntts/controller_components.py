@@ -34,7 +34,6 @@ from vntts.cleanup import cleanup_on_exit
 from vntts.diagnostics import DiagnosticSnapshot
 from vntts.dialog import is_empty
 from vntts.dialog_capture import (
-    DialogFrameEquivalence,
     DialogRead,
     OCRError,
     TTSInitializationError,
@@ -617,13 +616,11 @@ class RuntimeLifecycleComponent:
             playback_executor=controller.playback_executor,
             capture_frame=controller._capture_live_frame,
             recognize_frame=controller.recognition.recognize_frame,
-            frame_routed=controller._bind_live_frame_evidence,
+            frame_routed=controller.recognition.evidence.bind_route,
             screen_observed=controller.screen_observation_handler,
-            ocr_uncertain=controller._admit_live_ocr_uncertainty,
+            ocr_uncertain=controller.recognition.evidence.admit_uncertain,
             frame_fingerprint=fingerprint_dialog_frame,
-            frame_equivalent=DialogFrameEquivalence(
-                controller._live_frame_evidence_context,
-            ),
+            frame_equivalent=controller.recognition.evidence.new_comparison(),
             frame_presence=dialog_glyphs_visible,
             frame_completion=dialog_completion_cue_visible,
             ocr_purpose=controller.navigation.transitions.ocr_purpose,
@@ -799,9 +796,7 @@ class RuntimeLifecycleComponent:
         tracker_options = live_configuration["tracker_options"]
         reader.capture.interval_seconds = interval_seconds
         reader.ocr.tracker_options = dict(tracker_options)
-        reader.frame_equivalent = DialogFrameEquivalence(
-            controller._live_frame_evidence_context,
-        )
+        reader.frame_equivalent = controller.recognition.evidence.new_comparison()
         reader.advance.require_visible = True
         reader.advance.delay_seconds = get_auto_advance_delay_seconds(
             controller.settings
@@ -1209,7 +1204,11 @@ class LiveSessionComponent:
         if refusal is not None:
             return None, match_result, refusal
         if uncertain is not None:
-            controller._ocr_uncertain(*uncertain)
+            if (
+                controller.recognition.evidence.uncertain(*uncertain, lease=lease)
+                is not None
+            ):
+                return None, match_result, "cancelled"
             return None, match_result, "ocr-uncertain"
         if is_empty(text):
             return None, match_result, "no-dialog-text"

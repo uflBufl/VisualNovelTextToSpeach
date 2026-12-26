@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    DialogFrameEquivalence,
     OCRUncertainError,
     recognize_live_frame,
 )
@@ -26,6 +25,7 @@ from vntts.reading.dialogue import (
 )
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import RecognizedDialog
+from vntts.reading.live_ocr.evidence import OCREvidence
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.cursor import StoryCursorState
 from vntts.reading.snapshot import recognition_source
@@ -58,6 +58,7 @@ class StoryRecognition:
 
     def __init__(self, app: AppController) -> None:
         self._app = app
+        self.evidence = OCREvidence(app)
         self.serial = 0
 
     def invalidate(self) -> None:
@@ -190,11 +191,7 @@ class StoryRecognition:
 
         raw_result: OCRResult | None = None
         resolution: StoryOCRResolution | None = None
-        reader = app.live_reader
-        comparison = (
-            reader.frame_equivalent if isinstance(reader, LiveDialogReader) else None
-        )
-        evidence_context = app._live_frame_evidence_context()
+        record_evidence = self.evidence.begin(frame)
 
         def observe_raw_result(result: OCRResult) -> None:
             nonlocal raw_result
@@ -264,11 +261,8 @@ class StoryRecognition:
         )
         character = self.canonical_character(character, text, lease=lease)
         self.require_current(lease)
-        if (
-            isinstance(comparison, DialogFrameEquivalence)
-            and evidence_context is not None
-        ):
-            comparison.record_admitted(frame, character, text, evidence_context)
+        if record_evidence is not None:
+            record_evidence(character, text)
         if resolution is None:
             return character, text
         canonical_line = resolution.line

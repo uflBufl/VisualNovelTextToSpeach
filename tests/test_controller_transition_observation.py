@@ -1341,7 +1341,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             ).ocr_result,
                             incomplete,
                         )
-                        controller._ocr_uncertain(incomplete, 60)
+                        controller.recognition.evidence.uncertain(incomplete, 60)
                     for text in (*texts, texts[-1]):
                         harness.clock.advance(0.2)
                         harness.push(

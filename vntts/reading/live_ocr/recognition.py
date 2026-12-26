@@ -44,6 +44,9 @@ class LiveOCRCheck:
 
     def context_refusal(self) -> str | None:
         """Run external probes without holding the reader lock."""
+        return self.story_refusal() or self.focus_refusal()
+
+    def story_refusal(self) -> str | None:
         reader = self.reader
         ocr = reader.pipeline.ocr
         with reader.state_lock:
@@ -56,6 +59,11 @@ class LiveOCRCheck:
             return "ocr-purpose-changed"
         if ocr.call("validating-owner", reader.stable_frame_owner) != self.owner:
             return "ocr-owner-changed"
+        return None
+
+    def focus_refusal(self) -> str | None:
+        reader = self.reader
+        ocr = reader.pipeline.ocr
         if not ocr.call("validating-focus", reader.capture.is_focused):
             return "ocr-focus-lost"
         return None
@@ -235,7 +243,14 @@ def recognize_current_frame(
                 attempt.outcome = "stale"
                 return None
         if uncertainty is not None:
-            ocr.call("reporting-uncertainty", reader.ocr_uncertain, uncertainty, check)
+            attempt.refusal = ocr.call(
+                "reporting-uncertainty", reader.ocr_uncertain, uncertainty, check
+            )
+            if attempt.refusal is not None:
+                with reader.state_lock:
+                    attempt.latest = reader.frames.latest
+                attempt.outcome = "stale"
+                return None
             reader.capture.observe((None, ""))
             attempt.outcome = "uncertain"
             return None

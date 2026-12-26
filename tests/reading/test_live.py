@@ -587,7 +587,7 @@ class AutoAdvanceFakeFrameEndToEndTest(unittest.TestCase):
         ):
             with self.subTest(barrier=barrier):
                 purpose = ["expected-successor-prefix"]
-                admitted = Mock()
+                admitted = Mock(return_value=None)
                 harness = AutoAdvanceFakeFrameHarness(ocr_purpose=lambda: purpose[0])
                 reader = harness.reader
                 reader.ocr_uncertain = admitted

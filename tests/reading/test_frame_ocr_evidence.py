@@ -12,7 +12,6 @@ from tests import test_controller_transition_observation
 from vntts.controller import AppController
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    DialogFrameEquivalence,
     OCRUncertainError,
 )
 from vntts.ocr.corrections import OCRCorrectionDictionary
@@ -20,6 +19,7 @@ from vntts.ocr.result import OCRResult
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live_ocr.contracts import RecognizedDialog, SilentDialogRoute
+from vntts.reading.live_ocr.evidence import DialogFrameEquivalence
 from vntts.reading.live_ocr.recognition import recognize_current_frame
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.tracking import IncrementalDialogTracker
@@ -422,14 +422,14 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
                     "republished": replace(snapshot, version=2),
                 }[barrier]
 
-                self.controller._bind_live_frame_evidence(
+                self.controller.recognition.evidence.bind_route(
                     snapshot, "ocr", result.character, result.text
                 )
 
                 self.assertFalse(self.reader.frame_equivalent(before, after))
                 self.reader.frames.uncertain = False
                 self.reader.frames.routed = snapshot
-                self.controller._bind_live_frame_evidence(
+                self.controller.recognition.evidence.bind_route(
                     snapshot, "ocr", result.character, result.text
                 )
                 self.assertTrue(self.reader.frame_equivalent(before, after))

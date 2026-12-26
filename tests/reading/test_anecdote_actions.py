@@ -12,7 +12,7 @@ from tests.test_dialog_capture import glyph_frame
 from vntts.audio.control import pcm_admission_context, playback_pause_context
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.controller import AppController
-from vntts.dialog_capture import CapturedDialogFrame, DialogFrameEquivalence
+from vntts.dialog_capture import CapturedDialogFrame
 from vntts.games.reverse1999.anecdote_actions import (
     AnecdoteScript,
     anecdote_script,
@@ -262,8 +262,8 @@ class AnecdoteActionsTest(unittest.TestCase):
         controller.voice_router = SimpleNamespace(registry=None)
         controller._resolve_voice_label = Mock(return_value="Narrator")
         controller.prepared_audio.refresh = Mock()
-        compare = self.reader.frame_equivalent = DialogFrameEquivalence(
-            controller._live_frame_evidence_context
+        compare = self.reader.frame_equivalent = (
+            controller.recognition.evidence.new_comparison()
         )
         frame = replace(self.frame, canonical_image=self.frame.image)
         first, fresh = (

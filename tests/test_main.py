@@ -3583,7 +3583,7 @@ class MainTest(unittest.TestCase):
         cursor.dispatch_advance()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
         controller.navigation.prefix_dispatch_lease = lease
-        controller._ocr_uncertain(
+        controller.recognition.evidence.uncertain(
             OCRResult("Narrator", lines[0].text, 0, "test", 2), 60
         )
         self.assertEqual(controller.navigation.prefix_dispatch_lease, lease)
@@ -3604,7 +3604,7 @@ class MainTest(unittest.TestCase):
             capture_frame=Mock(),
             recognize_frame=Mock(),
             frame_equivalent=lambda previous, current: previous is current,
-            ocr_uncertain=controller._admit_live_ocr_uncertainty,
+            ocr_uncertain=controller.recognition.evidence.admit_uncertain,
             prepare_chunk=Mock(),
             play_prepared=Mock(),
             report_error=Mock(),
@@ -3829,7 +3829,9 @@ class MainTest(unittest.TestCase):
             reader.advance.maybe_schedule()
             timer = reader.advance.timers.current
             self.assertIsNotNone(timer)
-            controller._ocr_uncertain(OCRResult("Narrator", "noise", 0, "test", 1), 60)
+            controller.recognition.evidence.uncertain(
+                OCRResult("Narrator", "noise", 0, "test", 1), 60
+            )
             self.assertIsNone(reader.suppressed_generation)
             self.assertTrue(reader.frames.uncertain)
             self.assertIs(reader.advance.timers.current, timer)
@@ -3881,7 +3883,7 @@ class MainTest(unittest.TestCase):
                 elif control == "stop":
                     controller.emergency_stop()
                 calls = reader.interrupt_speech.call_count
-                controller._ocr_uncertain(
+                controller.recognition.evidence.uncertain(
                     OCRResult("Narrator", "noise", 0, "test", 1), 60
                 )
                 self.assertEqual(reader.interrupt_speech.call_count, calls)
@@ -3957,7 +3959,7 @@ class MainTest(unittest.TestCase):
                             side_effect=validate_locked,
                         ),
                     ):
-                        controller._ocr_uncertain(
+                        controller.recognition.evidence.uncertain(
                             OCRResult("Narrator", "noise", 0, "test", 1),
                             60,
                             check=check,
@@ -3996,7 +3998,7 @@ class MainTest(unittest.TestCase):
         pending.add_done_callback(lambda _future: cleanup("future"))
         reader.interrupt_speech = lambda: cleanup("interrupt")
         reader.pipeline.handler = lambda *_args, **_details: cleanup("event")
-        controller._ocr_uncertain(
+        controller.recognition.evidence.uncertain(
             OCRResult("Narrator", "noise", 0, "test", 1),
             60,
             check=self._live_ocr_check(reader),
@@ -4050,7 +4052,9 @@ class MainTest(unittest.TestCase):
         chunks = tracker.observe_canonical("Alice", "Trusted line.", "story:1")
         reader.requests.schedule_tracked(tracker, chunks)
         generation = reader.active_generation
-        controller._ocr_uncertain(OCRResult("Narrator", "noise", 12, "test", 1), 60)
+        controller.recognition.evidence.uncertain(
+            OCRResult("Narrator", "noise", 12, "test", 1), 60
+        )
         self.assertTrue(reader.frames.uncertain)
         self.assertIsNone(reader.suppressed_generation)
         self.assertFalse(speech.jobs[0][0].cancelled())
@@ -4075,7 +4079,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(len(playback.jobs), 1)
 
         def play(chunk, audio):
-            controller._ocr_uncertain(
+            controller.recognition.evidence.uncertain(
                 OCRResult("Narrator", "more noise", 10, "test", 1), 60
             )
             self.assertTrue(reader.playback.wait_until_playable(chunk))
@@ -4109,7 +4113,9 @@ class MainTest(unittest.TestCase):
             tracker, tracker.observe_canonical("Alice", "First line.", "story:1")
         )
         old_preparation = speech.jobs[0][0]
-        controller._ocr_uncertain(OCRResult("Narrator", "noise", 10, "test", 1), 60)
+        controller.recognition.evidence.uncertain(
+            OCRResult("Narrator", "noise", 10, "test", 1), 60
+        )
         reader.requests.schedule_tracked(
             tracker, tracker.observe_canonical("Bob", "Next line.", "story:2")
         )
@@ -4153,7 +4159,7 @@ class MainTest(unittest.TestCase):
                     reader.emergency_stop()
                 else:
                     reader._set_generation(reader.active_generation + 1)
-                controller._ocr_uncertain(
+                controller.recognition.evidence.uncertain(
                     OCRResult("Narrator", "noise", 10, "test", 1), 60
                 )
                 self.assertEqual(
@@ -4197,7 +4203,7 @@ class MainTest(unittest.TestCase):
 
         reader.capture.focus_probe = expire_during_probe
         controller.status_handler = Mock()
-        controller._admit_live_ocr_uncertainty(
+        controller.recognition.evidence.admit_uncertain(
             OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
             check,
         )
@@ -4214,6 +4220,10 @@ class MainTest(unittest.TestCase):
         acquired = []
 
         def replace_frame():
+            navigation = controller.navigation.lock
+            if not navigation.acquire(blocking=False):
+                return
+            navigation.release()
             if not reader.state_lock.acquire(blocking=False):
                 return
             try:
@@ -4235,7 +4245,7 @@ class MainTest(unittest.TestCase):
 
         reader.capture.focus_probe = focus
         controller.status_handler = Mock()
-        controller._admit_live_ocr_uncertainty(
+        controller.recognition.evidence.admit_uncertain(
             OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
             check,
         )
@@ -4251,7 +4261,7 @@ class MainTest(unittest.TestCase):
         before = controller.observation_serial
         check = self._live_ocr_check(reader)
         reader.frames.invalidate_locked()
-        controller._admit_live_ocr_uncertainty(
+        controller.recognition.evidence.admit_uncertain(
             OCRUncertainError(OCRResult("Narrator", "noise", 0, "test", 1), 60),
             check,
         )
@@ -8497,7 +8507,7 @@ class MainTest(unittest.TestCase):
         reader = self._sequence_reader(controller)
         reader.active_generation = 3
 
-        controller._ocr_uncertain(
+        controller.recognition.evidence.uncertain(
             OCRResult("Marcus", "Possibly incorrect", 42.4, "balanced", 3),
             60,
         )
@@ -8508,12 +8518,14 @@ class MainTest(unittest.TestCase):
             "OCR uncertain: 42% (requires 60%). Waiting for readable text. Check the reading areas if the text moved.",
         )
         for confidence, displayed in ((59.78, "59.8%"), (59.999, "59.999%")):
-            controller._ocr_uncertain(
+            controller.recognition.evidence.uncertain(
                 OCRResult("Marcus", "Text", confidence, "balanced", 3), 60
             )
             self.assertIn(f"{displayed} (requires 60%)", statuses[-1])
         controller.settings = controller.settings.updated(discover_text_layouts=False)
-        controller._ocr_uncertain(OCRResult("Marcus", "Text", 42, "balanced", 3), 60)
+        controller.recognition.evidence.uncertain(
+            OCRResult("Marcus", "Text", 42, "balanced", 3), 60
+        )
         self.assertIn("Check the dialogue box if the text moved", statuses[-1])
         self.assertNotIn("Possibly incorrect", repr(statuses))
         self.assertNotIn("Marcus", repr(statuses))

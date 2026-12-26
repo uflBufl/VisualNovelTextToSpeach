@@ -7,7 +7,6 @@ from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import replace
 from functools import partial
 from threading import Event
-from time import monotonic
 from typing import Literal, Protocol, TypeGuard
 
 from PIL import Image
@@ -42,9 +41,7 @@ from vntts.controller_components import speak_live_chunk as speak_live_chunk
 from vntts.diagnostics import DiagnosticSnapshot, resolve_voice_label
 from vntts.dialog_capture import (
     CapturedDialogFrame,
-    DialogFrameEquivalence,
     DialogLayoutSession,
-    OCRUncertainError,
     capture_live_frame,
     report_runtime_error,
 )
@@ -60,10 +57,7 @@ from vntts.ocr.regions import (
     DialogRegion,
     OCRRegions,
 )
-from vntts.ocr.result import (
-    OCRResult,
-    format_ocr_confidence,
-)
+from vntts.ocr.result import OCRResult
 from vntts.ocr.review import UncertainFrameRecorder
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.profiles import (
@@ -86,7 +80,6 @@ from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.diagnostics import ReadingDiagnostics
 from vntts.reading.dialogue_playback import ReadingDialoguePlayback
 from vntts.reading.feedback import ReadingFeedback
-from vntts.reading.frames import FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.live_ocr.contracts import (
     CanonicalDialogRoute,
@@ -94,7 +87,6 @@ from vntts.reading.live_ocr.contracts import (
     ScreenObservation,
     SilentDialogRoute,
 )
-from vntts.reading.live_ocr.recognition import LiveOCRCheck
 from vntts.reading.matching.matcher import (
     DialogueMatcher,
 )
@@ -1030,42 +1022,6 @@ class AppController:
             saved is not None and draft is not None and saved.identity == draft.identity
         )
 
-    def _live_frame_evidence_context(self) -> tuple[str, str | None] | None:
-        reader = self.live_reader
-        if not isinstance(reader, LiveDialogReader):
-            return None
-        return reader.run_id, self.navigation.transitions.stable_frame_owner()
-
-    def _bind_live_frame_evidence(
-        self,
-        snapshot: FrameSnapshot,
-        _route_kind: str,
-        _character: str | None,
-        _text: str,
-    ) -> None:
-        with self.navigation.lock:
-            reader = self.live_reader
-            context = self._live_frame_evidence_context()
-            if isinstance(reader, LiveDialogReader) and context is not None:
-                with reader.state_lock:
-                    if (
-                        reader.frames.routed is snapshot
-                        and reader.run_id == context[0]
-                        and not reader.frames.uncertain
-                        and isinstance(reader.frame_equivalent, DialogFrameEquivalence)
-                    ):
-                        # Fresh route admission can establish a new story owner.
-                        reader.frame_equivalent.bind_route(snapshot.frame, context)
-
-    def _admit_live_ocr_uncertainty(
-        self, error: OCRUncertainError, check: LiveOCRCheck
-    ) -> None:
-        self._ocr_uncertain(
-            error.result,
-            error.minimum_confidence,
-            check=check,
-        )
-
     def _preview_voice(
         self, character: str, text: str
     ) -> tuple[str, str] | Literal[False]:
@@ -1315,50 +1271,6 @@ class AppController:
             )
         return reader.requests.enqueue_line(
             routed_character, routed_text, one_shot=True, anecdote=anecdote
-        )
-
-    def _ocr_uncertain(
-        self,
-        result: OCRResult,
-        minimum_confidence: float,
-        *,
-        check: LiveOCRCheck | None = None,
-    ) -> None:
-        with ExitStack() as cleanup:
-            with self.navigation.lock:
-                reader = self.live_reader
-                if check is not None and (
-                    check.reader is not reader or check.context_refusal() is not None
-                ):
-                    return
-                with reader.state_lock if reader is not None else nullcontext():
-                    if check is not None and check.state_refusal_locked() is not None:
-                        return
-                    transition_owned = self.navigation.transitions.uncertain_locked()
-                    if reader is not None and not transition_owned:
-                        # Uncertain OCR cannot revoke speech admitted by a trusted frame.
-                        reader.invalidate_observation()
-                        context = reader.speech.diagnostic_context_locked()
-                        cleanup.callback(
-                            reader.pipeline.event_locked(
-                                "observation-invalidated",
-                                reader.active_generation,
-                                monotonic(),
-                                reason="ocr-uncertain",
-                                ocr_confidence=result.confidence,
-                                minimum_confidence=minimum_confidence,
-                                **context,
-                            )
-                        )
-        confidence = format_ocr_confidence(result.confidence, minimum_confidence)
-        areas = (
-            "the reading areas"
-            if self.settings.discover_text_layouts
-            else "the dialogue box"
-        )
-        self.status_handler(
-            f"OCR uncertain: {confidence} (requires {minimum_confidence:g}%). "
-            f"Waiting for readable text. Check {areas} if the text moved."
         )
 
     def _resolve_voice_label(self, character: str) -> str:

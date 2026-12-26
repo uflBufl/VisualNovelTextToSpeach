@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock
 
 from vntts.dialog import ocr_texts_equivalent
-from vntts.dialog_capture import DialogFrameEquivalence
+from vntts.reading.live_ocr.evidence import DialogFrameEquivalence
 
 
 def result(text="Hello, world!", speaker="Ada"):
