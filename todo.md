@@ -23,10 +23,12 @@
 
 ### Capture and recovery
 
-- [ ] Check audio track timing across speech worker exit and replacement.
-- [ ] Close a disposable captured window during recording. Check the stop
-  reason and partial track recovery. On a system without optional Media
-  Foundation, verify OCR still works.
+- [ ] During live WASAPI recording, terminate the speech worker mid-phrase.
+  Compare the replacement's first captured phrase with its playback timestamp.
+- [ ] During Windows Graphics Capture, close a disposable window while its
+  process stays alive. Verify `target_closed`, decode the saved MP4 and check
+  that the independent audio tracks remain intact.
+- [ ] Run OCR on Windows without Media Foundation installed.
 
 ### Separate hardware and model checks
 

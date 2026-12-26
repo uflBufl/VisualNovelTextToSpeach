@@ -946,9 +946,10 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
         };
+        ensure_dpi_awareness().unwrap();
         unsafe {
-            let process = GetCurrentProcess();
-            let created = creation_time(process).unwrap();
+            let pid = std::process::id();
+            let created = creation_time(GetCurrentProcess()).unwrap();
             let window = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
@@ -965,24 +966,10 @@ mod tests {
             )
             .unwrap();
             let window_id = window.0 as i64;
-            let changed = geometry(
-                &Target::Window {
-                    window_id,
-                    pid: u32::MAX,
-                },
-                Some(process),
-                created,
-            );
+            let changed = selected_window_size(window_id, pid, created ^ 1);
             DestroyWindow(window).unwrap();
             assert_eq!(changed.unwrap_err().code, "identity_changed");
-            let closed = geometry(
-                &Target::Window {
-                    window_id,
-                    pid: std::process::id(),
-                },
-                Some(process),
-                created,
-            );
+            let closed = selected_window_size(window_id, pid, created);
             assert_eq!(closed.unwrap_err().code, "target_closed");
         }
     }

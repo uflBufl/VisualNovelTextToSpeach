@@ -344,7 +344,7 @@ jobs:
 
       - name: Check recorder startup and optional Media Foundation imports
         if: matrix.part == 'early'
-        shell: uv run --frozen python {0}
+        shell: uv run --frozen --group dev python {0}
         run: |
           import subprocess
 
