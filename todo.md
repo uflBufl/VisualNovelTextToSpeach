@@ -18,11 +18,10 @@
   speaker resumes. Use only previously opened scenes and leave choices to the player.
 - [ ] On a saved anecdote route eligible for flowerpot achievement banner
   `302006092`, verify a single advance and an open ending screen.
-
-- [ ] On Windows compare static and changing fixture frames with
-  `scripts.native_capture_probe` at `--interval-ms 0` and `--interval-ms 250`.
-  Verify WGC recovery after resize and mixed-DPI moves. Check recording cadence,
-  dropped frames and A/V sync separately.
+- [ ] Automate WGC regression tests with a synthetic window. Compare static
+  and changing frames at 0 and 250 ms intervals and verify recovery after
+  resize and simulated scale changes. Use saved recordings to check frame
+  pacing, dropped frames and audio sync.
 
 ## Investigate on recurrence
 
