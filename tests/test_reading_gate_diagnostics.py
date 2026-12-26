@@ -198,9 +198,19 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
     def test_scheduler_barrier_reports_why_no_timer_was_created(self):
         reader = self.reader()
         reader.frames.uncertain = True
-        with patch("vntts.reading.advance.timers.Timer") as timer:
+        with (
+            patch("vntts.reading.advance.timers.Timer") as timer,
+            patch("vntts.reading.pipeline.advance.monotonic", return_value=10.0),
+            patch.object(
+                reader.speech,
+                "gate_details_locked",
+                wraps=reader.speech.gate_details_locked,
+            ) as snapshot,
+        ):
+            reader.advance.maybe_schedule()
             reader.advance.maybe_schedule()
         timer.assert_not_called()
+        snapshot.assert_called_once_with()
         reader.advance.callback.assert_not_called()
         event = reader.pipeline.handler.call_args.kwargs
         self.assertEqual(event["reason"], "schedule-precondition")
@@ -222,7 +232,7 @@ class ReadingGateDiagnosticsTest(unittest.TestCase):
         reader.pipeline.handler = record
         with (
             patch("vntts.reading.advance.timers.Timer"),
-            patch("vntts.reading.advance.coordinator.monotonic") as clock,
+            patch("vntts.reading.pipeline.advance.monotonic") as clock,
         ):
             for now in (10.0, 10.1, 10.9, 11.0):
                 clock.return_value = now

@@ -10,6 +10,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from vntts.audio.lifecycle import audio_lifecycle_context
+from vntts.reading.pipeline.advance import AdvanceDiagnostics
 from vntts.reading.pipeline.ocr import OCRDiagnostics, frame_capture_evidence
 from vntts.reading.pipeline.timing import LivePipelineMetrics, SpeechTiming
 
@@ -47,6 +48,7 @@ class PipelineRecorder:
         self._reader = reader
         self.handler = handler
         self.ocr = OCRDiagnostics(reader)
+        self.advance = AdvanceDiagnostics(reader)
         self._timings: dict[str, SpeechTiming] = {}
         self._started_at = monotonic()
         self._metrics = LivePipelineMetrics()

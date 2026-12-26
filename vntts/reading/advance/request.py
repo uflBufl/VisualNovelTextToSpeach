@@ -46,8 +46,11 @@ class AdvanceRequest:
     frames: FrameContext
     queue_epoch: int
     serial: int
-    owner: str | None
     retry: AdvanceRetry | None
+    anchor: Frame | None
+    owner: str | None = None
+    routed_frame_equivalent: bool = False
+    frame_equivalence_ms: float = 0.0
     sender_replaced: bool = False
 
     def invoke(self, callback: Callable[[], object]) -> object:
@@ -82,7 +85,9 @@ class AdvanceRequest:
             not self.sender_replaced
             and self.current_locked()
             and self.frames.is_current_locked(reader)
-            and reader.advance.can_dispatch_locked(self.generation, self.retry)
+            and reader.advance.readiness.can_dispatch_locked(
+                self.generation, self.retry
+            )
         )
 
 
