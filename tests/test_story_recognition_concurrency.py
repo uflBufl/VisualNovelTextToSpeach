@@ -651,7 +651,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         )
         controller.capture_target.is_focused.return_value = True
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=(self.target.speaker, self.target.text),
         ):
             with self.held_matching(
@@ -663,6 +663,61 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         self.assertEqual(controller.dialogue_matcher.current_match.sequence, 11)
         controller.dialog_handler.assert_not_called()
 
+    def test_scope_ocr_keeps_automatic_selection_private_until_acceptance(self):
+        for cancel in (True, False):
+            with self.subTest(cancel=cancel):
+                controller = self.controller()
+                controller.voice_router = Mock()
+                controller.capture_target = Mock(
+                    last_window=SimpleNamespace(handle=42, process_id=7)
+                )
+                controller.capture_target.is_focused.return_value = True
+                controller.uncertain_frame_recorder = None
+                matcher = controller.dialogue_matcher
+                matcher.last_resolution_diagnostics = {"owner": "before"}
+                before = matcher.current_match
+                cancellation = Event()
+
+                def analyze(*_args, result_resolver, **_kwargs):
+                    return Mock(), None, result_resolver(self.raw())
+
+                with patch(
+                    "vntts.dialog_capture.analyze_dialog_snapshot",
+                    side_effect=analyze,
+                ):
+                    prepared = controller.prepare_live_scope(cancellation=cancellation)
+
+                self.assertIsNotNone(prepared)
+                self.assertEqual(matcher.current_match, before)
+                self.assertEqual(
+                    matcher.last_resolution_diagnostics, {"owner": "before"}
+                )
+                controller.audio_routing.request_original.assert_not_called()
+                controller.dialog_handler.assert_not_called()
+                if cancel:
+                    cancellation.set()
+                    self.assertFalse(prepared.accept())
+                    self.assertEqual(matcher.current_match, before)
+                    self.assertEqual(
+                        matcher.last_resolution_diagnostics, {"owner": "before"}
+                    )
+                    controller.dialog_handler.assert_not_called()
+                else:
+                    self.assertTrue(prepared.accept())
+                    self.assertEqual(
+                        matcher.current_match.sequence, self.target.sequence
+                    )
+                    self.assertNotEqual(
+                        matcher.last_resolution_diagnostics, {"owner": "before"}
+                    )
+                    for key, value in matcher.last_resolution_diagnostics.items():
+                        self.assertEqual(
+                            controller.live_scope_identification_diagnostics[key], value
+                        )
+                    controller.dialog_handler.assert_called_once_with(
+                        self.target.speaker, self.target.text
+                    )
+
     def test_fresh_scope_bootstrap_can_match_after_reader_was_stopped(self):
         controller = self.controller()
         controller.live_reader.stop_event.set()
@@ -672,7 +727,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         )
         controller.capture_target.is_focused.return_value = True
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=(self.target.speaker, self.target.text),
         ):
             self.assertTrue(controller.identify_live_scope())
@@ -700,7 +755,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
 
                 with (
                     patch(
-                        "vntts.controller_components.read_scope_snapshot",
+                        "vntts.reading.live_scope.read_scope_snapshot",
                         side_effect=read_scope_snapshot,
                     ),
                     patch(

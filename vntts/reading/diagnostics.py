@@ -57,7 +57,7 @@ class ReadingDiagnostics:
         with self._lock:
             return self._snapshot
 
-    def _notify(self, snapshot: DiagnosticSnapshot) -> None:
+    def notify_if_current(self, snapshot: DiagnosticSnapshot) -> None:
         # A manual capture or game change can supersede a commit before dispatch.
         if self.latest() is snapshot:
             self._handler(snapshot)
@@ -103,7 +103,7 @@ class ReadingDiagnostics:
                     capture_interval_ms=self._interval_ms,
                 )
         if snapshot is not None:
-            self._notify(snapshot)
+            self.notify_if_current(snapshot)
         return previous
 
     def _pipeline(self) -> LivePipelineMetrics | None:
@@ -130,7 +130,7 @@ class ReadingDiagnostics:
             self._capture = object()
             self._snapshot = snapshot = self._with_runtime(snapshot, pipeline)
         if notify:
-            self._notify(snapshot)
+            self.notify_if_current(snapshot)
         return snapshot
 
     def audio_target(self, chunk: SpeechChunk) -> AudioTarget | None:
@@ -176,4 +176,4 @@ class ReadingDiagnostics:
                     audio_source=source or metrics.audio_source or "Not selected",
                 )
             self._snapshot = snapshot
-        self._notify(snapshot)
+        self.notify_if_current(snapshot)

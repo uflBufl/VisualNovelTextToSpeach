@@ -21,7 +21,6 @@ if TYPE_CHECKING:
         _ExecutorFuture,
     )
     from vntts.reading.live import LiveDialogReader
-    from vntts.reading.recognition import StoryObservationLease
 
 from vntts.audio.observer import playback_started_context
 from vntts.audio.playback import PlaybackOutcome, PreparedPlayback
@@ -42,7 +41,6 @@ from vntts.dialog_capture import (
     fingerprint_dialog_frame,
 )
 from vntts.ocr.regions import DialogRegion
-from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled, check_cancelled
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.audio_routes import (
@@ -52,13 +50,12 @@ from vntts.reading.audio_routes import (
     RouteDecision,
 )
 from vntts.reading.auto_advance_policy import auto_advance_control_state
-from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
-from vntts.reading.snapshot import SnapshotSource, read_scope_snapshot
+from vntts.reading.snapshot import SnapshotSource
 from vntts.reading.speech import play_typed_text, raise_playback_failure
 from vntts.reading.status import READING_PAUSED, READING_RESUMED
 from vntts.reading.tracking import IncrementalDialogTracker
-from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.release_backends import FISH_DRAMA_CHOICE
 from vntts.runtime_config import (
     get_auto_advance_delay_seconds,
@@ -1025,37 +1022,6 @@ class RuntimeLifecycleComponent:
                 setattr(self.controller, attribute, None)
 
 
-@dataclass(frozen=True, repr=False)
-class PreparedLiveScope:
-    """Keep the match private until its owner is ready to start reading."""
-
-    _controller: AppController
-    _matching: DialogueMatcher
-    _line: ChapterDialogue
-    _request_refusal: Callable[[], str | None]
-    _finish: Callable[..., None]
-
-    def accept(self) -> bool:
-        controller = self._controller
-        with controller.navigation.lock:
-            try:
-                refusal = self._request_refusal()
-                if refusal is not None:
-                    self._finish(refusal)
-                    return False
-                matcher = controller.dialogue_matcher
-                matcher.current_match = self._matching.current_match
-                matcher.last_resolution_diagnostics = (
-                    self._matching.last_resolution_diagnostics
-                )
-                controller.dialog_handler(self._line.speaker, self._line.text)
-                self._finish("matched")
-                return True
-            except Exception as error:
-                self._finish("error", error_type=type(error).__name__)
-                raise
-
-
 @dataclass(frozen=True)
 class LiveSessionComponent:
     controller: AppController
@@ -1077,270 +1043,6 @@ class LiveSessionComponent:
         if accepted:
             controller.status_handler("Reading current dialog")
         return bool(accepted)
-
-    def prepare_scope(
-        self, *, cancellation: _Cancellation | None = None
-    ) -> PreparedLiveScope | None:
-        controller = self.controller
-        bootstrap_id = uuid4().hex
-        window = None
-        text = ""
-        match_result = None
-
-        def finish(outcome: str, **details: object) -> None:
-            with controller.navigation.lock:
-                if controller.live_scope_identification_token == bootstrap_id:
-                    controller.live_scope_identification_token = None
-                    controller.live_scope_identification_failure = (
-                        None if outcome == "matched" else outcome
-                    )
-            record_diagnostic_event(
-                "runtime",
-                "live-scope-bootstrap",
-                bootstrap_id=bootstrap_id,
-                outcome=outcome,
-                ocr_text_characters=len(text),
-                match_result=str(match_result) if match_result is not None else None,
-                **details,
-            )
-
-        # A cancelled task can still enter the pool after its replacement.
-        # Claim ownership before any blocking refresh and never reclaim it.
-        with controller.navigation.lock:
-            if cancellation is not None and cancellation.is_set():
-                finish("cancelled")
-                return None
-            controller.live_scope_identification_token = bootstrap_id
-            controller.live_scope_identification_failure = None
-            controller.live_scope_identification_match_result = None
-            controller.live_scope_identification_diagnostics = {}
-            source = SnapshotSource.current(controller)
-            if (
-                controller.shutdown_requested.is_set()
-                or not controller.is_ready
-                or controller.is_live_running
-                or source.voice_router is None
-            ):
-                finish("cancelled")
-                return None
-            observation_serial = controller.observation_serial
-
-        def cancelled() -> bool:
-            return (
-                controller.live_scope_identification_token != bootstrap_id
-                or (cancellation is not None and cancellation.is_set())
-                or controller.observation_serial != observation_serial
-            )
-
-        def capture_cancelled() -> bool:
-            # The native window can be rebound without replacing its target.
-            # Poll the cached identity only. Focus probes stay out of OCR locks.
-            return cancelled() or (
-                window is not None
-                and getattr(source.target, "last_window", None) != window
-            )
-
-        def request_refusal() -> str | None:
-            if (
-                cancelled()
-                or controller.shutdown_requested.is_set()
-                or controller.is_live_running
-            ):
-                return "cancelled"
-            refusal = self._scope_capture_refusal(source, matcher, window)
-            if refusal is not None:
-                return refusal
-            with controller.navigation.lock:
-                # The native focus probe can overlap a stop or a new request.
-                return (
-                    "cancelled"
-                    if cancelled() or controller.recognition.lease_locked(lease).stale
-                    else None
-                )
-
-        try:
-            controller.prepared_audio.refresh(cancelled=cancelled)
-            with controller.navigation.lock:
-                matcher = controller.dialogue_matcher
-                lease = controller.recognition.lease_locked()
-                lease.request_cancelled = capture_cancelled
-            refusal = request_refusal()
-            if refusal is not None:
-                finish("focus-wait" if refusal == "focus-lost" else refusal)
-                return None
-            window = getattr(source.target, "last_window", None)
-
-            try:
-                character, text, uncertain = self._read_scope_snapshot(
-                    source, request_refusal, lease
-                )
-            except (OCRPreviewCancelled, ScreenCaptureError) as error:
-                if isinstance(error, ScreenCaptureError) and not error.cancelled:
-                    raise
-                finish(request_refusal() or "cancelled")
-                return None
-            prepared, match_result, refusal = self._match_scope_snapshot(
-                character, text, uncertain, request_refusal, lease, finish
-            )
-            if refusal is not None:
-                finish(refusal)
-            return prepared
-        except Exception as error:
-            finish("error", error_type=type(error).__name__)
-            raise
-
-    def _match_scope_snapshot(
-        self,
-        character: str | None,
-        text: str,
-        uncertain: tuple[OCRResult, float] | None,
-        request_refusal: Callable[[], str | None],
-        lease: StoryObservationLease,
-        finish: Callable[..., None],
-    ) -> tuple[PreparedLiveScope | None, object, str | None]:
-        controller = self.controller
-        match_result: object = None
-        refusal = request_refusal()
-        if refusal is not None:
-            return None, match_result, refusal
-        if uncertain is not None:
-            if (
-                controller.recognition.evidence.uncertain(*uncertain, lease=lease)
-                is not None
-            ):
-                return None, match_result, "cancelled"
-            return None, match_result, "ocr-uncertain"
-        if is_empty(text):
-            return None, match_result, "no-dialog-text"
-        with controller.navigation.lock:
-            refusal = request_refusal()
-            if refusal is not None:
-                return None, match_result, refusal
-            expected = controller.navigation.transitions.expected_prefix_line_locked()
-            matching = controller.recognition.snapshot_locked()
-            line_ids = controller.recognition.initial_line_ids_locked()
-            prefer_synthesis = (
-                controller.navigation.plan is None
-                or controller.settings.live_sequence_mode == "off"
-            )
-            owner = controller.recognition.observation_owner()
-            lease.owner = owner
-        try:
-            observed_character = character
-            character = str(character or "Narrator").strip() or "Narrator"
-            character = (
-                character
-                if expected is not None
-                else controller.recognition.canonical_from_story(
-                    matching, character, text
-                )
-            )
-            line, match_result = controller.recognition.resolve_initial_line(
-                character,
-                text,
-                matcher=matching,
-                line_ids=line_ids,
-                prefer_synthesis=prefer_synthesis,
-            )
-        except StoryMatchingCancelled:
-            lease.stale = True
-            return None, match_result, "cancelled"
-        with controller.navigation.lock:
-            refusal = request_refusal()
-            if refusal is None and controller.recognition.observation_owner() != owner:
-                refusal = "cancelled"
-            if refusal is not None:
-                return None, match_result, refusal
-            controller.live_scope_identification_match_result = str(match_result)
-            self._record_scope_identification_diagnostics(
-                matching, observed_character, character
-            )
-            if line is None:
-                return None, match_result, "story-line-no-match"
-            prepared = PreparedLiveScope(
-                controller, matching, line, request_refusal, finish
-            )
-            return prepared, match_result, None
-
-    def _read_scope_snapshot(
-        self,
-        source: SnapshotSource,
-        request_refusal: Callable[[], str | None],
-        lease: StoryObservationLease,
-    ) -> tuple[str | None, str, tuple[OCRResult, float] | None]:
-        controller = self.controller
-        uncertain: tuple[OCRResult, float] | None = None
-
-        def publish(snapshot: DiagnosticSnapshot) -> None:
-            if request_refusal() is None:
-                controller.diagnostics.publish(snapshot)
-
-        def defer_uncertainty(result: OCRResult, minimum: float) -> None:
-            nonlocal uncertain
-            # Publishing uncertainty invalidates this request's observation serial.
-            uncertain = result, minimum
-
-        read = source.prepare(
-            "scope",
-            diagnostic_handler=publish,
-            lease=lease,
-        )
-        character, text = read_scope_snapshot(read, defer_uncertainty)
-        return character, text, uncertain
-
-    def _scope_capture_refusal(
-        self,
-        source: SnapshotSource,
-        matcher: DialogueMatcher,
-        window: object,
-    ) -> str | None:
-        controller = self.controller
-        settings, target = source.settings, source.target
-
-        if (
-            controller.capture_target is not target
-            or controller.settings is not settings
-            or controller.dialogue_matcher is not matcher
-        ):
-            return "target-changed"
-        if settings.capture_mode == "screen":
-            return (
-                None
-                if controller._is_live_capture_available()
-                else "capture-target-unavailable"
-            )
-        if target is None or settings.capture_mode != "window":
-            return "capture-target-unavailable"
-        focused = controller._is_game_focused()
-        if window is not None and getattr(target, "last_window", None) != window:
-            return "target-changed"
-        return None if focused else "focus-lost"
-
-    def _record_scope_identification_diagnostics(
-        self,
-        matching: DialogueMatcher,
-        observed_character: str | None,
-        character: str,
-    ) -> None:
-        controller = self.controller
-        latest = controller.get_latest_diagnostic()
-        controller.live_scope_identification_diagnostics = {
-            **matching.last_resolution_diagnostics,
-            "live_sequence_mode": controller.settings.live_sequence_mode,
-            "plan_speech_line_count": (
-                sum(
-                    event.is_speech
-                    for event in controller.navigation.plan.events.values()
-                )
-                if controller.navigation.plan is not None
-                else 0
-            ),
-            "speaker_canonicalized": observed_character != character,
-            "ocr_confidence": round(latest.confidence, 2)
-            if latest is not None
-            else 0.0,
-            "correction_count": len(latest.corrections) if latest is not None else 0,
-        }
 
     def toggle(self) -> bool:
         controller = self.controller

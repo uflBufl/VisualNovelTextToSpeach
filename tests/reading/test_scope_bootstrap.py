@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event, RLock
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -48,12 +49,12 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         self.cancellation = Event()
         self.read = self.enterContext(
             patch(
-                "vntts.controller_components.read_scope_snapshot",
+                "vntts.reading.live_scope.read_scope_snapshot",
                 return_value=(self.line.speaker, self.line.text),
             )
         )
         self.events = self.enterContext(
-            patch("vntts.controller_components.record_diagnostic_event")
+            patch("vntts.reading.live_scope.record_diagnostic_event")
         )
 
     def identify(self):
@@ -111,6 +112,86 @@ class LiveScopeBootstrapTest(unittest.TestCase):
         controller.dialog_handler.assert_called_once_with(
             self.line.speaker, self.line.text
         )
+        self.events.assert_called_once()
+
+    def test_reentrant_acceptance_cannot_publish_the_same_line_twice(self):
+        controller = self.controller
+        controller.dialogue_matcher.select_line_id(self.line.line_id)
+        prepared = controller.prepare_live_scope()
+        nested = []
+
+        def reenter(*_args):
+            controller.dialog_handler.side_effect = None
+            nested.append(prepared.accept())
+
+        controller.dialog_handler.side_effect = reenter
+        self.assertTrue(prepared.accept())
+        self.assertEqual(nested, [False])
+        controller.dialog_handler.assert_called_once_with(
+            self.line.speaker, self.line.text
+        )
+        self.assert_outcome("matched")
+        self.events.assert_called_once()
+
+    def test_focus_probes_leave_navigation_available_for_stop(self):
+        controller = self.controller
+        for stage in ("after-ocr", "after-match", "accept"):
+            with self.subTest(stage=stage), ThreadPoolExecutor(max_workers=2) as pool:
+                self.target.is_focused.side_effect = None
+                entered, release = Event(), Event()
+
+                def held_probe():
+                    entered.set()
+                    release.wait()
+                    return False
+
+                def read(*_args):
+                    if stage == "after-ocr":
+                        self.target.is_focused.side_effect = held_probe
+                    return self.line.speaker, self.line.text
+
+                resolve = controller.recognition.resolve_initial_line
+
+                def match(*args, **kwargs):
+                    result = resolve(*args, **kwargs)
+                    if stage == "after-match":
+                        self.target.is_focused.side_effect = held_probe
+                    return result
+
+                self.read.side_effect = read
+                with patch.object(
+                    controller.recognition, "resolve_initial_line", match
+                ):
+                    if stage == "accept":
+                        prepared = controller.prepare_live_scope()
+                        self.target.is_focused.side_effect = held_probe
+                        pending = pool.submit(prepared.accept)
+                    else:
+                        pending = pool.submit(controller.prepare_live_scope)
+                    try:
+                        self.assertTrue(entered.wait(2))
+                        pool.submit(controller.get_live_sequence_status).result(
+                            timeout=2
+                        )
+                        pool.submit(controller.stop_live).result(timeout=2)
+                    finally:
+                        release.set()
+                    self.assertFalse(pending.result(timeout=2))
+                self.assert_outcome("cancelled")
+                self.assertEqual(
+                    controller.live_scope_identification_failure, "cancelled"
+                )
+
+    def test_target_replacement_during_negative_probe_takes_priority_over_focus(self):
+        prepared = self.controller.prepare_live_scope()
+
+        def rebind():
+            self.controller.capture_target = Mock()
+            return False
+
+        self.target.is_focused.side_effect = rebind
+        self.assertFalse(prepared.accept())
+        self.assert_outcome("target-changed")
 
     def test_prepared_scope_rechecks_ownership_and_focus_before_publishing(self):
         controller = self.controller

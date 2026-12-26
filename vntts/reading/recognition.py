@@ -51,6 +51,8 @@ class StoryObservationLease:
     stale: bool = False
     request_cancelled: Callable[[], bool] | None = None
     source_only: bool = False
+    # Startup OCR and the initial story lookup share a private match until Start.
+    staged_matcher: DialogueMatcher | None = None
 
 
 class StoryRecognition:
@@ -331,7 +333,8 @@ class StoryRecognition:
         with app.navigation.lock:
             if self.lease_locked(lease).stale:
                 return StoryOCRResolution(result, "stale-observation")
-            matcher = app.dialogue_matcher
+            staged = lease.staged_matcher
+            matcher = app.dialogue_matcher if staged is None else staged
             speaker, confidence = self._read_speaker(result)
             # Unlike "22?", "222" can be a real name. Only repair it when
             # the active story has an unknown speaker and no such numeric NPC.
@@ -360,7 +363,9 @@ class StoryRecognition:
                 return StoryOCRResolution(result, "ocr-uncertain")
             backend = app.speech_backend
             query = StoryMatch(
-                matcher=self.snapshot_locked(lease.request_cancelled),
+                matcher=self.snapshot_locked(lease.request_cancelled)
+                if staged is None
+                else staged,
                 cancelled=lambda: self.observation_cancelled(lease),
                 settings=app.settings,
                 reader=app.live_reader,
@@ -394,6 +399,8 @@ class StoryRecognition:
                 matcher.last_resolution_diagnostics = resolution.diagnostics
             if resolution.line is not None and query.automatic:
                 matcher.select_line_id(resolution.line.line_id)
+            if staged is not None:
+                return resolution
             lease.owner = self.observation_owner()
         if resolution.line is not None:
             app.audio_routing.request_original(resolution.line)

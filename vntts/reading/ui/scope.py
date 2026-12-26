@@ -17,7 +17,7 @@ from vntts.support import collect_active_content_identity
 if TYPE_CHECKING:
     from vntts.app import TrayApplication
     from vntts.controller import AppController
-    from vntts.controller_components import PreparedLiveScope
+    from vntts.reading.live_scope import PreparedLiveScope
 
 
 class StoryMatchPrompt(QMessageBox):

@@ -30,7 +30,6 @@ from vntts.capture.window import (
 from vntts.controller_components import (
     DiagnosticTools,
     LiveSessionComponent,
-    PreparedLiveScope,
     RuntimeLifecycleComponent,
     VoiceAssignmentComponent,
 )
@@ -87,6 +86,7 @@ from vntts.reading.live_ocr.contracts import (
     ScreenObservation,
     SilentDialogRoute,
 )
+from vntts.reading.live_scope import PreparedLiveScope, prepare_live_scope
 from vntts.reading.matching.matcher import (
     DialogueMatcher,
 )
@@ -509,7 +509,7 @@ class AppController:
     def prepare_live_scope(
         self, *, cancellation: _Cancellation | None = None
     ) -> PreparedLiveScope | None:
-        return self.live_session.prepare_scope(cancellation=cancellation)
+        return prepare_live_scope(self, cancellation=cancellation)
 
     def identify_live_scope(self, *, cancellation: _Cancellation | None = None) -> bool:
         prepared = self.prepare_live_scope(cancellation=cancellation)

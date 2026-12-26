@@ -6590,7 +6590,7 @@ class MainTest(unittest.TestCase):
         )
 
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=("Rhiannon", "A line visible in the game."),
         ) as read_snapshot:
             identified = controller.identify_live_scope()
@@ -6646,7 +6646,7 @@ class MainTest(unittest.TestCase):
         observed = canonical.replace("Dŵr", "DWr")
 
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=("Hotelier", observed),
         ):
             identified = controller.identify_live_scope()
@@ -6693,7 +6693,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=("Mrs. Owen", "garbled Mrs. Owen Pardon?"),
         ):
             identified = controller.identify_live_scope()
@@ -6730,7 +6730,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=(
                 "Hotelier",
                 "The water horse nearly floodad the whole room.",
@@ -6780,7 +6780,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=(
                 "Hotelier",
                 "Take the lantern into the hall before midnight.",
@@ -6947,7 +6947,7 @@ class MainTest(unittest.TestCase):
         controller.capture_target = Mock()
 
         with patch(
-            "vntts.controller_components.read_scope_snapshot",
+            "vntts.reading.live_scope.read_scope_snapshot",
             return_value=("Someone", "An unrelated line."),
         ):
             identified = controller.identify_live_scope()
