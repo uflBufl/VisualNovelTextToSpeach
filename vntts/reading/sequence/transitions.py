@@ -325,7 +325,7 @@ class SequenceTransitions:
         if (
             observed_event is not None
             and observed_event.event_id != cursor.current_event_id
-            and observed_event.event_id in self._nav.admissions
+            and self._nav.visits.seen(observed_event.event_id)
         ):
             return None, StoryObservationMatch(
                 None, "expected-previously-admitted-occurrence"

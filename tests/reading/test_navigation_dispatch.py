@@ -295,8 +295,8 @@ class NavigationDispatchTest(unittest.TestCase):
                         self.send_key.assert_not_called()
                         self.assertFalse(harness.timer_scheduler.pending("request"))
                         if sequence:
-                            self.assertTrue(controller.navigation.playback.active)
-                            self.assertFalse(controller.navigation.terminal_routes)
+                            self.assertTrue(controller.navigation.visits.active)
+                            self.assertIsNone(controller.navigation.visits.terminal)
                         if stop:
                             self.assertTrue(controller.emergency_stop())
                         else:
@@ -332,8 +332,8 @@ class NavigationDispatchTest(unittest.TestCase):
                 if stop:
                     self.assertFalse(harness.timer_scheduler.pending("request"))
                     self.assertIsNone(reader.playback.last_completed)
-                    self.assertFalse(controller.navigation.playback.active)
-                    self.assertFalse(controller.navigation.terminal_routes)
+                    self.assertFalse(controller.navigation.visits.active)
+                    self.assertIsNone(controller.navigation.visits.terminal)
                     self.send_key.assert_not_called()
                     continue
 

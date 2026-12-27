@@ -255,7 +255,7 @@ class SequencePrefix:
             and app.game_focused
             and cursor.state in {StoryCursorState.LOCKED, StoryCursorState.PLAYING}
             and cursor.current_event_id is not None
-            and self._nav.has_admission_locked(
+            and self._nav.visits.admitted(
                 SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
             )
         ):

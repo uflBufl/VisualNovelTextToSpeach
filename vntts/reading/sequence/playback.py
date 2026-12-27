@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from threading import Lock
 from time import monotonic
 from typing import TYPE_CHECKING
-from weakref import ref
 
 from vntts.audio.control import AudioDeviceChangedError
 from vntts.audio.playback import PlaybackOutcome
@@ -37,9 +35,6 @@ class SequencePlayback:
     def __init__(self, nav: ReadingNavigation, app: AppController) -> None:
         self._nav = nav
         self._app = app
-        # Completion must return the actual permission issued by begin(). A
-        # replacement cursor can issue a different one with the same numbers.
-        self.active: dict[int, SequenceEventLease] = {}
         self._prefetch_lock = Lock()
         self._prefetch_keys: set[tuple[object, ...]] = set()
 
@@ -84,34 +79,14 @@ class SequencePlayback:
             ):
                 return None
             lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-            if (
-                self._nav.has_admission_locked(lease)
-                or lease in self._nav.terminal_routes
-            ):
-                return None
-            accepted = replace(
-                chunk,
-                sequence_event_id=lease.event_id,
-                sequence_occurrence_id=lease.occurrence_id,
-            )
-            occurrences = self._nav.admissions.setdefault(lease.event_id, {})
-            occurrences[lease.occurrence_id] = ref(accepted)
-            return accepted
+            return self._nav.visits.admit(lease, chunk)
 
     def reject_chunk(self, chunk: SpeechChunk) -> None:
         lease = SequenceEventLease.from_chunk(chunk)
         if lease is None:
             return
         with self._nav.lock:
-            if (
-                self._nav.admitted_chunk_locked(lease) is chunk
-                and lease.occurrence_id not in self.active
-                and lease not in self._nav.terminal_routes
-            ):
-                occurrences = self._nav.admissions[lease.event_id]
-                del occurrences[lease.occurrence_id]
-                if not occurrences:
-                    del self._nav.admissions[lease.event_id]
+            self._nav.visits.reject(lease, chunk)
 
     def begin(self, chunk: SpeechChunk) -> SequenceEventLease | None:
         app = self._app
@@ -122,17 +97,17 @@ class SequencePlayback:
                 app.settings.live_sequence_mode
             ):
                 return None
-            admitted_lease = SequenceEventLease.from_chunk(chunk)
-            if admitted_lease is not None:
-                if (
-                    self._nav.admitted_chunk_locked(admitted_lease) is not chunk
-                    or admitted_lease in self._nav.terminal_routes
-                    or admitted_lease.occurrence_id in self.active
-                ):
-                    return None
-                if self._nav.cursor_for_lease_locked(admitted_lease) is None:
-                    self.active[admitted_lease.occurrence_id] = admitted_lease
-                    return admitted_lease
+            lease = self._nav.chunk_lease_locked(chunk)
+            if (
+                lease is None
+                or self._nav.visits.route(lease) is not None
+                or lease.occurrence_id in self._nav.visits.active
+            ):
+                return None
+            if self._nav.cursor_for_lease_locked(lease) is None:
+                # A queued earlier line may play without moving the visible cursor.
+                self._nav.visits.begin_playback(lease)
+                return lease
             event = cursor.current_event
             if (
                 cursor.state != StoryCursorState.LOCKED
@@ -147,19 +122,16 @@ class SequencePlayback:
                 chunk.text,
             ):
                 return None
-            lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-            if lease in self._nav.terminal_routes:
-                return None
             try:
                 cursor.begin_playback()
             except StoryCursorError:
                 return None
-            self.active[lease.occurrence_id] = lease
+            self._nav.visits.begin_playback(lease)
             candidate = cursor.deterministic_upcoming_visible_event()
             if candidate is not None and candidate.is_speech and candidate.line_id:
                 successor = self._nav.canonical_line_locked(candidate.event_id)
             self._nav.status.publish()
-            if self.active.get(lease.occurrence_id) is not lease:
+            if not self._nav.visits.owns_playback(lease):
                 return None
         self.schedule_prefetch(lease, successor)
         return lease
@@ -174,7 +146,7 @@ class SequencePlayback:
             cursor = self._nav.cursor_for_lease_locked(owner_lease)
             if (
                 cursor is None
-                or self.active.get(owner_lease.occurrence_id) is not owner_lease
+                or not self._nav.visits.owns_playback(owner_lease)
                 or line is None
                 or not line.line_id
                 or not line.text_sha256
@@ -220,19 +192,19 @@ class SequencePlayback:
     ) -> bool:
         app = self._app
         with self._nav.lock:
-            if lease is None or self.active.get(lease.occurrence_id) is not lease:
-                return False
-            del self.active[lease.occurrence_id]
-            cursor = self._nav.cursor_for_lease_locked(lease)
-            if not self._nav.has_admission_locked(lease) and (
-                cursor is None or cursor.state != StoryCursorState.PLAYING
+            terminal_route = (
+                str(outcome.audio_source or "unknown")
+                if outcome is not None and seals_occurrence(outcome)
+                else None
+            )
+            if lease is None or not self._nav.visits.end_playback(
+                lease, heard=terminal_route is not None
             ):
                 return False
-            terminal_route = None
-            if outcome is not None and seals_occurrence(outcome):
-                terminal_route = str(outcome.audio_source or "unknown")
+            cursor = self._nav.cursor_for_lease_locked(lease)
+            if terminal_route is not None:
                 if cursor is None:
-                    self._nav.terminal_routes.setdefault(lease, terminal_route)
+                    self._nav.visits.seal(lease, terminal_route, visible=False)
                 elif not self._nav.seal_route_locked(cursor, lease, terminal_route):
                     return False
             if cursor is None or cursor.state != StoryCursorState.PLAYING:
@@ -271,10 +243,12 @@ class SequencePlayback:
     def visible_occurrence_current(
         self, reader: LiveDialogReader, chunk: SpeechChunk
     ) -> bool:
-        lease = SequenceEventLease.from_chunk(chunk)
-        if lease is None:
-            return reader.active_generation == chunk.generation
         with self._nav.lock:
+            if chunk.sequence_event_id is None:
+                if reader.active_generation != chunk.generation:
+                    return False
+                if chunk.line_id is None or not self._nav.audio_active():
+                    return True
             return self._nav.route_owner_locked(chunk) is not None
 
     def suppressed(

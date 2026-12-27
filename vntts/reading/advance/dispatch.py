@@ -39,9 +39,11 @@ class AdvanceDispatch:
             send_input, app
         )
 
-    def revoke(self) -> None:
+    def revoke(self, *, forget_position: bool = False) -> None:
         with self._nav.lock:
             self.dispatch_lease = None
+            if forget_position:
+                self.last_dispatched = None
 
     def _enabled(self) -> bool:
         settings = self._app.settings
@@ -141,7 +143,7 @@ class AdvanceDispatch:
     ) -> str | None:
         if not retry and not cursor.can_auto_advance:
             return "cursor-not-auto-advance-eligible"
-        if lease not in self._nav.terminal_routes:
+        if self._nav.visits.route(lease) is None:
             return "event-route-not-terminal"
         if retry:
             if (

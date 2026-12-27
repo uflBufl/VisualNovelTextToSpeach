@@ -95,6 +95,7 @@ from vntts.reading.sequence.status import (
     SequenceUnavailableReason,
     sequence_unavailable_notice,
 )
+from vntts.reading.sequence.visits import TerminalRoute
 from vntts.reading.speech_queue.capacity import AdaptiveSpeechBackpressure
 from vntts.reading.tracking import IncrementalDialogTracker, SpeechChunk
 from vntts.settings import AppSettings
@@ -3610,7 +3611,7 @@ class MainTest(unittest.TestCase):
                 cursor.begin_playback()
                 cursor.finish_playback()
                 lease = SequenceEventLease("event-1", cursor.occurrence_id)
-                controller.navigation.terminal_routes[lease] = "generated"
+                controller.navigation.visits.seal(lease, "generated", visible=True)
                 controller.navigation.advance.input = Mock(
                     return_value=AutoAdvanceAttempt(True, "dispatched")
                 )
@@ -3661,7 +3662,7 @@ class MainTest(unittest.TestCase):
         cursor.begin_playback()
         cursor.finish_playback()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
-        controller.navigation.terminal_routes[lease] = "generated"
+        controller.navigation.visits.seal(lease, "generated", visible=True)
         controller.navigation.advance.input = Mock(
             return_value=AutoAdvanceAttempt(True, "dispatched")
         )
@@ -3708,7 +3709,7 @@ class MainTest(unittest.TestCase):
         nav.cursor.begin_playback()
         nav.cursor.finish_playback()
         self.assertEqual(nav.cursor.occurrence_id, lease.occurrence_id)
-        nav.terminal_routes[lease] = "generated"
+        nav.visits.seal(lease, "generated", visible=True)
         fresh = nav.advance.dispatch()
         self.assertTrue(fresh.dispatched)
 
@@ -3730,7 +3731,7 @@ class MainTest(unittest.TestCase):
         cursor.begin_playback()
         cursor.finish_playback()
         new_lease = SequenceEventLease("event-1", cursor.occurrence_id)
-        controller.navigation.terminal_routes[new_lease] = "generated"
+        controller.navigation.visits.seal(new_lease, "generated", visible=True)
         self.assertTrue(controller.navigation.advance.dispatch().dispatched)
         self.assertFalse(attempt.retry().dispatched)
         self.assertEqual(controller.navigation.advance.input.call_count, 3)
@@ -3747,9 +3748,11 @@ class MainTest(unittest.TestCase):
         cursor.anchor_event("event-1")
         cursor.begin_playback()
         cursor.finish_playback()
-        controller.navigation.terminal_routes[
-            SequenceEventLease("event-1", cursor.occurrence_id)
-        ] = "generated"
+        controller.navigation.visits.seal(
+            SequenceEventLease("event-1", cursor.occurrence_id),
+            "generated",
+            visible=True,
+        )
         controller.navigation.advance.input = Mock(
             return_value=AutoAdvanceAttempt(True, "dispatched")
         )
@@ -3828,7 +3831,7 @@ class MainTest(unittest.TestCase):
         cursor.begin_playback()
         cursor.finish_playback()
         lease = SequenceEventLease("event-1", cursor.occurrence_id)
-        controller.navigation.terminal_routes[lease] = "generated"
+        controller.navigation.visits.seal(lease, "generated", visible=True)
         controller.capture.is_game_focused = Mock(return_value=True)
         controller.navigation.advance.input = Mock(
             return_value=AutoAdvanceAttempt(True, "dispatched")
@@ -4569,7 +4572,7 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(
                     controller.navigation.cursor.state, StoryCursorState.LOCKED
                 )
-                self.assertEqual(controller.navigation.terminal_routes, {})
+                self.assertIsNone(controller.navigation.visits.terminal)
                 self.assertIsNone(controller.navigation.advance.last_dispatched)
 
     def test_changed_output_keeps_story_position_without_requesting_resync(self):
@@ -4624,8 +4627,8 @@ class MainTest(unittest.TestCase):
                     completed,
                 )
                 self.assertEqual(
-                    controller.navigation.terminal_routes,
-                    {lease: "generated"} if sealed else {},
+                    controller.navigation.visits.route(lease),
+                    "generated" if sealed else None,
                 )
                 self.assertEqual(
                     controller.navigation.cursor.reason,
@@ -4655,8 +4658,8 @@ class MainTest(unittest.TestCase):
         ):
             controller.dialogue_playback.play(chunk, audio)
 
-        self.assertFalse(controller.navigation.playback.active)
-        self.assertFalse(controller.navigation.terminal_routes)
+        self.assertFalse(controller.navigation.visits.active)
+        self.assertIsNone(controller.navigation.visits.terminal)
         self.assertFalse(controller.navigation.cursor.can_auto_advance)
         self.assertEqual(controller.navigation.cursor.reason, "playback-failed")
         self.assertEqual(backend.play_calls, [])
@@ -4694,8 +4697,8 @@ class MainTest(unittest.TestCase):
         def resume(completing):
             self.assertIs(completing, chunk)
             self.assertTrue(reader.paused)
-            self.assertEqual(len(controller.navigation.playback.active), 1)
-            self.assertEqual(controller.navigation.terminal_routes, {})
+            self.assertEqual(len(controller.navigation.visits.active), 1)
+            self.assertIsNone(controller.navigation.visits.terminal)
             self.assertFalse(controller.navigation.cursor.can_auto_advance)
             self.assertIs(reader.playback.current, chunk)
             self.assertNotIn(chunk.attempt, reader.speech.completed)
@@ -4709,8 +4712,8 @@ class MainTest(unittest.TestCase):
             patch.object(reader.playback, "wait_until_playable", side_effect=resume),
         ):
             self.assertTrue(controller.dialogue_playback.play(chunk, route))
-        self.assertFalse(controller.navigation.playback.active)
-        self.assertEqual(len(controller.navigation.terminal_routes), 1)
+        self.assertFalse(controller.navigation.visits.active)
+        self.assertIsNotNone(controller.navigation.visits.terminal)
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
 
     def test_pause_after_announcement_retains_lease_and_dispatches_dialogue_once(self):
@@ -4744,8 +4747,8 @@ class MainTest(unittest.TestCase):
         def resume(completing):
             if reader.paused:
                 self.assertEqual(played, ["announcement"])
-                self.assertEqual(len(controller.navigation.playback.active), 1)
-                self.assertEqual(controller.navigation.terminal_routes, {})
+                self.assertEqual(len(controller.navigation.visits.active), 1)
+                self.assertIsNone(controller.navigation.visits.terminal)
                 self.assertIs(reader.playback.current, chunk)
                 self.assertFalse(controller.navigation.cursor.can_auto_advance)
                 reader.toggle_pause()
@@ -4759,7 +4762,7 @@ class MainTest(unittest.TestCase):
                 )
             )
         self.assertEqual(played, ["announcement", "dialogue"])
-        self.assertFalse(controller.navigation.playback.active)
+        self.assertFalse(controller.navigation.visits.active)
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
 
     def test_terminal_route_conflicts_keep_the_first_route_and_desynchronize(self):
@@ -4783,7 +4786,7 @@ class MainTest(unittest.TestCase):
                             controller.navigation.mark_silence_locked("event-1")
                         )
                     self.assertEqual(
-                        controller.navigation.terminal_routes, {lease: "silence"}
+                        controller.navigation.visits.route(lease), "silence"
                     )
                 else:
                     controller.navigation.cursor.anchor_event("event-1")
@@ -4792,7 +4795,9 @@ class MainTest(unittest.TestCase):
                             1, lines[0].speaker, lines[0].text, line_id=lines[0].line_id
                         )
                     )
-                controller.navigation.terminal_routes[lease] = "competing-route"
+                controller.navigation.visits.terminal = TerminalRoute(
+                    lease, "competing-route"
+                )
                 if silent:
                     with controller.navigation.lock:
                         accepted = controller.navigation.mark_silence_locked("event-1")
@@ -4812,8 +4817,8 @@ class MainTest(unittest.TestCase):
                     "conflicting-terminal-audio-route",
                 )
                 self.assertEqual(
-                    controller.navigation.terminal_routes,
-                    {lease: "competing-route"},
+                    controller.navigation.visits.route(lease),
+                    "competing-route",
                 )
                 self.assertFalse(controller.navigation.cursor.can_auto_advance)
 
@@ -4850,7 +4855,7 @@ class MainTest(unittest.TestCase):
         self.assertFalse(controller.navigation.playback.finish(old_lease, completed))
         self.assertEqual(controller.navigation.cursor.state, StoryCursorState.PLAYING)
         self.assertTrue(controller.navigation.playback.finish(new_lease, completed))
-        self.assertEqual(controller.navigation.terminal_routes, {new_lease: "game"})
+        self.assertEqual(controller.navigation.visits.route(new_lease), "game")
 
     def test_stale_playback_lease_cannot_finish_a_resynced_same_event(self):
         text = "The same event is explicitly revisited."
@@ -4890,10 +4895,10 @@ class MainTest(unittest.TestCase):
         self.assertEqual(controller.navigation.cursor.state, StoryCursorState.PLAYING)
         self.assertTrue(controller.navigation.playback.finish(current_lease, completed))
         self.assertEqual(controller.navigation.cursor.reason, "playback-completed")
-        self.assertNotIn(stale_lease, controller.navigation.terminal_routes)
+        self.assertIsNone(controller.navigation.visits.route(stale_lease))
         self.assertEqual(
-            controller.navigation.terminal_routes,
-            {current_lease: "game"},
+            controller.navigation.visits.route(current_lease),
+            "game",
         )
 
         controller.navigation.cursor.anchor_event("event-1", "revisit")
@@ -4909,7 +4914,7 @@ class MainTest(unittest.TestCase):
             controller.navigation.playback.finish(audible_lease, interrupted)
         )
         self.assertEqual(
-            controller.navigation.terminal_routes[audible_lease],
+            controller.navigation.visits.route(audible_lease),
             "generated",
         )
         self.assertIsNone(controller.navigation.playback.begin(chunk))
@@ -4919,9 +4924,11 @@ class MainTest(unittest.TestCase):
         controller.navigation.cursor.anchor_event(event_id)
         controller.navigation.cursor.begin_playback()
         controller.navigation.cursor.finish_playback()
-        controller.navigation.terminal_routes[
-            SequenceEventLease(event_id, controller.navigation.cursor.occurrence_id)
-        ] = "test"
+        controller.navigation.visits.seal(
+            SequenceEventLease(event_id, controller.navigation.cursor.occurrence_id),
+            "test",
+            visible=True,
+        )
 
     def test_sequence_audio_auto_dispatch_is_cursor_and_focus_guarded(self):
         rows = [
@@ -5122,12 +5129,10 @@ class MainTest(unittest.TestCase):
                 self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
                 self.assertEqual(controller.history.snapshot(), [])
                 self.assertEqual(
-                    [
-                        lease
-                        for lease, route in controller.navigation.terminal_routes.items()
-                        if route == "silence"
-                    ],
-                    [SequenceEventLease("event-2", occurrence)],
+                    controller.navigation.visits.route(
+                        SequenceEventLease("event-2", occurrence)
+                    ),
+                    "silence",
                 )
                 callback = controller.navigation.advance.callback()
                 if mode == "audio-auto":
@@ -5400,9 +5405,11 @@ class MainTest(unittest.TestCase):
         controller.navigation.cursor.anchor_event("event-1")
         controller.navigation.cursor.begin_playback()
         controller.navigation.cursor.finish_playback()
-        controller.navigation.terminal_routes[
-            SequenceEventLease("event-1", controller.navigation.cursor.occurrence_id)
-        ] = "test"
+        controller.navigation.visits.seal(
+            SequenceEventLease("event-1", controller.navigation.cursor.occurrence_id),
+            "test",
+            visible=True,
+        )
 
         self.assertTrue(controller.navigation.advance.callback()())
         self.assertEqual(
@@ -6022,9 +6029,11 @@ class MainTest(unittest.TestCase):
         controller.voice_warmup.lookahead.assert_not_called()
         controller.navigation.cursor.begin_playback()
         controller.navigation.cursor.finish_playback()
-        controller.navigation.terminal_routes[
-            SequenceEventLease("event-2", controller.navigation.cursor.occurrence_id)
-        ] = "test"
+        controller.navigation.visits.seal(
+            SequenceEventLease("event-2", controller.navigation.cursor.occurrence_id),
+            "test",
+            visible=True,
+        )
         self.assertEqual(
             controller.navigation.advance.dispatch().reason,
             "visual-wait",
@@ -6071,7 +6080,7 @@ class MainTest(unittest.TestCase):
                 cursor.begin_playback()
                 cursor.finish_playback()
                 lease = SequenceEventLease("event-1", cursor.occurrence_id)
-                controller.navigation.terminal_routes[lease] = "generated"
+                controller.navigation.visits.seal(lease, "generated", visible=True)
                 controller.capture.is_game_focused = Mock(return_value=True)
                 controller.navigation.advance.input = Mock(
                     return_value=AutoAdvanceAttempt(True, "dispatched")
@@ -9082,7 +9091,7 @@ class MainTest(unittest.TestCase):
         lease = SequenceEventLease(
             "event-1", controller.navigation.cursor.occurrence_id
         )
-        self.assertEqual(controller.navigation.terminal_routes, {lease: "silence"})
+        self.assertEqual(controller.navigation.visits.route(lease), "silence")
         self.assertEqual(
             controller.navigation.cursor.completed_playback_event_id, "event-1"
         )

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from threading import RLock
 from typing import TYPE_CHECKING, TypeGuard
-from weakref import ReferenceType
 
 from vntts.reading.advance.dispatch import AdvanceDispatch
 from vntts.reading.dialogue import ChapterDialogue
@@ -24,6 +23,7 @@ from vntts.reading.sequence.prefix import SequencePrefix
 from vntts.reading.sequence.recovery import SequenceRecovery
 from vntts.reading.sequence.reporting import SequenceStatusReporter
 from vntts.reading.sequence.transitions import SequenceTransitions
+from vntts.reading.sequence.visits import SequenceVisits
 from vntts.settings import is_live_sequence_audio_mode
 
 if TYPE_CHECKING:
@@ -40,14 +40,12 @@ class ReadingNavigation:
 
     def __init__(self, app: AppController) -> None:
         self._app = app
-        self.terminal_routes: dict[SequenceEventLease, str] = {}
-        # OCR needs the occurrence after playback releases the original chunk.
-        self.admissions: dict[str, dict[int, ReferenceType[SpeechChunk]]] = {}
         self.lock = RLock()
         self.plan: SequencePlan | None = None
         self.cursor: SequenceCursor | None = None
         self.explicit_anchor_pending = False
         self._line_index: SequenceLineIndex | None = None
+        self.visits = SequenceVisits()
         self.status = SequenceStatusReporter(self, app)
         self.recovery = SequenceRecovery(self, app)
         self.prefix = SequencePrefix(self, app)
@@ -77,22 +75,12 @@ class ReadingNavigation:
             self.invalidate_observation_locked()
             self.advance.revoke()
 
-    def _clear_admission_locked(self, *, preserve_position: bool = False) -> None:
-        self.admissions.clear()
-        self.playback.active.clear()
-        self.advance.revoke()
+    def _reset_visits_locked(self, *, preserve_position: bool = False) -> None:
+        self.visits.reset(preserve_position=preserve_position)
+        self.advance.revoke(forget_position=not preserve_position)
         if not preserve_position:
             self.recovery.discard_locked()
             self.prefix.reset_locked()
-
-    def has_admission_locked(self, lease: SequenceEventLease) -> bool:
-        occurrences = self.admissions.get(lease.event_id)
-        return occurrences is not None and lease.occurrence_id in occurrences
-
-    def admitted_chunk_locked(self, lease: SequenceEventLease) -> SpeechChunk | None:
-        occurrences = self.admissions.get(lease.event_id)
-        owner = None if occurrences is None else occurrences.get(lease.occurrence_id)
-        return None if owner is None else owner()
 
     def canonical_line_locked(
         self, event_id: str | None, *, observed_line_id: str | None = None
@@ -116,28 +104,33 @@ class ReadingNavigation:
             return None
         return cursor
 
-    def route_owner_locked(
+    def chunk_lease_locked(
         self, chunk: SpeechChunk | None
     ) -> SequenceEventLease | None:
+        """Only the admitted copy owns a queue entry, even after a plan reload."""
+        lease = SequenceEventLease.from_chunk(chunk) if chunk is not None else None
+        if lease is not None:
+            return lease if self.visits.chunk(lease) is chunk else None
         cursor = self.cursor
         if cursor is None or cursor.current_event_id is None:
             return None
-        lease = SequenceEventLease.from_chunk(chunk) if chunk is not None else None
-        if lease is None:
-            return SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
-        # Reloading a plan can reuse both the event and the occurrence number.
-        if (
-            self.cursor_for_lease_locked(lease) is None
-            or self.admitted_chunk_locked(lease) is not chunk
-        ):
+        current = SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
+        if chunk is not None and self.visits.admitted(current):
+            return None
+        return current
+
+    def route_owner_locked(
+        self, chunk: SpeechChunk | None
+    ) -> SequenceEventLease | None:
+        lease = self.chunk_lease_locked(chunk)
+        if lease is None or self.cursor_for_lease_locked(lease) is None:
             return None
         return lease
 
     def seal_route_locked(
         self, cursor: SequenceCursor, lease: SequenceEventLease, route: str
     ) -> bool:
-        existing = self.terminal_routes.setdefault(lease, route)
-        if existing != route:
+        if not self.visits.seal(lease, route, visible=True):
             cursor.desynchronize("conflicting-terminal-audio-route")
             self.status.publish()
             return False
@@ -145,7 +138,9 @@ class ReadingNavigation:
 
     def start_session(self, *, preserve_position: bool = False) -> None:
         with self.lock:
-            self._clear_admission_locked(preserve_position=preserve_position)
+            self._reset_visits_locked(
+                preserve_position=preserve_position or self.explicit_anchor_pending
+            )
             if (
                 not preserve_position
                 and self._app.prepared_audio.active
@@ -173,7 +168,7 @@ class ReadingNavigation:
         cursor = self.cursor
         if cursor is None:
             return False
-        self._clear_admission_locked()
+        self._reset_visits_locked()
         cursor.anchor_event(event.event_id, reason)
         if line is not None:
             self._app.dialogue_matcher.select_line(line)
@@ -207,9 +202,7 @@ class ReadingNavigation:
         app.diagnostics.clear_sequence_route()
         self.status.refresh_context_locked()
         self.explicit_anchor_pending = False
-        self.terminal_routes.clear()
-        self._clear_admission_locked()
-        self.advance.last_dispatched = None
+        self._reset_visits_locked()
         if app.settings.read_screen_pages or app.settings.live_sequence_mode == "off":
             return False
         if (

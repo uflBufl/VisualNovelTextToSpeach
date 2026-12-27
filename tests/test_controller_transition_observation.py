@@ -135,7 +135,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             )
         )
         self.assertEqual(controller.navigation.cursor.snapshot(), visible)
-        self.assertEqual(controller.navigation.terminal_routes[first_lease], "live")
+        self.assertIsNone(controller.navigation.visits.route(first_lease))
+        self.assertTrue(controller.navigation.visits.seen(first_lease.event_id))
+        self.assertIsNone(controller.navigation.playback.begin(first))
         self.assertFalse(controller.navigation.cursor.can_auto_advance)
         self.assertIsNotNone(controller.navigation.playback.begin(last))
 
@@ -186,8 +188,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader.speech._insert_locked(chunk)
         reader.playback.current = chunk
         self.assertTrue(reader.toggle_pause())
-        self.assertIs(controller.navigation.playback.active[lease.occurrence_id], lease)
-        self.assertNotIn(lease, controller.navigation.terminal_routes)
+        self.assertTrue(controller.navigation.visits.owns_playback(lease))
+        self.assertIsNone(controller.navigation.visits.route(lease))
         self.assertEqual(controller.navigation.cursor.snapshot(), visible)
         self.assertFalse(reader.toggle_pause())
         self.assertFalse(
@@ -196,7 +198,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0, audio_source="live"),
             )
         )
-        self.assertEqual(controller.navigation.terminal_routes[lease], "live")
+        self.assertIsNone(controller.navigation.visits.route(lease))
+        self.assertTrue(controller.navigation.visits.seen(lease.event_id))
+        self.assertIsNone(controller.navigation.playback.begin(chunk))
         self.assertEqual(controller.navigation.cursor.snapshot(), visible)
 
     def test_clear_during_admission_releases_rejected_occurrence_for_explicit_retry(
@@ -231,7 +235,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 SpeechChunk(0, line.speaker, line.text, line_id=line.line_id)
             )
         )
-        self.assertFalse(controller.navigation.admissions)
+        self.assertFalse(controller.navigation.visits.queued)
         self.assertEqual(reader.speech.accepted, {})
 
         reader.accept_chunk = controller.navigation.playback.accept_chunk
@@ -243,7 +247,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertFalse(
             reader.requests.enqueue_line(line.speaker, line.text, line_id=line.line_id)
         )
-        self.assertEqual(len(controller.navigation.admissions), 1)
+        self.assertEqual(len(controller.navigation.visits.queued), 1)
         self.assertEqual(len(reader.speech.accepted), 1)
         reader.report_error.assert_not_called()
 
@@ -278,8 +282,8 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 reader.request_emergency_stop()
                 self.assertTrue(controller.emergency_stop())
 
-                self.assertFalse(controller.navigation.admissions)
-                self.assertFalse(controller.navigation.playback.active)
+                self.assertFalse(controller.navigation.visits.queued)
+                self.assertFalse(controller.navigation.visits.active)
                 self.assertFalse(reader.runtime_control_snapshot()["queued"])
                 self.assertTrue(controller.read_once())
                 self.assertEqual(len(reader.speech.accepted), 1)
@@ -322,12 +326,12 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         harness.playback_executor.run_next()
 
                 reader.play_prepared.assert_not_called()
-                self.assertFalse(controller.navigation.admissions)
-                self.assertFalse(controller.navigation.playback.active)
+                self.assertFalse(controller.navigation.visits.queued)
+                self.assertFalse(controller.navigation.visits.active)
                 reader.requests.enqueue_line(
                     line.speaker, line.text, line_id=line.line_id
                 )
-                self.assertTrue(controller.navigation.has_admission_locked(lease))
+                self.assertTrue(controller.navigation.visits.admitted(lease))
                 self.assertEqual(harness.errors, [])
 
     def test_interrupted_sequence_only_reserves_the_occurrence_after_first_pcm(self):
@@ -359,7 +363,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     harness.speech_executor.run_next().result()
                     harness.playback_executor.run_next().result()
                     self.assertFalse(reader.speech.accepted)
-                    self.assertFalse(controller.navigation.playback.active)
+                    self.assertFalse(controller.navigation.visits.active)
                     if not clear_during_play:
                         reader.clear_queue()
                     self.assertEqual(
@@ -390,7 +394,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 expected = chunk
                 if owner == "newer":
                     expected = replace(chunk)
-                    controller.navigation.admissions[lease.event_id][
+                    controller.navigation.visits.queued[lease.event_id][
                         lease.occurrence_id
                     ] = ref(expected)
                 else:
@@ -410,12 +414,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
                 self.assertTrue(reader.clear_queue())
 
-                self.assertIs(
-                    controller.navigation.admitted_chunk_locked(lease), expected
-                )
+                self.assertIs(controller.navigation.visits.chunk(lease), expected)
                 if owner == "terminal":
                     self.assertEqual(
-                        controller.navigation.terminal_routes[lease], "generated"
+                        controller.navigation.visits.route(lease), "generated"
                     )
 
     def test_chapter_fallback_rejects_prefix_fuzzy_and_ambiguous_text(self):
@@ -629,7 +631,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertEqual(
             reader.speech.accepted, {chunk.playback_id: chunk, newer.playback_id: newer}
         )
-        self.assertEqual(controller.navigation.terminal_routes, {})
+        self.assertIsNone(controller.navigation.visits.terminal)
         self.assertFalse(reader.emergency_stopped)
         self.assertEqual(reader.active_generation, newer.generation)
 
@@ -869,13 +871,13 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertEqual(
                             len(harness.recognized_frames), 1 + len(next_indices)
                         )
-                        admitted_events = tuple(controller.navigation.admissions)
+                        visits = controller.navigation.visits
+                        queued = tuple(f"event-{index + 1}" for index in next_indices)
+                        if playing:
+                            queued = ("event-1", *queued)
+                        self.assertEqual(tuple(visits.queued), queued)
                         self.assertEqual(
-                            admitted_events,
-                            (
-                                "event-1",
-                                *(f"event-{index + 1}" for index in next_indices),
-                            ),
+                            visits.heard, set() if playing else {"event-1"}
                         )
                         harness.push(
                             "Ada",
@@ -886,8 +888,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertEqual(
                             controller.navigation.cursor.snapshot(), visible
                         )
+                        self.assertEqual(tuple(visits.queued), queued)
                         self.assertEqual(
-                            tuple(controller.navigation.admissions), admitted_events
+                            visits.heard, set() if playing else {"event-1"}
                         )
                         if playing:
                             release.set()
@@ -1935,9 +1938,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertEqual(harness.speech_executor.jobs, [])
                         self.assertEqual(harness.playback_executor.jobs, [])
                         self.assertEqual(
-                            tuple(controller.navigation.admissions),
-                            ("event-2", "event-3"),
+                            controller.navigation.visits.heard, {"event-2", "event-3"}
                         )
+                        self.assertFalse(controller.navigation.visits.queued)
                         self.assertEqual(harness.errors, [])
                     finally:
                         release.set()
@@ -1979,8 +1982,16 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         self.assertFalse(controller.navigation.advance.dispatch())
                         controller.navigation.advance.input.assert_not_called()
                 self.assertFalse(reader.speech.accepted)
-                self.assertEqual(len(controller.navigation.terminal_routes), 3)
-                self.assertFalse(controller.navigation.playback.active)
+                self.assertEqual(
+                    controller.navigation.visits.heard,
+                    {"event-1", "event-2", "event-3"},
+                )
+                self.assertFalse(controller.navigation.visits.queued)
+                self.assertEqual(
+                    controller.navigation.visits.terminal.lease,
+                    SequenceEventLease("event-3", visible.occurrence_id),
+                )
+                self.assertFalse(controller.navigation.visits.active)
                 reader.speech.wait_until_idle(0)
                 self.assertFalse(tuple(reader.speech.waiting_locked()))
                 self.assertIsNone(reader.playback.current)
