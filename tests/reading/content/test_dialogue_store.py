@@ -52,6 +52,76 @@ class PreparedDialogueStoreTests(unittest.TestCase):
         )
         self.assertEqual(merged.exact_rows("Old text."), ())
 
+    def test_archived_audio_uses_current_story_order_metadata_and_policy(self):
+        first = replace(
+            self.line("first", sequence=2),
+            story_order=30,
+            story_title="Current title",
+            source_audio_status="available",
+            source_audio_id="native-voice",
+        )
+        second = replace(
+            self.line("second", sequence=3),
+            text="Farewell.",
+            story_order=20,
+            story_title="Current title",
+        )
+        for completeness, is_main_story in (("full", True), ("partial", False)):
+            with self.subTest(completeness=completeness):
+                current = replace(first, source_audio_main_story=is_main_story)
+                expected = replace(
+                    current,
+                    source_audio_duration_seconds=1.5,
+                    source_audio_completeness=completeness,
+                    source_audio_authoritative=True,
+                )
+                archived = replace(
+                    expected,
+                    sequence=1,
+                    story_order=10,
+                    story_title="Archived title",
+                    episode_start_chapter="archived-opening",
+                    source_audio_main_story=not is_main_story,
+                )
+                merged = PreparedDialogueStore(
+                    (("game", MemoryDialogueStore((archived, second))),),
+                    (MemoryDialogueStore((second, current)),),
+                )
+
+                self.assertEqual(merged.line_for_id("first"), expected)
+                self.assertEqual(merged.chapter_rows("chapter"), (second, expected))
+                self.assertEqual(merged.chapter_story_title("chapter"), "Current title")
+                self.assertEqual(merged.exact_rows(first.text), (expected,))
+                self.assertEqual(
+                    merged.candidates(first.text, prefix=False, original=is_main_story),
+                    (expected,),
+                )
+                self.assertEqual(
+                    merged.candidates(
+                        first.text, prefix=False, original=not is_main_story
+                    ),
+                    (),
+                )
+
+    def test_current_verified_timing_needs_no_archive_lookup(self):
+        source = MemoryDialogueStore((self.line(),))
+        with patch.object(
+            source, "line_for_id", side_effect=AssertionError("archive lookup")
+        ):
+            for coverage in ("partial", "full"):
+                current = replace(
+                    self.line(),
+                    source_audio_status="available",
+                    source_audio_id="native-voice",
+                    source_audio_duration_seconds=1.5,
+                    source_audio_completeness=coverage,
+                    source_audio_authoritative=True,
+                )
+                merged = PreparedDialogueStore(
+                    (("game", source),), (MemoryDialogueStore((current,)),)
+                )
+                self.assertIs(merged.line_for_id("line"), current)
+
     def test_conflicting_games_remain_ambiguous(self):
         line = self.line()
         merged = PreparedDialogueStore(

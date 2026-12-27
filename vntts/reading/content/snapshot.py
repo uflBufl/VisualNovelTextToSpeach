@@ -18,10 +18,12 @@ from vntts.reading.content.catalog import DialogueScope, ReadingCatalog
 from vntts.reading.content.dialogue_store import (
     PreparedDialogueStore,
     canonical_identity,
+    same_source_audio,
 )
 from vntts.reading.content.recordings import DiscoveredAudioLibrary, PreparedAudioSource
 from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.settings import AppSettings
+from vntts.story_catalog import StoryCatalogError
 
 type PathSignature = tuple[int, int, int, int, int, int, frozenset[str] | None] | None
 type Signatures = tuple[tuple[Path, PathSignature], ...]
@@ -68,14 +70,35 @@ class PreparedAudioSnapshot:
         # The newest admission wins, as in PreparedDialogueStore._resolve_line.
         for catalog in reversed(self.catalogs):
             row = catalog.store.line_for_id(line.line_id)
-            if (
-                row is not None
-                and canonical_identity(row) == canonical_identity(line)
-                and row.source_audio_id == line.source_audio_id
-                and row.source_audio_status == line.source_audio_status
-            ):
+            if row is not None and same_source_audio(row, line):
                 return catalog
         return None
+
+    def rebind_line(
+        self, previous: PreparedAudioSnapshot, anchor: ChapterDialogue
+    ) -> ChapterDialogue | None:
+        """A matching archive cannot restore a position deleted by its catalog."""
+        if not anchor.line_id or self.dialogue_scope != previous.dialogue_scope:
+            return None
+        line = self.store.line_for_id(anchor.line_id)
+        if line is None or canonical_identity(line) != canonical_identity(anchor):
+            return None
+        if previous.catalogs and previous.catalogs != self.catalogs:
+            try:
+                prior = previous.catalog_for(anchor)
+            except StoryCatalogError:
+                # The old SQL owner may have retired before an explicit reload.
+                return None
+            if prior is not None:
+                current = self.catalog_for(line)
+                if current is None or (
+                    current.story_index != prior.story_index
+                    and any(
+                        row.story_index == prior.story_index for row in self.catalogs
+                    )
+                ):
+                    return None
+        return line
 
     @cached_property
     def _timing_needed(

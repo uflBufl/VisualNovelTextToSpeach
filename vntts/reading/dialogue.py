@@ -1,6 +1,6 @@
 """Dialogue identity, story position and the outcome of matching a visible line."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from hashlib import sha256
 from typing import TypeAlias
@@ -80,6 +80,12 @@ class ChapterMatch:
     sequence: int
     confidence: float
     story_order: int | None = None
+    # A position estimate from voice lookahead has no confirmed dialogue.
+    anchor: ChapterDialogue | None = field(default=None, compare=False, repr=False)
+
+    @classmethod
+    def confirmed(cls, line: ChapterDialogue) -> "ChapterMatch":
+        return cls(line.chapter, line.sequence, 1.0, line.story_order, anchor=line)
 
 
 def story_position(row: ChapterDialogue | ChapterMatch) -> int:

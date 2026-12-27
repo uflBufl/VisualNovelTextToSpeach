@@ -12,6 +12,7 @@ from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.content.snapshot import PreparedAudioSnapshot
+from vntts.reading.dialogue import ChapterMatch
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
 
@@ -95,23 +96,21 @@ class _Refresh:
             return previous.discovered_matcher
         return DialogueMatcher(snapshot.store)
 
-    def transfer_position(
-        self, matcher: DialogueMatcher, snapshot: PreparedAudioSnapshot
-    ) -> None:
-        # Navigation may have advanced while the recording library was loading.
-        current = self.matcher.current_match
-        if matcher is not self.matcher:
-            matcher.last_resolution_diagnostics = {}
+    def position_for(
+        self,
+        current: ChapterMatch | None,
+        snapshot: PreparedAudioSnapshot,
+    ) -> ChapterMatch | None:
+        # A revision can reorder a chapter or reuse an ID for different dialogue.
         if (
-            current is not None
-            and self.previous is not None
-            and self.same_profile
-            and self.previous.snapshot.dialogue_scope == snapshot.dialogue_scope
-            and current.chapter in matcher.store.chapter_ids()
+            current is None
+            or current.anchor is None
+            or self.previous is None
+            or not self.same_profile
         ):
-            matcher.current_match = current
-        else:
-            matcher.current_match = None
+            return None
+        line = snapshot.rebind_line(self.previous.snapshot, current.anchor)
+        return ChapterMatch.confirmed(line) if line is not None else None
 
 
 class PreparedAudioSession:
@@ -259,38 +258,56 @@ class PreparedAudioSession:
         app = self._app
         backend = request.backend
         previous = request.previous
-        # Wait for reservations without holding the story lock, even on unbind.
-        with (
-            backend.generated_preflight_lock
-            if isinstance(backend, GeneratedAudioFallbackBackend)
-            else nullcontext(),
-            app.navigation.lock,
-        ):
-            if not request.is_current(app, cancelled):
-                return
-            if checked_at is not None:
-                self._checked_at = max(self._checked_at, checked_at)
-            app.audio_routing.fish_context.invalidate()
-            app.reading_content.retain_catalogs(
-                selection.snapshot.catalogs if selection is not None else ()
+        rebind = (
+            selection.snapshot
+            if selection is not None
+            and not request.settings.live_sequence_plan
+            and matcher is not request.matcher
+            else None
+        )
+        while True:
+            # Resolve outside both locks. If navigation advances during the
+            # lookup, retry only this line against the already built catalog.
+            current = request.matcher.current_match
+            position = (
+                request.position_for(current, rebind) if rebind is not None else None
             )
-            if (
-                selection is not None
-                and previous is not None
-                and selection.voices is not previous.voices
+            # Wait for reservations without holding the story lock, even on unbind.
+            with (
+                backend.generated_preflight_lock
+                if isinstance(backend, GeneratedAudioFallbackBackend)
+                else nullcontext(),
+                app.navigation.lock,
             ):
-                app.voice_assignments.refresh_current_voices(
-                    selection.voices.library, projection=projection
+                if not request.is_current(app, cancelled):
+                    return
+                if rebind is not None:
+                    if request.matcher.current_match is not current:
+                        continue
+                    matcher.last_resolution_diagnostics = {}
+                    matcher.current_match = position
+                if checked_at is not None:
+                    self._checked_at = max(self._checked_at, checked_at)
+                app.audio_routing.fish_context.invalidate()
+                app.reading_content.retain_catalogs(
+                    selection.snapshot.catalogs if selection is not None else ()
                 )
-            if selection is not None and not request.settings.live_sequence_plan:
-                request.transfer_position(matcher, selection.snapshot)
-            app.dialogue_matcher = matcher
-            if isinstance(backend, GeneratedAudioFallbackBackend):
-                backend.library = (
-                    selection.library
-                    if selection is not None
-                    and request.settings.audio_source_policy != "live-tts-only"
-                    else None
-                )
-                backend.line_resolver = matcher
-            self.current = selection
+                if (
+                    selection is not None
+                    and previous is not None
+                    and selection.voices is not previous.voices
+                ):
+                    app.voice_assignments.refresh_current_voices(
+                        selection.voices.library, projection=projection
+                    )
+                app.dialogue_matcher = matcher
+                if isinstance(backend, GeneratedAudioFallbackBackend):
+                    backend.library = (
+                        selection.library
+                        if selection is not None
+                        and request.settings.audio_source_policy != "live-tts-only"
+                        else None
+                    )
+                    backend.line_resolver = matcher
+                self.current = selection
+                return

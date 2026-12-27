@@ -201,9 +201,7 @@ class DialogueMatcher:
 
     def select_line(self, line: ChapterDialogue) -> None:
         """Commit a resolved line without fetching its payload a second time."""
-        self.current_match = ChapterMatch(
-            line.chapter, line.sequence, 1.0, line.story_order
-        )
+        self.current_match = ChapterMatch.confirmed(line)
 
     def resolve_exact_with_result(
         self, character: object, text: object, *, update_context: bool = True

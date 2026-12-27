@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -638,6 +639,130 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
         revised = refresh(other)
         self.assertIsNotNone(revised.line_for_id(self.line_id))
         self.assertIsNone(revised.current_match)
+
+    def test_reordered_story_resolves_a_repeated_phrase_near_the_confirmed_line(self):
+        source = self.snapshot.sources[0]
+        anchor = source.store.line_for_id(self.line_id)
+        phrase = "Just one more minute."
+        repeated = replace(
+            anchor, line_id="next", text=phrase, text_sha256=text_sha256(phrase)
+        )
+        for field in ("sequence", "story_order"):
+            with self.subTest(field=field):
+                matcher = self.controller.dialogue_matcher
+                matcher.select_line_id(self.line_id)
+                moved = replace(anchor, **{field: 70})
+                earlier = replace(repeated, line_id="earlier", **{field: 2})
+                successor = replace(repeated, **{field: 71})
+                self.snapshot = PreparedAudioSnapshot(
+                    (
+                        replace(
+                            source,
+                            store=MemoryDialogueStore((earlier, moved, successor)),
+                        ),
+                    )
+                )
+                self.controller.prepared_audio.refresh(force=True)
+                refreshed = self.controller.dialogue_matcher
+                self.assertEqual(refreshed.current_match.anchor, moved)
+                self.assertEqual(
+                    refreshed.resolve_exact(anchor.speaker, phrase), successor
+                )
+                self.snapshot = PreparedAudioSnapshot((source,))
+                self.controller.prepared_audio.refresh(force=True)
+
+    def test_refresh_drops_a_missing_or_repurposed_anchor_in_the_same_game(self):
+        source = self.snapshot.sources[0]
+        anchor = source.store.line_for_id(self.line_id)
+        other = replace(anchor, line_id="other", sequence=anchor.sequence + 1)
+        replacement_text = "A different scene."
+        for row in (
+            None,
+            replace(anchor, chapter="other-scene"),
+            replace(anchor, speaker="Bea"),
+            replace(
+                anchor, text=replacement_text, text_sha256=text_sha256(replacement_text)
+            ),
+        ):
+            with self.subTest(row=row):
+                self.controller.dialogue_matcher.select_line_id(self.line_id)
+                store = MemoryDialogueStore((other,) if row is None else (other, row))
+                self.snapshot = PreparedAudioSnapshot((replace(source, store=store),))
+                self.controller.prepared_audio.refresh(force=True)
+                self.assertIsNone(self.controller.dialogue_matcher.current_match)
+                self.snapshot = PreparedAudioSnapshot((source,))
+                self.controller.prepared_audio.refresh(force=True)
+
+    def test_archive_cannot_reinstate_a_position_removed_from_the_catalog(self):
+        source = self.snapshot.sources[0]
+        anchor = source.store.line_for_id(self.line_id)
+        other = replace(anchor, line_id="remaining", sequence=anchor.sequence + 1)
+        catalog = ReadingCatalog(
+            source.game_id,
+            source.game_name,
+            Mock(spec=ContentRevision, source_path=self.root / "current.jsonl"),
+            (anchor, other),
+        )
+        archived = replace(
+            catalog,
+            revision=Mock(spec=ContentRevision, source_path=source.story_index),
+            dialogue=(anchor,),
+        )
+        for older in ((), (archived,)):
+            with self.subTest(extra_catalog=bool(older)):
+                self.snapshot = PreparedAudioSnapshot(
+                    (source,), catalogs=(*older, catalog)
+                )
+                self.controller.prepared_audio.refresh(force=True)
+                self.controller.dialogue_matcher.select_line_id(self.line_id)
+                self.snapshot = replace(
+                    self.snapshot,
+                    catalogs=(*older, replace(catalog, dialogue=(other,))),
+                )
+                self.controller.prepared_audio.refresh(force=True)
+                matcher = self.controller.dialogue_matcher
+                self.assertIsNotNone(matcher.line_for_id(self.line_id))
+                self.assertIsNone(matcher.current_match)
+                self.assertIsNone(matcher.resolve_exact(anchor.speaker, anchor.text))
+
+    def test_navigation_during_refresh_rebinds_only_the_latest_selection(self):
+        source = self.snapshot.sources[0]
+        first = source.store.line_for_id(self.line_id)
+        second = replace(first, line_id="second", sequence=2)
+        initial = MemoryDialogueStore((first, second))
+        self.snapshot = PreparedAudioSnapshot((replace(source, store=initial),))
+        self.controller.prepared_audio.refresh(force=True)
+        previous = self.controller.dialogue_matcher
+        previous.select_line_id(self.line_id)
+        moved = replace(second, sequence=30)
+        updated = MemoryDialogueStore((first, moved))
+        self.snapshot = PreparedAudioSnapshot((replace(source, store=updated),))
+        lookup = updated.line_for_id
+        queried = []
+
+        def advance():
+            lock = self.controller.navigation.lock
+            self.assertTrue(lock.acquire(blocking=False))
+            try:
+                previous.select_line_id(second.line_id)
+            finally:
+                lock.release()
+
+        def advance_during_lookup(line_id):
+            queried.append(line_id)
+            if line_id == self.line_id:
+                pool.submit(advance).result()
+            return lookup(line_id)
+
+        self.discovery.reset_mock()
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            patch.object(updated, "line_for_id", side_effect=advance_during_lookup),
+        ):
+            self.controller.prepared_audio.refresh(force=True)
+        self.discovery.assert_called_once()
+        self.assertEqual(queried, [self.line_id, second.line_id])
+        self.assertEqual(self.controller.dialogue_matcher.current_match.anchor, moved)
 
     def test_metadata_refresh_keeps_capture_backend_and_accepted_identity(self):
         _, line = self.resolve(self.text)

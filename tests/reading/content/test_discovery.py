@@ -764,7 +764,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
 
     def test_candidate_lanes_follow_resolved_original_authority(self):
         with TemporaryDirectory() as temporary:
-            pack, line_id, text, _hash, _wav = write_synthetic_game_pack(
+            pack, line_id, text, digest, _wav = write_synthetic_game_pack(
                 Path(temporary)
             )
             source = discover_prepared_audio(game_pack=pack).sources[0]
@@ -784,10 +784,16 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 source_audio_duration_seconds=None,
             )
             main_story = replace(raw, source_audio_main_story=True)
+            partial = replace(full, source_audio_completeness="partial")
+            measured = replace(full, source_audio_duration_seconds=2.0)
             for archived, current, expected in (
                 (absent, main_story, main_story),
                 (full, raw, full),
                 (full, absent, absent),
+                (full, measured, measured),
+                (full, partial, partial),
+                (main_story, raw, raw),
+                (replace(partial, source_audio_main_story=True), raw, partial),
             ):
                 with self.subTest(archived=archived, current=current):
                     archived_source = replace(
@@ -799,9 +805,15 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                         self.revision(source.story_index),
                         (current,),
                     )
-                    store = PreparedAudioSnapshot(
+                    snapshot = PreparedAudioSnapshot(
                         (archived_source,), catalogs=(catalog,)
-                    ).store
+                    )
+                    library = snapshot.library_for(lambda entry: True)
+                    self.assertEqual(
+                        library.has_entry(line_id, digest),
+                        not expected.has_original_speech,
+                    )
+                    store = snapshot.store
                     rows = store.candidates(text, prefix=False)
                     original = store.candidates(text, prefix=False, original=True)
                     synthesis = store.candidates(text, prefix=False, original=False)

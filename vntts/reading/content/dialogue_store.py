@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 
 from vntts.bounded_cache import BoundedCache
@@ -21,6 +21,48 @@ from vntts.reading.dialogue import (
 
 def canonical_identity(line: ChapterDialogue) -> tuple[object, ...]:
     return line.line_id, line.text_sha256, line.speaker, line.text, line.chapter
+
+
+def same_source_audio(line: ChapterDialogue, other: ChapterDialogue) -> bool:
+    return (
+        line.source_audio_id == other.source_audio_id
+        and line.source_audio_status == other.source_audio_status
+        and canonical_identity(line) == canonical_identity(other)
+    )
+
+
+def with_archived_timing(
+    current: ChapterDialogue, recordings: Iterable[ChapterDialogue]
+) -> ChapterDialogue:
+    """Keep story placement and main-story policy from the current catalog."""
+    if (
+        current.source_audio_authoritative
+        and current.source_audio_duration_seconds is not None
+    ):
+        return current
+    timed = None
+    for row in recordings:
+        if (
+            not row.source_audio_authoritative
+            or row.source_audio_duration_seconds is None
+            or not same_source_audio(current, row)
+        ):
+            continue
+        if row.has_full_source_audio:
+            timed = row
+            break
+        if timed is None and not current.has_original_speech:
+            timed = row
+    if timed is None or timed is current:
+        return current
+    enriched = replace(
+        current,
+        source_audio_duration_seconds=timed.source_audio_duration_seconds,
+        source_audio_completeness=timed.source_audio_completeness,
+        source_audio_authoritative=timed.source_audio_authoritative,
+    )
+    # Keep sharing the admitted row when only timing was missing.
+    return timed if timed == enriched else enriched
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,11 +132,11 @@ class PreparedDialogueStore(DialogueStore):
         return resolved.line if resolved is not None else None
 
     def _resolve_line(self, line_id: str) -> _ResolvedLine | None:
-        candidates = [
+        archived = (
             (game, store, line)
             for game, store in self.sources
             if (line := store.line_for_id(line_id)) is not None
-        ]
+        )
         owner, current = next(
             (
                 (store, line)
@@ -104,30 +146,12 @@ class PreparedDialogueStore(DialogueStore):
             (None, None),
         )
         if current is not None and owner is not None:
-            # An archive can supply better audio, but the current catalog
-            # still determines how the visible text should be interpreted.
             origin = self._origins[owner]
-            line = next(
-                (
-                    candidate
-                    for _game, _store, candidate in sorted(
-                        candidates,
-                        key=lambda item: item[2].has_full_source_audio,
-                        reverse=True,
-                    )
-                    if canonical_identity(candidate) == canonical_identity(current)
-                    and candidate.source_audio_id == current.source_audio_id
-                    and candidate.source_audio_status == current.source_audio_status
-                    and candidate.source_audio_authoritative
-                    and candidate.source_audio_duration_seconds is not None
-                    and (
-                        not current.has_original_speech
-                        or candidate.has_full_source_audio
-                    )
-                ),
-                current,
+            line = with_archived_timing(
+                current, (row for _game, _store, row in archived)
             )
         else:
+            candidates = list(archived)
             if not candidates or len({game for game, _, _ in candidates}) != 1:
                 return None
             if len({canonical_identity(line) for _, _, line in candidates}) != 1:

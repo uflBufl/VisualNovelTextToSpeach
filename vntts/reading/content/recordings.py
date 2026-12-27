@@ -32,7 +32,10 @@ from vntts.generated_audio import (
 )
 from vntts.json_types import has_schema_version
 from vntts.reading.content.catalog import DialogueScope, ReadingCatalog
-from vntts.reading.content.dialogue_store import canonical_identity
+from vntts.reading.content.dialogue_store import (
+    canonical_identity,
+    with_archived_timing,
+)
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.sequence.cursor import LiveSequencePlan
 from vntts.release_backends import speech_model_choice
@@ -243,25 +246,23 @@ class DiscoveredAudioLibrary(PlaybackLibrary):
         # Both recordings and omissions have already matched the catalog row.
         if current is not None and current.has_original_speech:
             return True
+
+        def archived_rows() -> Iterator[ChapterDialogue]:
+            for owner, store in self._stores:
+                if owner != source.owner:
+                    continue
+                if store is source.store:
+                    yield line
+                elif (row := store.line_for_id(line.line_id or "")) is not None:
+                    yield row
+
+        if current is not None:
+            return with_archived_timing(current, archived_rows()).has_original_speech
         identity = canonical_identity(line)
-        for owner, store in self._stores:
-            if owner != source.owner:
-                continue
-            row = (
-                line if store is source.store else store.line_for_id(line.line_id or "")
-            )
-            if (
-                row is None
-                or not row.has_original_speech
-                or canonical_identity(row) != identity
-            ):
-                continue
-            if current is None or (
-                current.source_audio_id,
-                current.source_audio_status,
-            ) == (row.source_audio_id, row.source_audio_status):
-                return True
-        return False
+        return any(
+            row.has_original_speech and canonical_identity(row) == identity
+            for row in archived_rows()
+        )
 
     def _matches_voice(
         self,
