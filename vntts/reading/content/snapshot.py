@@ -16,6 +16,7 @@ from vntts.generated_audio import GeneratedAudioEntryLike
 from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.recordings import DiscoveredAudioLibrary, PreparedAudioSource
+from vntts.reading.dialogue import ChapterDialogue
 from vntts.settings import AppSettings
 
 type PathSignature = tuple[int, int, int, int, int, int, frozenset[str] | None] | None
@@ -55,6 +56,24 @@ class PreparedAudioSnapshot:
     watched_paths: Signatures = ()
     catalogs: tuple[ReadingCatalog, ...] = ()
     metadata_signatures: Signatures = ()
+
+    def catalog_for(self, line: ChapterDialogue) -> ReadingCatalog | None:
+        """Find the admitted catalog that owns this dialogue and its game audio."""
+        for catalog in self.catalogs:
+            row = catalog.store.line_for_id(line.line_id or "")
+            if row is not None and (
+                row.speaker,
+                row.text,
+                row.source_audio_id,
+                row.source_audio_status,
+            ) == (
+                line.speaker,
+                line.text,
+                line.source_audio_id,
+                line.source_audio_status,
+            ):
+                return catalog
+        return None
 
     def changed(self) -> bool:
         return any(

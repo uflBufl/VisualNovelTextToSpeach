@@ -1,9 +1,12 @@
 import unittest
+from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from tests import test_controller_transition_observation as fixtures
 from tests.reading.sequence.test_cursor import plan_input, write_story
 from tests.story_fixtures import write_synthetic_game_pack
 from vntts.audio.playback import PreparedPlayback
@@ -53,6 +56,63 @@ class FishReadingContextTests(unittest.TestCase):
         controller.speech_backend = backend
         return controller, backend, path, plan, matcher
 
+    def test_first_live_lookup_reads_only_the_requested_scene(self):
+        fixture = fixtures.ControllerTransitionObservationTest()
+        self.addCleanup(fixture.doCleanups)
+        controller, lines = fixture.controller(
+            [f"Dialogue number {i}." for i in range(128)]
+        )
+        target = lines[96]
+        store = controller.dialogue_matcher.store
+        expected = fish_context_instructions(controller.navigation.plan, lines)
+        with patch.object(store, "line_for_id", wraps=store.line_for_id) as lookup:
+            prompt = controller.audio_routing.fish_context.instruction(
+                target.text, target.line_id
+            )
+        self.assertEqual(prompt, expected[target.line_id])
+        self.assertEqual(
+            [call.args[0] for call in lookup.call_args_list],
+            [target.line_id, lines[95].line_id, lines[94].line_id],
+        )
+
+    def test_context_tracks_the_current_rows_and_plan_even_when_ids_are_reused(self):
+        with TemporaryDirectory() as temporary:
+            controller, _, _, plan, matcher = self.controller(Path(temporary))
+            first, target = matcher.dialogue
+            context = controller.audio_routing.fish_context
+
+            def prompt():
+                return context.instruction(target.text, target.line_id)
+
+            self.assertIn(first.text, prompt())
+            text = "A revised opening."
+            revised = replace(
+                first, text=text, text_sha256=sha256(text.encode()).hexdigest()
+            )
+            for bad in (
+                replace(first, chapter="other"),
+                replace(first, text=text),
+                replace(first, line_id="other"),
+            ):
+                with (
+                    self.subTest(bad=bad),
+                    patch.object(
+                        matcher.store,
+                        "line_for_id",
+                        side_effect=lambda key: (
+                            target if key == target.line_id else bad
+                        ),
+                    ),
+                ):
+                    self.assertIsNone(prompt())
+            controller.dialogue_matcher = DialogueMatcher((revised, target))
+            self.assertIn(text, prompt())
+            disconnected = replace(plan.events["event-transition"], successors=())
+            controller.navigation.plan = replace(
+                plan, events=plan.events | {"event-transition": disconnected}
+            )
+            self.assertIsNone(prompt())
+
     def test_prefetch_and_visible_line_share_the_exact_context(self):
         with TemporaryDirectory() as temporary:
             controller, backend, _path, plan, matcher = self.controller(Path(temporary))
@@ -77,7 +137,7 @@ class FishReadingContextTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             controller, backend, _, _, matcher = self.controller(Path(temporary))
             line = matcher.line_for_id("synthetic:chapter-1:3")
-            controller.audio_routing.fish_context_instruction = Mock()
+            controller.audio_routing.fish_context.instruction = Mock()
             for model in (DRAMA_REPO, MODEL_GGUF_IDENTITY, MODEL_GGUF_Q8_IDENTITY):
                 backend.model_name = model
                 backend.prepare_playback.reset_mock()
@@ -87,7 +147,7 @@ class FishReadingContextTests(unittest.TestCase):
                 backend.prepare_playback.assert_called_once_with(
                     line.speaker, line.text
                 )
-            controller.audio_routing.fish_context_instruction.assert_not_called()
+            controller.audio_routing.fish_context.instruction.assert_not_called()
 
     def test_generic_and_partial_text_and_other_engines_stay_contextless(self):
         with TemporaryDirectory() as temporary:
@@ -131,7 +191,7 @@ class FishReadingContextTests(unittest.TestCase):
             controller.live_sequence_plan_factory.assert_called_once()
             self.assertIsNone(controller.navigation.plan)
 
-            controller.audio_routing.invalidate_context()
+            controller.audio_routing.fish_context.invalidate()
             controller.live_sequence_plan_factory.reset_mock()
             controller.audio_routing.prepare_live_dialogue(
                 backend, line.speaker, line.text, line.line_id
@@ -198,6 +258,41 @@ class FishReadingContextTests(unittest.TestCase):
             self.assertIsNone(source.context_plan)
             self.assertTrue(source.library.has_entry(line_id, digest))
             self.assertTrue(any("context" in message for message in warnings))
+
+    def test_context_requires_agreement_within_the_selected_revision(self):
+        with TemporaryDirectory() as temporary:
+            controller, _, _, plan, matcher = self.controller(Path(temporary))
+            controller.navigation.plan = None
+            first, target = matcher.dialogue
+            context = controller.audio_routing.fish_context
+            other = DialogueMatcher((replace(first, speaker="Bea"), target))
+
+            def source(store, revision):
+                return SimpleNamespace(
+                    context_plan=plan,
+                    store=store,
+                    scope=("synthetic", revision),
+                    content_sha256=revision,
+                )
+
+            catalog = SimpleNamespace(
+                store=matcher.store, revision=SimpleNamespace(source_sha256="current")
+            )
+            current = source(matcher.store, "current")
+            controller.prepared_audio.current = Mock(
+                snapshot=PreparedAudioSnapshot(
+                    (current, source(other.store, "older")), catalogs=(catalog,)
+                )
+            )
+            self.assertIn(
+                "Ada: First line.", context.instruction(target.text, target.line_id)
+            )
+            for store in (other.store, DialogueMatcher((target,)).store):
+                with self.subTest(store=store):
+                    controller.prepared_audio.current.snapshot = PreparedAudioSnapshot(
+                        (current, source(store, "current")), catalogs=(catalog,)
+                    )
+                    self.assertIsNone(context.instruction(target.text, target.line_id))
 
     def test_discovered_context_requires_one_current_story_revision(self):
         with TemporaryDirectory() as temporary:

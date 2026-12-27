@@ -18,11 +18,7 @@ from vntts.anecdote_speech import (
     anecdote_parts_for_line,
     anecdote_voice_parts,
 )
-from vntts.audio.events import (
-    fish_literal_text,
-    fish_story_text,
-    spoken_text_for_tts,
-)
+from vntts.audio.events import fish_literal_text
 from vntts.audio.playback import (
     PreparedPlayback,
     PreparedVoiceSequence,
@@ -48,17 +44,12 @@ from vntts.reading.audio_routes import (
 )
 from vntts.reading.audio_timing import has_native_events
 from vntts.reading.commands import ReadingCommandTarget
-from vntts.reading.content.catalog import ReadingCatalog
 from vntts.reading.content.recordings import DiscoveredAudioLibrary
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.fish_context import ReadingFishContext
 from vntts.reading.live import LiveDialogReader
-from vntts.reading.sequence.cursor import (
-    LiveSequenceEvent,
-    LiveSequencePlan,
-    LiveSequencePlanError,
-)
+from vntts.reading.sequence.cursor import LiveSequenceEvent
 from vntts.reading.tracking import SpeechChunk
-from vntts.speech.backends.fish.context import fish_context_instructions
 from vntts.speech.backends.fish.model import fish_supports_scene_instructions
 from vntts.speech.backends.pocket import model as pocket_model
 from vntts.speech.contracts import SpeechBackend
@@ -74,8 +65,6 @@ from vntts.voices import (
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
-    from vntts.dialogue_search import DialogueStore
-    from vntts.settings import AppSettings
 
 
 @dataclass(frozen=True)
@@ -139,14 +128,7 @@ class ReadingAudioRouting:
 
     def __init__(self, app: AppController) -> None:
         self._app = app
-        self._fish_context_cache: dict[tuple[int, int], dict[str, str]] = {}
-        self._fish_settings_context: (
-            tuple[AppSettings, DialogueStore, LiveSequencePlan | None] | None
-        ) = None
-
-    def invalidate_context(self) -> None:
-        self._fish_context_cache.clear()
-        self._fish_settings_context = None
+        self.fish_context = ReadingFishContext(app)
 
     def reserve_equivalent(self, chunk: SpeechChunk) -> SpeechChunk:
         app = self._app
@@ -173,7 +155,7 @@ class ReadingAudioRouting:
         @cache
         def expected_fish_prompt() -> tuple[str, bool] | None:
             instructions = (
-                self.fish_context_instruction(line.text, line.line_id)
+                self.fish_context.instruction(line.text, line.line_id)
                 for line in targets
             )
             first = next(instructions)
@@ -361,7 +343,8 @@ class ReadingAudioRouting:
             if isinstance(reader, LiveDialogReader)
             else app.shutdown_requested
         )
-        catalog = self.catalog_for(line)
+        snapshot = app.prepared_audio.snapshot
+        catalog = snapshot.catalog_for(line) if snapshot is not None else None
         if catalog is not None:
             try:
                 measured = app.reading_content.prepare_original(
@@ -455,119 +438,12 @@ class ReadingAudioRouting:
         if backend.name == "fish-s2-pro" and fish_supports_scene_instructions(
             getattr(backend, "model_name", None)
         ):
-            instruction = self.fish_context_instruction(text, line_id)
+            instruction = self.fish_context.instruction(text, line_id)
             if instruction is not None:
                 return cast(_ContextualSpeechBackend, backend).prepare_playback(
                     character, text, instruction=instruction
                 )
         return backend.prepare_playback(character, text)
-
-    def fish_context_instruction(self, text: str, line_id: str | None) -> str | None:
-        app = self._app
-        if line_id is None:
-            return None
-        with app.navigation.lock:
-            store = app.dialogue_matcher.store
-            line = store.line_for_id(line_id)
-            if line is None or text not in {
-                line.text,
-                spoken_text_for_tts(line.text),
-                fish_story_text(line.text),
-            }:
-                return None
-            plan = app.navigation.plan
-            if (
-                plan is None
-                and app.settings.live_sequence_plan
-                and app.settings.story_index
-            ):
-                cached = self._fish_settings_context
-                if (
-                    cached is None
-                    or cached[0] != app.settings
-                    or cached[1] is not store
-                ):
-                    try:
-                        loaded = app.live_sequence_plan_factory(
-                            app.settings.live_sequence_plan, app.settings.story_index
-                        )
-                        plan = loaded if isinstance(loaded, LiveSequencePlan) else None
-                    except OSError, ValueError, LiveSequencePlanError:
-                        plan = None
-                    self._fish_settings_context = app.settings, store, plan
-                else:
-                    plan = cached[2]
-            if isinstance(plan, LiveSequencePlan):
-                return self._fish_context_for_line(plan, store, line)
-            snapshot = app.prepared_audio.snapshot
-            if snapshot is None:
-                return None
-            sources = [
-                source
-                for source in snapshot.sources
-                if source.context_plan is not None
-                and (candidate := source.store.line_for_id(line_id)) is not None
-                and (candidate.speaker, candidate.text, candidate.text_sha256)
-                == (line.speaker, line.text, line.text_sha256)
-            ]
-            catalog = self.catalog_for(line)
-            if catalog is not None:
-                sources = [
-                    source
-                    for source in sources
-                    if source.content_sha256 == catalog.revision.source_sha256
-                ]
-            if len({source.scope for source in sources}) != 1:
-                return None
-            contexts = {
-                self._fish_context_for_line(source.context_plan, source.store, line)
-                for source in sources
-                if source.context_plan is not None
-            }
-            return next(iter(contexts)) if len(contexts) == 1 else None
-
-    def _fish_context_for_line(
-        self,
-        plan: LiveSequencePlan,
-        store: DialogueStore,
-        line: ChapterDialogue,
-    ) -> str | None:
-        key = id(plan), id(store)
-        contexts = self._fish_context_cache.get(key)
-        if contexts is None:
-            rows = []
-            for event in plan.events.values():
-                if not event.line_id or plan.event_for_line(event.line_id) != event:
-                    continue
-                candidate = store.line_for_id(event.line_id)
-                if (
-                    candidate is not None
-                    and candidate.chapter == event.chapter
-                    and candidate.has_valid_text_checksum
-                ):
-                    rows.append(candidate)
-            contexts = fish_context_instructions(plan, rows)
-            self._fish_context_cache[key] = contexts
-        return contexts.get(line.line_id or "")
-
-    def catalog_for(self, line: ChapterDialogue) -> ReadingCatalog | None:
-        snapshot = self._app.prepared_audio.snapshot
-        if snapshot is not None:
-            for catalog in snapshot.catalogs:
-                row = catalog.store.line_for_id(line.line_id or "")
-                if row is not None and (
-                    row.speaker,
-                    row.text,
-                    row.source_audio_id,
-                    row.source_audio_status,
-                ) == (
-                    line.speaker,
-                    line.text,
-                    line.source_audio_id,
-                    line.source_audio_status,
-                ):
-                    return catalog
-        return None
 
     def request_original(self, line: ChapterDialogue) -> None:
         app = self._app
@@ -579,7 +455,8 @@ class ReadingAudioRouting:
             for row in app.dialogue_matcher.chapter_rows(line.chapter)
         ):
             return
-        catalog = self.catalog_for(line)
+        snapshot = app.prepared_audio.snapshot
+        catalog = snapshot.catalog_for(line) if snapshot is not None else None
         if catalog is None:
             return
         try:

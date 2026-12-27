@@ -195,7 +195,7 @@ class ReadingNavigation:
 
     def _load_plan_locked(self) -> bool:
         app = self._app
-        app.audio_routing.invalidate_context()
+        app.audio_routing.fish_context.invalidate()
         self._line_index = None
         self.plan = None
         self.cursor = None

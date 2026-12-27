@@ -7931,6 +7931,7 @@ class MainTest(unittest.TestCase):
 
     def test_original_timing_failure_preserves_game_speech_and_cancellation(self):
         from vntts.games import GameContentImportCancelled, GameContentImportError
+        from vntts.reading.content.snapshot import PreparedAudioSnapshot
 
         controller = AppController(AppSettings(), tts_factory=Mock())
         line = ChapterDialogue(
@@ -7947,17 +7948,18 @@ class MainTest(unittest.TestCase):
         controller.reading_content.prepare_original.side_effect = (
             GameContentImportError("Original audio could not be decoded")
         )
-        with patch.object(controller.audio_routing, "catalog_for", return_value=Mock()):
-            with self.assertLogs(
-                "vntts.reading.audio_routing", level="WARNING"
-            ) as logs:
-                self.assertIs(controller.audio_routing.prepare_original(line), line)
-            self.assertIn("retaining game speech", logs.output[0])
-            controller.reading_content.prepare_original.side_effect = (
-                GameContentImportCancelled("Cancelled")
-            )
-            with self.assertRaises(GameContentImportCancelled):
-                controller.audio_routing.prepare_original(line)
+        catalog = SimpleNamespace(store=DialogueMatcher((line,)).store)
+        controller.prepared_audio.current = SimpleNamespace(
+            snapshot=PreparedAudioSnapshot(catalogs=(catalog,))
+        )
+        with self.assertLogs("vntts.reading.audio_routing", level="WARNING") as logs:
+            self.assertIs(controller.audio_routing.prepare_original(line), line)
+        self.assertIn("retaining game speech", logs.output[0])
+        controller.reading_content.prepare_original.side_effect = (
+            GameContentImportCancelled("Cancelled")
+        )
+        with self.assertRaises(GameContentImportCancelled):
+            controller.audio_routing.prepare_original(line)
 
     def test_ocr_test_accepts_original_speech_without_completion_timing(self):
         from tests.audio.output_fixtures import FakeAudioOutput

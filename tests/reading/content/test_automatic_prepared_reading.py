@@ -476,8 +476,8 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             ):
                 with self.subTest(line_id=line_id, context=context):
                     with patch.object(
-                        routing,
-                        "fish_context_instruction",
+                        routing.fish_context,
+                        "instruction",
                         side_effect=lambda _text, line_id: (
                             instruction if line_id == recorded.line_id else context
                         ),

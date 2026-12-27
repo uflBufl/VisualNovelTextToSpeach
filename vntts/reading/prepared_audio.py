@@ -270,7 +270,7 @@ class PreparedAudioSession:
                 return
             if checked_at is not None:
                 self._checked_at = max(self._checked_at, checked_at)
-            app.audio_routing.invalidate_context()
+            app.audio_routing.fish_context.invalidate()
             app.reading_content.retain_catalogs(
                 selection.snapshot.catalogs if selection is not None else ()
             )
