@@ -193,10 +193,14 @@ class DialogueMatcher:
         line = self.line_for_id(line_id)
         if line is None or not line.line_id or not line.text_sha256:
             return None
+        self.select_line(line)
+        return line
+
+    def select_line(self, line: ChapterDialogue) -> None:
+        """Commit a resolved line without fetching its payload a second time."""
         self.current_match = ChapterMatch(
             line.chapter, line.sequence, 1.0, line.story_order
         )
-        return line
 
     def resolve_exact_with_result(
         self, character: object, text: object, *, update_context: bool = True
@@ -253,9 +257,7 @@ class DialogueMatcher:
         self, selected: ChapterDialogue, match_result: str, update_context: bool
     ) -> tuple[ChapterDialogue, str]:
         if update_context:
-            self.current_match = ChapterMatch(
-                selected.chapter, selected.sequence, 1.0, selected.story_order
-            )
+            self.select_line(selected)
         return selected, match_result
 
     def equivalent_speech_candidates(
@@ -386,12 +388,9 @@ class DialogueMatcher:
                 break
         if len(candidates) != 1:
             return None, "expected-ambiguous" if candidates else "expected-no-match"
-        selected = candidates[0]
-        if update_context:
-            self.current_match = ChapterMatch(
-                selected.chapter, selected.sequence, 1.0, selected.story_order
-            )
-        return selected, match_result
+        return self._finish_exact_resolution(
+            candidates[0], match_result, update_context
+        )
 
     def resolve_complete_among(
         self,
@@ -413,6 +412,17 @@ class DialogueMatcher:
         )
         return match.line, match.method
 
+    def _indexed_text_rows(self, text: object) -> tuple[ChapterDialogue, ...]:
+        """Find both spellings before applying a chapter or sequence scope."""
+        with self.store.query(self._matching_cancelled):
+            exact = self.store.exact_rows(text)
+            normalized = self.store.exact_rows(text, normalized=True)
+        self._check_matching_cancelled()
+        return tuple(dict.fromkeys((*exact, *normalized)))
+
+    def indexed_line_ids(self, text: object) -> set[str]:
+        return {row.line_id for row in self._indexed_text_rows(text) if row.line_id}
+
     def resolve_indexed_complete(
         self,
         character: object,
@@ -423,13 +433,7 @@ class DialogueMatcher:
         fully_observed_line_id: str | None = None,
     ) -> tuple[ChapterDialogue | None, str]:
         """Discover exact text through the index, retaining chapter completeness."""
-        self._check_matching_cancelled()
-        indexed = dict.fromkeys(
-            (
-                *self.store.exact_rows(text),
-                *self.store.exact_rows(text, normalized=True),
-            )
-        )
+        indexed = self._indexed_text_rows(text)
         line, method = self.resolve_complete_among(
             character,
             text,
@@ -510,9 +514,7 @@ class DialogueMatcher:
         self.last_resolution_diagnostics = result.diagnostics
         line = result.match.line
         if update_context and line is not None:
-            self.current_match = ChapterMatch(
-                line.chapter, line.sequence, 1.0, line.story_order
-            )
+            self.select_line(line)
         return result.match
 
     def resolve_successor_prefix(self, text: str) -> ChapterDialogue | None:

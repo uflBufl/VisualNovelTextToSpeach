@@ -4296,12 +4296,10 @@ class MainTest(unittest.TestCase):
             controller.get_live_sequence_status().indexed_current_event_id, "event-111"
         )
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
-        recovery = controller.navigation.indexed_current_recovery
         controller.dialogues.observe(None, "")
         self.assertIsNone(
             controller.get_live_sequence_status().indexed_current_event_id
         )
-        controller.navigation.indexed_current_recovery = recovery
         self.assertFalse(controller.read_indexed_current_dialogue())
         self.assertFalse(controller.dialogues.observe(third.speaker, third.text))
         self.assertTrue(controller.read_indexed_current_dialogue())

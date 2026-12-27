@@ -79,6 +79,7 @@ class StoryRecognition:
             None if cursor is None else cursor.occurrence_id,
             None if cursor is None else cursor.state,
             self.serial,
+            app.live_reader_session_id,
             id(reader),
             getattr(reader, "run_id", None),
             reader.frames.epoch if isinstance(reader, LiveDialogReader) else None,
@@ -362,6 +363,7 @@ class StoryRecognition:
             if confirmation is None:
                 return StoryOCRResolution(result, "ocr-uncertain")
             backend = app.speech_backend
+            cursor = app.navigation.cursor
             query = StoryMatch(
                 matcher=self.snapshot_locked(lease.request_cancelled)
                 if staged is None
@@ -376,7 +378,11 @@ class StoryRecognition:
                 automatic=app.prepared_audio.active,
                 has_plan=app.navigation.plan is not None,
                 line_ids=self._candidate_ids_locked(),
-                chapter_line_ids=app.navigation.transitions._chapter_line_ids_locked(),
+                matching_chapter=(
+                    lambda ids: app.navigation.transitions.matching_chapter(lease, ids)
+                )
+                if cursor is not None and cursor.current_event is not None
+                else None,
                 fully_observed_line_id=self.fully_observed_line_id(),
                 transition=transition.kind,
                 confirmation=confirmation,

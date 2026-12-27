@@ -535,7 +535,10 @@ class LiveScopeBootstrapTest(unittest.TestCase):
     def test_uncertain_snapshot_reports_uncertainty_without_matching(self):
         result = OCRResult(self.line.speaker, self.line.text, 25, "test", 1)
         serial = self.controller.observation_serial
-        self.controller.navigation.indexed_current_recovery = object()
+        recovery = self.controller.navigation.recovery
+        discard = self.enterContext(
+            patch.object(recovery, "discard_locked", wraps=recovery.discard_locked)
+        )
         self.read.side_effect = read_scope_snapshot
         with (
             patch(
@@ -550,7 +553,7 @@ class LiveScopeBootstrapTest(unittest.TestCase):
             self.controller.live_scope_identification_failure, "ocr-uncertain"
         )
         self.assertEqual(self.controller.observation_serial, serial + 1)
-        self.assertIsNone(self.controller.navigation.indexed_current_recovery)
+        discard.assert_called_once_with()
         self.controller.live_reader.invalidate_observation.assert_called_once_with()
         self.controller.status_handler.assert_called_once_with(
             "OCR uncertain: 25% (requires 60%). Waiting for readable text. Check the reading areas if the text moved."

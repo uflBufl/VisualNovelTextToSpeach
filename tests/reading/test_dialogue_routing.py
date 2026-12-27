@@ -238,13 +238,8 @@ class DialogueRoutingTests(unittest.TestCase):
                     )
                     replacement = Mock(is_running=True)
                     cursor = app.navigation.cursor
-                    app.navigation.indexed_current_recovery = (
-                        lines[1],
-                        "event-2",
-                        reader.run_id,
-                        app.observation_serial,
-                        None,
-                    )
+                    with app.navigation.lock:
+                        app.navigation.recovery.remember_locked(lines[1], "event-1", ())
                     app.status_handler = Mock()
 
                     def replace_reader(*_args, **_kwargs):

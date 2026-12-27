@@ -50,6 +50,7 @@ class Observation:
         current = self.source.current_match
         if current is None:
             return set()
+        self.source._check_matching_cancelled()
         position = story_position(current)
         positions = {(current.chapter, position)}
         for row in self.source.chapter_rows(current.chapter):

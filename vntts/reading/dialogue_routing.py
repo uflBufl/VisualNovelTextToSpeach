@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from vntts.controller import AppController
     from vntts.dialog_capture import CapturedDialogFrame
     from vntts.reading.dialogue import ChapterDialogue
+    from vntts.reading.frames import FrameSnapshot
 
 
 class DialogueDelivery:
@@ -37,6 +38,7 @@ class DialogueDelivery:
         # A manual read may start after Stop. Only a later stop retires it.
         stop = reader.stop_event if isinstance(reader, LiveDialogReader) else None
         self._stop = stop if stop is not None and not stop.is_set() else None
+        self._frame: FrameSnapshot | None = None
         self._position: tuple[object, ...] | None = None
 
     def _story_position(self) -> tuple[object, ...]:
@@ -46,15 +48,14 @@ class DialogueDelivery:
             app.observation_serial,
             id(app.dialogue_matcher),
             app.dialogue_matcher.current_match,
-            id(self.reader.frames.latest)
-            if isinstance(self.reader, LiveDialogReader)
-            else None,
             id(cursor),
             cursor.occurrence_id if cursor is not None else None,
         )
 
     def bind_position(self) -> None:
-        # Resolving the dialogue can itself move the cursor. Only pin its result.
+        # A manual anchor can move the cursor, but cannot adopt a newer frame.
+        if self._position is None and isinstance(self.reader, LiveDialogReader):
+            self._frame = self.reader.frames.latest
         self._position = self._story_position()
 
     def cancelled(self) -> bool:
@@ -64,7 +65,13 @@ class DialogueDelivery:
             or (self._stop is not None and self._stop.is_set())
             or (
                 isinstance(self.reader, LiveDialogReader)
-                and self.reader.speech.epoch != self._epoch
+                and (
+                    self.reader.speech.epoch != self._epoch
+                    or (
+                        self._frame is not None
+                        and self._frame is not self.reader.frames.latest
+                    )
+                )
             )
             or (self._position is not None and self._position != self._story_position())
         )

@@ -220,13 +220,11 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
                     version=2,
                 )
                 reader.frames.latest = latest
-                controller.navigation.indexed_current_recovery = (
-                    lines[1],
-                    "event-2",
-                    reader.run_id,
-                    controller.observation_serial,
-                    captured,
-                )
+                reader.frames.observed = captured
+                with controller.navigation.lock:
+                    controller.navigation.recovery.remember_locked(
+                        lines[1], "event-1", ()
+                    )
 
                 def compare(_before, _after):
                     if change == "during-comparison":
@@ -266,13 +264,8 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
         controller, lines = fixture.controller()
         fixture.accept(controller, lines[0])
         controller.live_reader = Mock(run_id="run", emergency_stopped=False)
-        controller.navigation.indexed_current_recovery = (
-            lines[1],
-            "event-2",
-            "run",
-            controller.observation_serial,
-            None,
-        )
+        with controller.navigation.lock:
+            controller.navigation.recovery.remember_locked(lines[1], "event-1", ())
 
         self.assertTrue(controller.read_indexed_current_dialogue())
 

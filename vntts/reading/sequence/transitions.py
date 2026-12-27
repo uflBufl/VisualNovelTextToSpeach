@@ -22,6 +22,7 @@ from vntts.reading.sequence.cursor import (
     StoryCursorSnapshot,
     StoryCursorState,
 )
+from vntts.reading.sequence.recovery import find_indexed_line
 from vntts.reading.story_matching import resolve_complete_exact_line
 from vntts.reading.transition import (
     ReadingTransition,
@@ -58,6 +59,18 @@ class SequenceTransitions:
     def __init__(self, nav: ReadingNavigation, app: AppController) -> None:
         self._nav = nav
         self._app = app
+
+    def matching_chapter(
+        self, lease: StoryObservationLease, indexed_ids: set[str]
+    ) -> tuple[str, ...]:
+        """Load the full chapter for competing prefixes only after a text hit."""
+        if not indexed_ids:
+            return ()
+        with self._nav.lock:
+            if self._app.recognition.lease_locked(lease).stale:
+                raise StoryMatchingCancelled
+            line_ids = self._chapter_line_ids_locked()
+        return () if indexed_ids.isdisjoint(line_ids) else line_ids
 
     def _chapter_line_ids_locked(self) -> tuple[str, ...]:
         app = self._app
@@ -189,7 +202,7 @@ class SequenceTransitions:
                 cursor.desynchronize("canonical-line-integrity-failed")
                 nav.publish_status()
                 return False
-            app.dialogue_matcher.select_line_id(line.line_id)
+            app.dialogue_matcher.select_line(line)
             lease.owner = app.recognition.observation_owner()
             return line, match_result
 
@@ -265,13 +278,8 @@ class SequenceTransitions:
                     if plan.events[event_id].line_id is not None
                 )
             )
-            chapter_line_ids = self._chapter_line_ids_locked()
-            recovery_line_ids = (
-                tuple(
-                    event.line_id for event in plan.events.values() if event.is_speech
-                )
-                if cursor.state != StoryCursorState.PLAYING
-                else ()
+            allow_recovery = (
+                app.live_reader is not None and cursor.state != StoryCursorState.PLAYING
             )
             fully_observed_line_id = app.recognition.fully_observed_line_id()
             expected = transition.expected
@@ -343,23 +351,26 @@ class SequenceTransitions:
                         fully_observed_line_id=fully_observed_line_id,
                     )
                 line, match_result = observation_match.line, observation_match.method
-            chapter_line, chapter_match = (
-                resolve_complete_exact_line(
+            indexed_ids = (
+                matcher.indexed_line_ids(text)
+                if line is None and (observation_match is not None or allow_recovery)
+                else set()
+            )
+            chapter_line, chapter_match = None, str(match_result)
+            if observation_match is not None and (
+                chapter_line_ids := self.matching_chapter(lease, indexed_ids)
+            ):
+                chapter_line, chapter_match = resolve_complete_exact_line(
                     matcher,
                     character,
                     text,
                     chapter_line_ids,
                     fully_observed_line_id=fully_observed_line_id,
                 )
-                if observation_match is not None and line is None
-                else (None, str(match_result))
-            )
-            recovery_line, recovery_match = (
-                matcher.resolve_exact_among(
-                    character, text, recovery_line_ids, update_context=False
-                )
-                if line is None and recovery_line_ids
-                else (None, "expected-no-match")
+            recovery_line = (
+                find_indexed_line(matcher, plan, character, text, indexed_ids)
+                if indexed_ids and allow_recovery
+                else None
             )
         except StoryMatchingCancelled:
             lease.stale = True
@@ -391,13 +402,10 @@ class SequenceTransitions:
                     chapter_line,
                     chapter_match,
                 )
-            self._nav.remember_recovery_locked(
-                line,
-                previous_event_id,
-                candidate_events,
-                recovery_line,
-                recovery_match,
-            )
+            if line is None and recovery_line is not None:
+                self._nav.recovery.remember_locked(
+                    recovery_line, previous_event_id, candidate_events
+                )
             candidate_miss = self._report_candidate_miss_if_needed(
                 cursor,
                 line,

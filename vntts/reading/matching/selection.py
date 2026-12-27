@@ -86,11 +86,9 @@ def _has_continuation(
 ) -> bool:
     query = scores.query
     row = best.line
-    expected_complete = (
-        not best.noise
-        and dialogue_keys.visible(query.text) == dialogue_keys.visible(row.text)
-        and query.expected(row)
-    )
+    exact = not best.noise and dialogue_keys.visible(
+        query.text
+    ) == dialogue_keys.visible(row.text)
     length = query.source.matching_shape(row).alphanumeric_length
     others = scores.candidates.continuations(
         query, best.observed, best.evidence.distance
@@ -103,23 +101,28 @@ def _has_continuation(
             or query.source.matching_shape(other).alphanumeric_length <= length
         ):
             continue
-        # A strict current/next line ignores distant continuations. A fully seen
-        # current line cannot be the growing alternative to its exact successor.
-        if expected_complete and (
-            not query.expected(other)
-            or (
-                query.already_seen(other)
-                and story_position(row) > story_position(other)
+        evidence = scores.compare(best.observed, other)
+        if (
+            evidence.prefix_distance is None
+            or evidence.prefix_distance > best.evidence.distance
+            or not evidence.prefix_ends_at_boundary
+        ):
+            continue
+        # Resolving story positions can load the entire chapter. Only a real
+        # continuation needs the exception for a strict current/next match.
+        if (
+            exact
+            and query.expected(row)
+            and (
+                not query.expected(other)
+                or (
+                    query.already_seen(other)
+                    and story_position(row) > story_position(other)
+                )
             )
         ):
             continue
-        evidence = scores.compare(best.observed, other)
-        if (
-            evidence.prefix_distance is not None
-            and evidence.prefix_distance <= best.evidence.distance
-            and evidence.prefix_ends_at_boundary
-        ):
-            return True
+        return True
     return False
 
 

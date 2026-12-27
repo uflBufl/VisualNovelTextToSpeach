@@ -299,13 +299,13 @@ class AppController:
         self.dialogues = ReadingDialogues(self)
         self.navigation = ReadingNavigation(self)
         self.reading_feedback = ReadingFeedback(self)
+        self._initialize_runtime_state()
         self.navigation.load_plan()
         self.capture = ReadingCapture(self)
         self.capture_target = self.capture.create_target()
         self.scene = ReadingScene(self)
         self.ocr = ReadingOCR(self)
         self.uncertain_frame_recorder = self._create_uncertain_frame_recorder()
-        self._initialize_runtime_state()
         self.runtime_settings = ReadingRuntimeSettings(self)
         self.runtime_lifecycle = RuntimeLifecycleComponent(self)
         self.live_session = LiveSessionCommands(self)
@@ -738,19 +738,19 @@ class AppController:
         self.navigation.set_unavailable_reason(reason)
 
     def live_sequence_anchor_options(self) -> tuple[tuple[str, str], ...]:
-        return self.navigation.anchor_options()
+        return self.navigation.recovery.anchor_options()
 
     def live_sequence_expected_options(self) -> tuple[tuple[str, str], ...]:
-        return self.navigation.expected_options()
+        return self.navigation.recovery.expected_options()
 
     def select_expected_live_sequence_event(self, event_id: str) -> bool:
-        return self.navigation.select_expected(event_id)
+        return self.navigation.recovery.select_expected(event_id)
 
     def resync_live_sequence(self, event_id: str) -> bool:
-        return self.navigation.resync(event_id)
+        return self.navigation.recovery.resync(event_id)
 
     def read_indexed_current_dialogue(self) -> bool:
-        return self.navigation.read_indexed_current()
+        return self.navigation.recovery.read_indexed_current()
 
     def _offer_unknown_speaker_mapping(
         self, character: str, text: str | None = None

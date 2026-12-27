@@ -59,7 +59,7 @@ class StoryMatch:
     automatic: bool
     has_plan: bool
     line_ids: tuple[str, ...] | None
-    chapter_line_ids: tuple[str, ...]
+    matching_chapter: Callable[[set[str]], tuple[str, ...]] | None
     fully_observed_line_id: str | None
     transition: TransitionKind
     confirmation: Confirmation
@@ -234,12 +234,15 @@ class StoryMatch:
             or (confirming and speaker and match != "expected-exact")
         ):
             return None, "ocr-uncertain"
-        if line is None and confident and self.chapter_line_ids:
+        if line is not None or not confident or self.matching_chapter is None:
+            return line, match
+        chapter_ids = self.matching_chapter(self.matcher.indexed_line_ids(text))
+        if chapter_ids:
             chapter_line, chapter_match = resolve_complete_exact_line(
                 self.matcher,
                 speaker,
                 text,
-                self.chapter_line_ids,
+                chapter_ids,
                 fully_observed_line_id=self.fully_observed_line_id,
             )
             if chapter_line is not None:
