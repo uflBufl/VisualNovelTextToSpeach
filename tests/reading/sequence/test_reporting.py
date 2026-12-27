@@ -74,7 +74,7 @@ class SequenceReportingTest(unittest.TestCase):
         self.assertIn("resumes", status.guidance)
         self.assertEqual(status.next_event_count, 1)
         self.assertEqual(
-            status.expected_candidate_count, len(app.live_sequence_expected_options())
+            status.expected_candidate_count, len(app.live_sequence_expected_choices())
         )
         self.assertGreater(status.expected_candidate_count, status.next_event_count)
         self.fixture.accept(app, self.lines[2])

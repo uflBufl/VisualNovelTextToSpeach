@@ -133,6 +133,7 @@ from vntts.reading.frames import FrameContext, FrameSnapshot  # noqa: E402
 from vntts.reading.live import LiveDialogReader  # noqa: E402
 from vntts.reading.live_ocr.contracts import ScreenObservation  # noqa: E402
 from vntts.reading.live_ocr.recognition import recognize_current_frame  # noqa: E402
+from vntts.reading.sequence.picker import StoryChoice  # noqa: E402
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,  # noqa: E402
     SequenceUnavailableReason,  # noqa: E402
@@ -3891,43 +3892,31 @@ class TrayApplicationTest(unittest.TestCase):
 
     def test_sequence_resync_action_selects_the_visible_canonical_event(self):
         controller = Mock()
-        controller.live_sequence_anchor_options.return_value = (
-            ("Chapter 1, sequence 1 - Ada: First [event-1]", "event-1"),
-            ("Chapter 1, sequence 2 - Bea: Second [event-2]", "event-2"),
-        )
-        controller.navigation.cursor.current_event_id = "event-2"
+        picker = controller.live_sequence_picker.return_value
         controller.get_live_sequence_status.return_value = LiveSequenceStatus(
             "audio-manual", "locked", event_id="event-2"
         )
-        controller.resync_live_sequence.return_value = True
         tray_application = TrayApplication(
             self.application,
             AppSettings(live_sequence_mode="audio-manual"),
             controller_factory=Mock(return_value=controller),
         )
 
-        with patch(
-            "vntts.app.QInputDialog.getItem",
-            return_value=(
-                "Chapter 1, sequence 1 - Ada: First [event-1]",
-                True,
-            ),
-        ) as choose:
+        with patch("vntts.app.choose_story_position", return_value=True) as choose:
             self.assertTrue(tray_application.choose_sequence_position())
 
         self.assertTrue(tray_application.sequence_resync_action.isVisible())
-        self.assertEqual(choose.call_args.args[4], 1)
-        controller.resync_live_sequence.assert_called_once_with("event-1")
+        choose.assert_called_once_with(picker, tray_application.dashboard)
         tray_application.shutdown()
 
     def test_single_expected_sequence_action_uses_current_candidate_without_dialog(
         self,
     ):
         controller = Mock()
-        controller.live_sequence_expected_options.return_value = (
-            ("Sequence 2 - Ada: Repeated [event-2]", "event-2"),
+        select = Mock(return_value=True)
+        controller.live_sequence_expected_choices.return_value = (
+            StoryChoice("event-2", "Sequence 2 - Ada: Repeated [event-2]", select),
         )
-        controller.select_expected_live_sequence_event.return_value = True
         tray_application = TrayApplication(
             self.application,
             AppSettings(live_sequence_mode="audio-manual"),
@@ -3938,19 +3927,18 @@ class TrayApplicationTest(unittest.TestCase):
             self.assertTrue(tray_application.choose_expected_sequence_event())
 
         choose.assert_not_called()
-        controller.select_expected_live_sequence_event.assert_called_once_with(
-            "event-2"
-        )
+        select.assert_called_once_with()
         tray_application.shutdown()
 
     def test_multiple_expected_sequence_candidates_use_bounded_chooser(self):
         controller = Mock()
         options = (
-            ("Sequence 2 - Ada: Left [left]", "left"),
-            ("Sequence 3 - Bea: Right [right]", "right"),
+            StoryChoice("left", "Sequence 2 - Ada: Left [left]", Mock()),
+            StoryChoice(
+                "right", "Sequence 3 - Bea: Right [right]", Mock(return_value=True)
+            ),
         )
-        controller.live_sequence_expected_options.return_value = options
-        controller.select_expected_live_sequence_event.return_value = True
+        controller.live_sequence_expected_choices.return_value = options
         tray_application = TrayApplication(
             self.application,
             AppSettings(live_sequence_mode="audio-manual"),
@@ -3960,21 +3948,22 @@ class TrayApplicationTest(unittest.TestCase):
         tray_application.compact_controller.show()
         with patch(
             "vntts.app.QInputDialog.getItem",
-            return_value=(options[1][0], True),
+            return_value=(options[1].label, True),
         ) as choose:
             self.assertTrue(tray_application.choose_expected_sequence_event())
 
         self.assertIs(choose.call_args.args[0], tray_application.compact_controller)
         self.assertEqual(choose.call_args.args[1], "Which line is on screen?")
-        controller.select_expected_live_sequence_event.assert_called_once_with("right")
+        options[0].select.assert_not_called()
+        options[1].select.assert_called_once_with()
         tray_application.shutdown()
 
     def test_compact_expected_sequence_button_uses_fresh_controller_candidate(self):
         controller = Mock()
-        controller.live_sequence_expected_options.return_value = (
-            ("Sequence 2 - Ada: Repeated [event-2]", "event-2"),
+        select = Mock(return_value=True)
+        controller.live_sequence_expected_choices.return_value = (
+            StoryChoice("event-2", "Sequence 2 - Ada: Repeated [event-2]", select),
         )
-        controller.select_expected_live_sequence_event.return_value = True
         tray_application = TrayApplication(
             self.application,
             AppSettings(live_sequence_mode="audio-manual"),
@@ -3992,10 +3981,8 @@ class TrayApplicationTest(unittest.TestCase):
 
         tray_application.compact_controller.sequence_expected_button.click()
 
-        controller.live_sequence_expected_options.assert_called_once_with()
-        controller.select_expected_live_sequence_event.assert_called_once_with(
-            "event-2"
-        )
+        controller.live_sequence_expected_choices.assert_called_once_with()
+        select.assert_called_once_with()
         tray_application.shutdown()
 
     def test_compact_controls_replace_dashboard_and_persist_preference(self):

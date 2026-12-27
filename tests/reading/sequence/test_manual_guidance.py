@@ -77,11 +77,13 @@ class ManualSequenceGuidanceTest(unittest.TestCase):
         self.assertIn("line", guidance)
         self.assertNotIn("resumes", guidance)
 
-        options = {event for _, event in app.live_sequence_expected_options()}
+        options = {
+            choice.event_id: choice for choice in app.live_sequence_expected_choices()
+        }
         self.assertIn("event-2", options)
         capture = reader.workers.capture_future = Future()
         self.addCleanup(capture.cancel)
-        self.assertTrue(app.select_expected_live_sequence_event("event-2"))
+        self.assertTrue(options["event-2"].select())
         self.assertEqual(cursor.current_event_id, "event-2")
         self.assertGreater(cursor.occurrence_id, previous.occurrence_id)
         (chunk,) = reader.speech.accepted.values()
@@ -98,7 +100,10 @@ class ManualSequenceGuidanceTest(unittest.TestCase):
         app.dialogues.observe(current.speaker, current.text)
         self.assertEqual(cursor.snapshot(), previous)
         self.assertIn("select", app.get_live_sequence_status().guidance.lower())
-        self.assertTrue(app.select_expected_live_sequence_event("event-3"))
+        choices = {
+            choice.event_id: choice for choice in app.live_sequence_expected_choices()
+        }
+        self.assertTrue(choices["event-3"].select())
         self.assertGreater(cursor.occurrence_id, previous.occurrence_id)
 
     def test_new_line_after_choice_resumes_without_selection(self):
@@ -116,7 +121,7 @@ class ManualSequenceGuidanceTest(unittest.TestCase):
         self.assertIn("already read", guidance)
         self.assertTrue(
             {"event-2", "event-5"}.issubset(
-                event for _, event in app.live_sequence_expected_options()
+                choice.event_id for choice in app.live_sequence_expected_choices()
             )
         )
         self.fixture.accept(app, lines[-1], 4)
@@ -124,9 +129,11 @@ class ManualSequenceGuidanceTest(unittest.TestCase):
 
     def test_wait_offers_story_position_in_status_and_advance_feedback(self):
         app, _lines, reader = self._manual_boundary("wait", "event-2")
-        self.assertFalse(app.live_sequence_expected_options())
+        self.assertFalse(app.live_sequence_expected_choices())
+        picker = app.live_sequence_picker()
         self.assertIn(
-            "event-2", {event for _, event in app.live_sequence_anchor_options()}
+            "event-2",
+            {event.event_id for event in picker.visible_events(picker.chapters[0])},
         )
 
         app.status_handler.reset_mock()

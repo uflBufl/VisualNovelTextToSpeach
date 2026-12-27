@@ -949,7 +949,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertFalse(controller.dialogues.observe(lines[0].speaker, lines[0].text))
         self.assertEqual(controller.navigation.cursor.snapshot(), visible)
 
-        self.assertTrue(controller.resync_live_sequence("event-1"))
+        self.assertTrue(controller.live_sequence_picker().select("event-1"))
         self.assertIsNotNone(
             controller.navigation.playback.accept_chunk(
                 SpeechChunk(

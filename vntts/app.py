@@ -143,6 +143,7 @@ from vntts.reading.ui.scope import LiveScopeController
 from vntts.reading.ui.sessions import DiagnosticSessions
 from vntts.reading.ui.setup import ReadingSetupController
 from vntts.reading.ui.startup import ReadingStartupController, window_recovery_hint
+from vntts.reading.ui.story_picker import choose_story_position
 from vntts.reading_diagnostics import record_diagnostic_event
 from vntts.release_smoke_test import (
     configure_release_smoke_arguments,
@@ -1395,38 +1396,16 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
 
     def choose_sequence_position(self) -> bool:
-        options = self.controller.live_sequence_anchor_options()
-        if not options:
+        picker = self.controller.live_sequence_picker()
+        if picker is None:
             self.set_status(
                 "Story position is unavailable: configure a sequence-first manual pack"
             )
             return False
-        labels = [label for label, _event_id in options]
-        sequence_status = self.controller.get_live_sequence_status()
-        current_event_id = getattr(sequence_status, "event_id", None)
-        current_index = next(
-            (
-                index
-                for index, (_label, event_id) in enumerate(options)
-                if event_id == current_event_id
-            ),
-            0,
-        )
-        selected, accepted = QInputDialog.getItem(
-            self.dashboard,
-            "Choose story line",
-            "Choose the line on screen. Reading will continue from that position.",
-            labels,
-            current_index,
-            False,
-        )
-        if not accepted:
-            return False
-        event_id = dict(options)[selected]
-        return self.controller.resync_live_sequence(event_id)
+        return choose_story_position(picker, self.dashboard)
 
     def choose_expected_sequence_event(self) -> bool:
-        options = self.controller.live_sequence_expected_options()
+        options = self.controller.live_sequence_expected_choices()
         if not options:
             self.set_status(
                 "No expected story candidate is currently available; use resync if "
@@ -1434,8 +1413,8 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             )
             return False
         if len(options) == 1:
-            return self.controller.select_expected_live_sequence_event(options[0][1])
-        labels = [label for label, _event_id in options]
+            return options[0].select()
+        labels = [choice.label for choice in options]
         selected, accepted = QInputDialog.getItem(
             self.compact_controller
             if self.compact_controller.isVisible()
@@ -1449,9 +1428,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         )
         if not accepted:
             return False
-        return self.controller.select_expected_live_sequence_event(
-            dict(options)[selected]
-        )
+        return options[labels.index(selected)].select()
 
     def _toggle_controller_live(self) -> bool:
         self.suspend_voice_auditions()

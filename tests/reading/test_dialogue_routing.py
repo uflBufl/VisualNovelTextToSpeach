@@ -287,7 +287,7 @@ class DialogueRoutingTests(unittest.TestCase):
                 reader.requests.enqueue_line("Ada", "Fresh.")
 
         reader.pipeline.handler = replace_from_cleanup
-        self.assertFalse(app.resync_live_sequence("event-2"))
+        self.assertFalse(app.live_sequence_picker().select("event-2"))
         self.assertEqual(app.navigation.cursor.current_event_id, "event-1")
         self.assertEqual(
             [chunk.text for chunk in reader.speech.accepted.values()], ["Fresh."]
@@ -303,7 +303,7 @@ class DialogueRoutingTests(unittest.TestCase):
         capture = reader.workers.capture_future = Future()
         app.dialog_handler = lambda *_: reader.stop()
 
-        self.assertFalse(app.resync_live_sequence("event-2"))
+        self.assertFalse(app.live_sequence_picker().select("event-2"))
         self.assertTrue(reader.stop_event.is_set())
         self.assertFalse(reader.speech.accepted)
         capture.set_result(None)
@@ -333,7 +333,7 @@ class DialogueRoutingTests(unittest.TestCase):
                 )
 
         app.dialog_handler = publish
-        self.assertFalse(app.resync_live_sequence("event-2"))
+        self.assertFalse(app.live_sequence_picker().select("event-2"))
         self.assertIsNone(reader.frames.routed.fingerprint)
         self.assertFalse(reader.speech.accepted)
         self.assertFalse(harness.errors)
@@ -372,7 +372,7 @@ class DialogueRoutingTests(unittest.TestCase):
                     result = (
                         app.read_indexed_current_dialogue()
                         if indexed
-                        else app.resync_live_sequence("event-2")
+                        else app.live_sequence_picker().select("event-2")
                     )
 
                     self.assertFalse(result)

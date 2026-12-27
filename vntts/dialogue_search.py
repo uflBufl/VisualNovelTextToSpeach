@@ -81,6 +81,14 @@ class DialogueStore:
     def line_for_id(self, line_id: str) -> ChapterDialogue | None:
         raise NotImplementedError
 
+    def lines_for_ids(self, line_ids: Sequence[str]) -> tuple[ChapterDialogue, ...]:
+        """Resolve a bounded batch in request order, skipping missing rows."""
+        return tuple(
+            row
+            for line_id in line_ids
+            if (row := self.line_for_id(line_id)) is not None
+        )
+
     def chapter_ids(self) -> tuple[str, ...]:
         raise NotImplementedError
 
@@ -295,7 +303,8 @@ class IndexedDialogueStore(DialogueStore):
         with self.catalog.query(cancelled):
             yield
 
-    def _hydrate(self, line_ids: Sequence[str]) -> tuple[ChapterDialogue, ...]:
+    def lines_for_ids(self, line_ids: Sequence[str]) -> tuple[ChapterDialogue, ...]:
+        self.catalog.ensure_open()
         rows = {
             line_id: row
             for line_id in line_ids
@@ -312,20 +321,19 @@ class IndexedDialogueStore(DialogueStore):
         from itertools import batched
 
         for ids in batched(self.catalog.iter_line_ids(), 256):
-            yield from self._hydrate(ids)
+            yield from self.lines_for_ids(ids)
 
     def iter_original_rows(self) -> Iterator[ChapterDialogue]:
         from itertools import batched
 
         for ids in batched(self.catalog.iter_line_ids(original_only=True), 256):
-            yield from self._hydrate(ids)
+            yield from self.lines_for_ids(ids)
 
     def untimed_original_ids(self, chapter: str) -> Iterator[str]:
         return self.catalog.untimed_original_ids(chapter)
 
     def line_for_id(self, line_id: str) -> ChapterDialogue | None:
-        self.catalog.ensure_open()
-        rows = self._hydrate((line_id,))
+        rows = self.lines_for_ids((line_id,))
         return rows[0] if rows else None
 
     def chapter_ids(self) -> tuple[str, ...]:
@@ -338,7 +346,8 @@ class IndexedDialogueStore(DialogueStore):
         if rows is None:
             rows = tuple(
                 sorted(
-                    self._hydrate(self.catalog.line_ids(chapter)), key=story_position
+                    self.lines_for_ids(self.catalog.line_ids(chapter)),
+                    key=story_position,
                 )
             )
             self._chapters.put(chapter, rows)
@@ -363,7 +372,7 @@ class IndexedDialogueStore(DialogueStore):
             ids = self.catalog.exact_ids(
                 speaker, is_symbol_only_text(text), dialogue_keys.exact(text)
             )
-        return self._hydrate(ids)
+        return self.lines_for_ids(ids)
 
     def candidates(
         self,
@@ -424,9 +433,9 @@ class IndexedDialogueStore(DialogueStore):
         )
         first = next(ids, None)
         if first is not None:
-            yield from self._hydrate((first,))
+            yield from self.lines_for_ids((first,))
         for batch in batched(ids, 32):
-            yield from self._hydrate(batch)
+            yield from self.lines_for_ids(batch)
 
     @property
     def has_original_speech(self) -> bool:

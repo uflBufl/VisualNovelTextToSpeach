@@ -75,7 +75,7 @@ class ManualSequenceSpeechTest(unittest.TestCase):
         self.addCleanup(capture.cancel)
         for _ in range(2):
             previous = app.navigation.cursor.occurrence_id
-            self.assertTrue(app.resync_live_sequence("event-1"))
+            self.assertTrue(app.live_sequence_picker().select("event-1"))
             self.assertGreater(app.navigation.cursor.occurrence_id, previous)
             harness.finish_playback()
             self.assert_manual_stop(app, lines[0])

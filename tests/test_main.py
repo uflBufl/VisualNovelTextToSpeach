@@ -4827,7 +4827,7 @@ class MainTest(unittest.TestCase):
     ):
         controller, lines, _pipeline = self._sequence_controller()
         controller.live_reader = stub_live_reader()
-        self.assertTrue(controller.resync_live_sequence("event-1"))
+        self.assertTrue(controller.live_sequence_picker().select("event-1"))
         self.assertTrue(controller.navigation.explicit_anchor_pending)
         anchored = controller.navigation.cursor.snapshot()
         self.assertTrue(controller.toggle_live())
@@ -6369,15 +6369,16 @@ class MainTest(unittest.TestCase):
         stopped_reader = Mock(is_running=False)
         controller.live_reader = stopped_reader
 
-        options = controller.live_sequence_anchor_options()
+        picker = controller.live_sequence_picker()
+        options = picker.page(tuple(picker.visible_events(picker.chapters[0])))
 
         self.assertEqual(
-            [event_id for _label, event_id in options], ["event-1", "event-2"]
+            [choice.event_id for choice in options], ["event-1", "event-2"]
         )
-        self.assertIn("Rhiannon: Known canonical line.", options[0][0])
-        self.assertIn("Silent: silent dialogue", options[1][0])
-        self.assertFalse(controller.resync_live_sequence("missing"))
-        self.assertTrue(controller.resync_live_sequence("event-1"))
+        self.assertIn("Rhiannon: Known canonical line.", options[0].label)
+        self.assertIn("Silent: silent dialogue", options[1].label)
+        self.assertFalse(picker.select("missing"))
+        self.assertTrue(options[0].select())
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-1")
         self.assertTrue(controller.navigation.explicit_anchor_pending)
         self.assertEqual(sequence_statuses[-1].state, "locked")
@@ -6395,23 +6396,23 @@ class MainTest(unittest.TestCase):
             playback_event_id,
             PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0),
         )
-        expected_options = controller.live_sequence_expected_options()
+        expected_options = controller.live_sequence_expected_choices()
         self.assertEqual(
-            [event_id for _label, event_id in expected_options],
+            [choice.event_id for choice in expected_options],
             ["event-2"],
         )
-        self.assertTrue(controller.select_expected_live_sequence_event("event-2"))
+        self.assertTrue(expected_options[0].select())
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
         self.assertEqual(
             controller.get_live_sequence_status().story_title, "The canonical story"
         )
         self.assertEqual(dialogs[-1], ("Narrator", "Silent dialogue"))
-        self.assertFalse(controller.select_expected_live_sequence_event("event-1"))
+        self.assertFalse(expected_options[0].select())
 
         running_reader = Mock(is_running=True)
         controller.live_reader = running_reader
 
-        self.assertTrue(controller.resync_live_sequence("event-1"))
+        self.assertTrue(controller.live_sequence_picker().select("event-1"))
 
         running_reader.requests.replace_queue.assert_called_once_with(
             "explicit-sequence-replacement", current=ANY
@@ -6428,7 +6429,7 @@ class MainTest(unittest.TestCase):
 
         running_reader.requests.enqueue_line.return_value = False
 
-        self.assertFalse(controller.resync_live_sequence("event-1"))
+        self.assertFalse(controller.live_sequence_picker().select("event-1"))
         self.assertEqual(
             controller.navigation.cursor.state,
             StoryCursorState.DESYNCHRONIZED,
@@ -6517,7 +6518,9 @@ class MainTest(unittest.TestCase):
             PlaybackOutcome(PlaybackStatus.COMPLETED, 1.0),
         )
 
-        self.assertTrue(controller.select_expected_live_sequence_event("event-2"))
+        (choice,) = controller.live_sequence_expected_choices()
+        self.assertEqual(choice.event_id, "event-2")
+        self.assertTrue(choice.select())
 
         reader.requests.enqueue_line.assert_called_once_with(
             "Rhiannon",

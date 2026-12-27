@@ -291,7 +291,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                                 owner.select_line_id(self.foreign.line_id)
                             else:
                                 self.assertTrue(
-                                    controller.resync_live_sequence("previous")
+                                    controller.live_sequence_picker().select("previous")
                                 )
 
                     self.promptly(change_owner)
@@ -321,7 +321,9 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
             lambda: controller.dialogues.observe(self.target.speaker, self.target.text),
         ) as results:
             self.promptly(
-                lambda: self.assertTrue(controller.resync_live_sequence("previous"))
+                lambda: self.assertTrue(
+                    controller.live_sequence_picker().select("previous")
+                )
             )
             occurrence = controller.navigation.cursor.occurrence_id
         self.assertFalse(results[0])
@@ -347,7 +349,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     else:
                         self.promptly(
                             lambda: self.assertTrue(
-                                controller.resync_live_sequence("previous")
+                                controller.live_sequence_picker().select("previous")
                             )
                         )
                     occurrence = controller.navigation.cursor.occurrence_id
@@ -392,7 +394,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         else:
                             self.promptly(
                                 lambda: self.assertTrue(
-                                    controller.resync_live_sequence("previous")
+                                    controller.live_sequence_picker().select("previous")
                                 )
                             )
                         occurrence = (
@@ -438,7 +440,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                     else:
                         self.promptly(
                             lambda: self.assertTrue(
-                                controller.resync_live_sequence("previous")
+                                controller.live_sequence_picker().select("previous")
                             )
                         )
 
@@ -568,7 +570,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
         ):
             pending = pool.submit(controller.recognition.recognize_frame, frame)
             self.assertTrue(queued.wait(2))
-            self.assertTrue(controller.resync_live_sequence("previous"))
+            self.assertTrue(controller.live_sequence_picker().select("previous"))
             with self.assertRaises(OCRPreviewCancelled):
                 pending.result(timeout=2)
         pipeline.assert_not_called()
@@ -771,7 +773,7 @@ class StoryRecognitionConcurrencyTests(unittest.TestCase):
                         else:
                             self.promptly(
                                 lambda: self.assertTrue(
-                                    controller.resync_live_sequence("previous")
+                                    controller.live_sequence_picker().select("previous")
                                 )
                             )
                         controller.dialog_handler.reset_mock()

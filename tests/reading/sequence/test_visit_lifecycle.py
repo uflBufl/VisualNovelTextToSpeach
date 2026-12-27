@@ -131,7 +131,7 @@ class SequenceVisitLifecycleTest(unittest.TestCase):
             plan.events["event-1"], kind="silent", line_id=None
         )
         del plan.event_id_by_line_id[self.lines[0].line_id]
-        self.assertTrue(self.app.resync_live_sequence("event-1"))
+        self.assertTrue(self.app.live_sequence_picker().select("event-1"))
 
         self.nav.start_session()
         self.bind_visible_frame()

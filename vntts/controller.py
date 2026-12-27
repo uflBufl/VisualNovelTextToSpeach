@@ -70,6 +70,7 @@ from vntts.reading.scene import ReadingScene
 from vntts.reading.sequence.contracts import SequencePlan
 from vntts.reading.sequence.cursor import load_live_sequence_plan
 from vntts.reading.sequence.navigation import ReadingNavigation
+from vntts.reading.sequence.picker import StoryChoice, StoryPicker
 from vntts.reading.sequence.status import (
     LiveSequenceStatus,
     SequenceUnavailableReason,
@@ -737,17 +738,11 @@ class AppController:
     ) -> None:
         self.navigation.status.set_unavailable_reason(reason)
 
-    def live_sequence_anchor_options(self) -> tuple[tuple[str, str], ...]:
-        return self.navigation.recovery.anchor_options()
+    def live_sequence_picker(self) -> StoryPicker | None:
+        return self.navigation.recovery.position_picker()
 
-    def live_sequence_expected_options(self) -> tuple[tuple[str, str], ...]:
-        return self.navigation.recovery.expected_options()
-
-    def select_expected_live_sequence_event(self, event_id: str) -> bool:
-        return self.navigation.recovery.select_expected(event_id)
-
-    def resync_live_sequence(self, event_id: str) -> bool:
-        return self.navigation.recovery.resync(event_id)
+    def live_sequence_expected_choices(self) -> tuple[StoryChoice, ...]:
+        return self.navigation.recovery.expected_choices()
 
     def read_indexed_current_dialogue(self) -> bool:
         return self.navigation.recovery.read_indexed_current()

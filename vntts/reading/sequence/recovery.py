@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from time import monotonic
@@ -12,6 +12,7 @@ from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.contracts import sequence_read
 from vntts.reading.sequence.cursor import LiveSequenceEvent, StoryCursorState
+from vntts.reading.sequence.picker import StoryChoice, StoryPicker
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
@@ -139,37 +140,38 @@ class SequenceRecovery:
         offer = self._current_locked(blocking=blocking)
         return offer.event.event_id if offer else None
 
-    def _preview(self, event: LiveSequenceEvent) -> str:
-        line = (
-            self._app.dialogue_matcher.line_for_id(event.line_id)
-            if event.line_id is not None
-            else None
-        )
-        if line is None:
-            return "Silent: silent dialogue"
-        text = line.text if len(line.text) <= 90 else f"{line.text[:87]}..."
-        return f"{line.speaker}: {text}"
+    def _picker_locked(self, action: _Action) -> StoryPicker | None:
+        nav, app = self._nav, self._app
+        cursor = nav.cursor
+        if cursor is None or not nav.audio_active():
+            return None
+        index = nav.line_index_locked()
+        if index is None:
+            return None
+        matcher = app.dialogue_matcher
+        occurrence = cursor.occurrence_id
+        # Pin the source and reader now, but bind the live frame only when the
+        # user confirms. Browsing the story can span ordinary OCR updates.
+        delivery = app.dialogues.delivery()
 
-    def anchor_options(self) -> tuple[tuple[str, str], ...]:
-        nav = self._nav
-        with nav.lock:
-            plan = nav.plan
-            if plan is None or not nav.audio_active():
-                return ()
-            options = []
-            for chapter in plan.chapters:
-                entries = set(chapter.entry_event_ids)
-                for event_id in chapter.event_ids:
-                    event = plan.events[event_id]
-                    if event.kind not in {"speech", "silent"}:
-                        continue
-                    entry = "entry; " if event_id in entries else ""
-                    label = (
-                        f"Chapter {chapter.chapter}, {entry}sequence {event.sequence} - "
-                        f"{self._preview(event)} [{event_id}]"
-                    )
-                    options.append((label, event_id))
-            return tuple(options)
+        def current() -> bool:
+            return (
+                nav.plan is index.plan
+                and nav.cursor is cursor
+                and app.dialogue_matcher is matcher
+                and matcher.store is index.store
+                and (action is _Action.RESYNC or cursor.occurrence_id == occurrence)
+                and delivery.current()
+            )
+
+        def select(event_id: str) -> bool:
+            return self._select(action, delivery, current, event_id)
+
+        return StoryPicker(index, cursor.current_event_id, current, select)
+
+    def position_picker(self) -> StoryPicker | None:
+        with self._nav.lock:
+            return self._picker_locked(_Action.RESYNC)
 
     def expected_events_locked(self) -> tuple[LiveSequenceEvent, ...]:
         cursor = self._nav.cursor
@@ -226,27 +228,17 @@ class SequenceRecovery:
             )
         return "Make the in-game decision. Reading resumes when the next line is recognized."
 
-    def expected_options(self) -> tuple[tuple[str, str], ...]:
+    def expected_choices(self) -> tuple[StoryChoice, ...]:
         with self._nav.lock:
-            options = tuple(
-                (f"{self._preview(event)} (line {event.sequence})", event.event_id)
-                for event in self.expected_events_locked()
-            )
-        # The picker returns the label. Repeated captions must remain selectable.
-        counts = Counter(label for label, _ in options)
-        return tuple(
-            (f"{label} [{event_id}]" if counts[label] > 1 else label, event_id)
-            for label, event_id in options
-        )
-
-    def resync(self, event_id: str) -> bool:
-        return self._select(_Action.RESYNC, event_id)
-
-    def select_expected(self, event_id: str) -> bool:
-        return self._select(_Action.EXPECTED, event_id)
+            events = self.expected_events_locked()
+            picker = self._picker_locked(_Action.EXPECTED) if events else None
+        if picker is None:
+            return ()
+        return picker.expected_choices(events)
 
     def read_indexed_current(self) -> bool:
-        return self._select(_Action.INDEXED)
+        delivery = self._app.dialogues.delivery()
+        return self._select(_Action.INDEXED, delivery, delivery.current)
 
     def _visible_event_locked(
         self, action: _Action, event_id: str
@@ -272,10 +264,20 @@ class SequenceRecovery:
             return None
         return event
 
-    def _select(self, action: _Action, event_id: str = "") -> bool:
+    def _select(
+        self,
+        action: _Action,
+        delivery: DialogueDelivery,
+        current: Callable[[], bool],
+        event_id: str = "",
+    ) -> bool:
         nav, app = self._nav, self._app
         with nav.lock:
-            delivery = app.dialogues.delivery()
+            if action is not _Action.INDEXED and not current():
+                app.status_handler(
+                    "Story or reading session changed. Choose the line again."
+                )
+                return False
             delivery.bind_position()
             indexed = action is _Action.INDEXED
             line: ChapterDialogue | None
@@ -291,7 +293,7 @@ class SequenceRecovery:
                 event = selected
                 line = nav.canonical_line_locked(event.event_id)
             cursor = nav.cursor
-            if cursor is None or delivery.cancelled():
+            if cursor is None or not current():
                 return False
             previous = cursor.current_event_id
             outcome = self._apply_locked(delivery, cursor, event, line, action)

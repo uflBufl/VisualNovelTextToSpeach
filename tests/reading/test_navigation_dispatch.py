@@ -76,7 +76,7 @@ class NavigationDispatchTest(unittest.TestCase):
                 visible=True,
                 version=reader.frames.latest.version + 1,
             )
-        self.assertTrue(controller.resync_live_sequence(event_id))
+        self.assertTrue(controller.live_sequence_picker().select(event_id))
         harness.finish_playback()
         self.assertTrue(controller.navigation.cursor.can_auto_advance)
         reader.advance.ready_generation = reader.active_generation
