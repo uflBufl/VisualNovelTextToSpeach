@@ -71,6 +71,13 @@ class DialogueStore:
     def iter_original_rows(self) -> Iterator[ChapterDialogue]:
         return (row for row in self.iter_rows() if row.has_original_speech)
 
+    def untimed_original_ids(self, chapter: str) -> Iterator[str]:
+        return (
+            row.line_id
+            for row in self.chapter_rows(chapter)
+            if row.line_id and row.has_original_speech and not row.has_full_source_audio
+        )
+
     def line_for_id(self, line_id: str) -> ChapterDialogue | None:
         raise NotImplementedError
 
@@ -312,6 +319,9 @@ class IndexedDialogueStore(DialogueStore):
 
         for ids in batched(self.catalog.iter_line_ids(original_only=True), 256):
             yield from self._hydrate(ids)
+
+    def untimed_original_ids(self, chapter: str) -> Iterator[str]:
+        return self.catalog.untimed_original_ids(chapter)
 
     def line_for_id(self, line_id: str) -> ChapterDialogue | None:
         self.catalog.ensure_open()

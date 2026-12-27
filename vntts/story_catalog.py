@@ -1073,6 +1073,19 @@ class DialogueCatalog:
     def line_ids(self, chapter: str | None = None) -> tuple[str, ...]:
         return self._ids() if chapter is None else self._ids("chapter=?", (chapter,))
 
+    def untimed_original_ids(self, chapter: str) -> Iterator[str]:
+        # Without the chapter index SQLite can scan every untimed line in the
+        # story, including all lines that have no original speech at all.
+        with closing(
+            self._connection().execute(
+                "SELECT line_id FROM dialogue INDEXED BY dialogue_chapter "
+                "WHERE chapter=? AND original_speech=1 AND full_source_audio=0",
+                (chapter,),
+            )
+        ) as cursor:
+            for row in cursor:
+                yield row[0]
+
     def iter_line_ids(self, *, original_only: bool = False) -> Iterator[str]:
         where = " WHERE original_speech=1" if original_only else ""
         with closing(

@@ -10,13 +10,17 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 
+from vntts.bounded_cache import BoundedCache
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.dialogue_search import DialogueStore
 from vntts.generated_audio import GeneratedAudioEntryLike
 from vntts.reading.content.catalog import ReadingCatalog
-from vntts.reading.content.dialogue_store import PreparedDialogueStore
+from vntts.reading.content.dialogue_store import (
+    PreparedDialogueStore,
+    canonical_identity,
+)
 from vntts.reading.content.recordings import DiscoveredAudioLibrary, PreparedAudioSource
-from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.settings import AppSettings
 
 type PathSignature = tuple[int, int, int, int, int, int, frozenset[str] | None] | None
@@ -59,21 +63,74 @@ class PreparedAudioSnapshot:
 
     def catalog_for(self, line: ChapterDialogue) -> ReadingCatalog | None:
         """Find the admitted catalog that owns this dialogue and its game audio."""
-        for catalog in self.catalogs:
-            row = catalog.store.line_for_id(line.line_id or "")
-            if row is not None and (
-                row.speaker,
-                row.text,
-                row.source_audio_id,
-                row.source_audio_status,
-            ) == (
-                line.speaker,
-                line.text,
-                line.source_audio_id,
-                line.source_audio_status,
+        if not line.line_id:
+            return None
+        # The newest admission wins, as in PreparedDialogueStore._resolve_line.
+        for catalog in reversed(self.catalogs):
+            row = catalog.store.line_for_id(line.line_id)
+            if (
+                row is not None
+                and canonical_identity(row) == canonical_identity(line)
+                and row.source_audio_id == line.source_audio_id
+                and row.source_audio_status == line.source_audio_status
             ):
                 return catalog
         return None
+
+    @cached_property
+    def _timing_needed(
+        self,
+    ) -> BoundedCache[tuple[DialogueStore, DialogueStore, str], bool]:
+        # Match the chapter cache. Moving to a new snapshot drops all decisions.
+        return BoundedCache(2)
+
+    def original_timing_catalog(
+        self,
+        line: ChapterDialogue,
+        store: DialogueStore,
+        *,
+        cancelled: Callable[[], bool],
+    ) -> ReadingCatalog | None:
+        """Only prepare missing timings for the observed catalog's own chapter."""
+        catalog = self.catalog_for(line)
+        if catalog is None:
+            return None
+        key = catalog.store, store, line.chapter
+        with catalog.store.query(cancelled):
+            store.ensure_open()
+            needed = self._timing_needed.get(key)
+            if needed is None:
+                needed = self._has_missing_timing(
+                    catalog, store, line.chapter, cancelled
+                )
+                if cancelled():
+                    return None
+                self._timing_needed.put(key, needed)
+        return catalog if needed else None
+
+    def _has_missing_timing(
+        self,
+        catalog: ReadingCatalog,
+        store: DialogueStore,
+        chapter: str,
+        cancelled: Callable[[], bool],
+    ) -> bool:
+        for line_id in catalog.store.untimed_original_ids(chapter):
+            if cancelled():
+                raise StoryMatchingCancelled
+            if store is catalog.store:
+                return True
+            # A pack can supply a duration for an otherwise untimed line.
+            current = store.line_for_id(line_id)
+            if (
+                current is not None
+                and current.chapter == chapter
+                and current.has_original_speech
+                and not current.has_full_source_audio
+                and self.catalog_for(current) is catalog
+            ):
+                return True
+        return False
 
     def changed(self) -> bool:
         return any(

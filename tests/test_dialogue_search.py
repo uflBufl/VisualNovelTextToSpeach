@@ -15,6 +15,7 @@ from vntts.dialogue_search import (
 )
 from vntts.reading import dialogue_keys
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
+from vntts.reading.content.snapshot import PreparedAudioSnapshot
 from vntts.reading.content.story_index import open_reading_catalog
 from vntts.reading.content.story_source import cached_story_index_document
 from vntts.reading.matching.candidates import indexed_candidates
@@ -49,6 +50,9 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         self.addCleanup(cached_story_index_document.cache_clear)
 
     def matcher(self, rows):
+        return DialogueMatcher(self.catalog(rows).store)
+
+    def catalog(self, rows):
         path = self.root / "story-index.jsonl"
         write_story_index_document(
             path,
@@ -78,7 +82,46 @@ class IndexedDialogueSearchTests(unittest.TestCase):
             catalog = open_reading_catalog(path)
         self.assertIsInstance(catalog.store, IndexedDialogueStore)
         self.addCleanup(catalog.store.catalog.close)
-        return DialogueMatcher(catalog.store)
+        return catalog
+
+    def test_timing_candidates_do_not_hydrate_unrelated_dialogue(self):
+        catalog = self.catalog(
+            [
+                record("visible", "The street is deserted."),
+                record("neighbour", "There is someone behind us.", original=True),
+                record(
+                    "different", "We went home.", chapter="elsewhere", original=True
+                ),
+                record("silent", "A different street.", chapter="unvoiced"),
+            ]
+        )
+        snapshot = PreparedAudioSnapshot(catalogs=(catalog,))
+        store = catalog.store
+        visible = store.line_for_id("visible")
+        unvoiced = store.line_for_id("silent")
+        with patch.object(
+            store.catalog, "dialogues", wraps=store.catalog.dialogues
+        ) as fetch:
+            self.assertEqual(list(store.untimed_original_ids("chapter")), ["neighbour"])
+            self.assertIsNone(
+                snapshot.original_timing_catalog(
+                    unvoiced, snapshot.store, cancelled=lambda: False
+                )
+            )
+            fetch.assert_not_called()
+            self.assertIs(
+                snapshot.original_timing_catalog(
+                    visible, snapshot.store, cancelled=lambda: False
+                ),
+                catalog,
+            )
+            self.assertEqual(
+                [key for call in fetch.call_args_list for key in call.args[0]],
+                ["neighbour"],
+            )
+        store.catalog.close()
+        with self.assertRaises(StoryCatalogError):
+            list(store.untimed_original_ids("chapter"))
 
     def assert_same_resolution(self, matcher, speaker, text, **options):
         indexed = matcher.matching_snapshot()

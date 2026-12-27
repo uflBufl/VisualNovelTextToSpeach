@@ -45,7 +45,7 @@ from vntts.reading.audio_routes import (
 from vntts.reading.audio_timing import has_native_events
 from vntts.reading.commands import ReadingCommandTarget
 from vntts.reading.content.recordings import DiscoveredAudioLibrary
-from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
 from vntts.reading.fish_context import ReadingFishContext
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.cursor import LiveSequenceEvent
@@ -447,23 +447,39 @@ class ReadingAudioRouting:
 
     def request_original(self, line: ChapterDialogue) -> None:
         app = self._app
-        reader = app.live_reader
-        if not isinstance(reader, LiveDialogReader) or not reader.is_running:
-            return
-        if not any(
-            row.has_original_speech and not row.has_full_source_audio
-            for row in app.dialogue_matcher.chapter_rows(line.chapter)
-        ):
-            return
-        snapshot = app.prepared_audio.snapshot
-        catalog = snapshot.catalog_for(line) if snapshot is not None else None
-        if catalog is None:
-            return
+        with app.navigation.lock:
+            reader = app.live_reader
+            snapshot = app.prepared_audio.snapshot
+            if (
+                snapshot is None
+                or not isinstance(reader, LiveDialogReader)
+                or not reader.is_running
+            ):
+                return
+            stop = reader.stop_event
+            matcher = app.dialogue_matcher
         try:
-            app.reading_content.request_originals(
-                catalog, line.chapter, reader.stop_event, app.status_handler
+            catalog = snapshot.original_timing_catalog(
+                line, matcher.store, cancelled=stop.is_set
             )
-        except GameContentImportCancelled:
+            if catalog is None:
+                return
+            # A new snapshot can retire this catalog while the index is queried.
+            # Publish the request under the same lock as retain_catalogs().
+            with app.navigation.lock:
+                if (
+                    app.live_reader is not reader
+                    or app.dialogue_matcher is not matcher
+                    or app.prepared_audio.snapshot is not snapshot
+                    or reader.stop_event is not stop
+                    or stop.is_set()
+                    or not reader.is_running
+                ):
+                    return
+                app.reading_content.request_originals(
+                    catalog, line.chapter, stop, app.status_handler
+                )
+        except GameContentImportCancelled, StoryMatchingCancelled:
             return
         except Exception as error:
             app.error_handler(error)
