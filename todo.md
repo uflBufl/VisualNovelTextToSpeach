@@ -18,10 +18,6 @@
   Faerie Trove II (`4062008`, turns 1-3), verify Bozzetto, one narrator turn
   and Coppélia. Alternatively, check Bozzetto, the narrator and Angelica in
   The Faerie Trove I (`4062002`, turns 4-6). Leave choices to the player.
-- [ ] Check the flowerpot banner in Bkornblume 6, Nebelmonat, on a save with
-  `Water` in chapter 2 and `Dry the flowers` in chapter 4. Start Reading before
-  `302006077`. When the player selects `Leave it be`, verify one silent advance
-  from `302006092` and playback of `302006085` with the ending left open.
 - [ ] Automate WGC regression tests with a synthetic window. Compare static
   and changing frames at 0 and 250 ms intervals and verify recovery after
   resize and simulated scale changes. Use saved recordings to check frame
