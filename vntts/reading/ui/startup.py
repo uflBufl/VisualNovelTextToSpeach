@@ -15,6 +15,7 @@ from vntts.capture.window import (
     WindowMinimizedError,
     WindowNotFoundError,
 )
+from vntts.reading.content.snapshot import matches_title, name_key
 from vntts.reading.ui.preparation import reading_pack_identity
 from vntts.settings import (
     AppSettings,
@@ -57,33 +58,52 @@ class ReadingStartupController(QObject):
         self.retry_settings: AppSettings | None = None
         self._retry_start: ReadingStart | None = None
         self.window_hint: str | None = None
-        self._superseded_catalogs: dict[Path, str] = {}
+        self._pending_catalogs: dict[Path, tuple[str, str | None]] = {}
 
     def catalog_imported(self, content: GameContent) -> None:
         # Stories can publish while Reading is live. Keep the current matcher
         # and queued speech until the next request, even if Stories closes.
         path = content.story_index
-        self._superseded_catalogs.pop(path, None)
+        self._pending_catalogs.pop(path, None)
         snapshot = self.tray.controller.prepared_audio.snapshot
         if snapshot is None:
             return
-        for catalog in snapshot.catalogs:
-            if catalog.story_index == path:
-                digest = catalog.revision.source_sha256
-                if digest != content.story_index_sha256:
-                    self._superseded_catalogs[path] = digest
-                return
+        previous = next(
+            (
+                row.revision.source_sha256
+                for row in snapshot.catalogs
+                if row.story_index == path
+            ),
+            None,
+        )
+        if previous != content.story_index_sha256:
+            self._pending_catalogs[path] = content.game, previous
 
     def catalog_changed(self) -> bool:
-        """Only a replacement in the loaded game's scope requires setup."""
-        if not self._superseded_catalogs:
+        """Only refresh the selected game, including its first installation."""
+        if not self._pending_catalogs:
             return False
-        snapshot = self.tray.controller.prepared_audio.snapshot
-        return snapshot is not None and any(
-            self._superseded_catalogs.get(catalog.story_index)
-            == catalog.revision.source_sha256
-            for catalog in snapshot.catalogs
-        )
+        controller = self.tray.controller
+        snapshot = controller.prepared_audio.snapshot
+        if snapshot is None:
+            return False
+        settings = controller.settings
+        loaded = {
+            row.story_index: row.revision.source_sha256 for row in snapshot.catalogs
+        }
+        for path, (game, previous) in tuple(self._pending_catalogs.items()):
+            if loaded.get(path) != previous:
+                # Another settings apply or discovery pass already admitted it.
+                del self._pending_catalogs[path]
+                continue
+            # With no catalog yet, only automatic discovery can bind by title.
+            if previous is not None or (
+                not settings.story_index
+                and not settings.game_pack
+                and matches_title(game, name_key(settings.game_window_title or ""))
+            ):
+                return True
+        return False
 
     def clear_retry(self) -> None:
         self.retry_settings = None

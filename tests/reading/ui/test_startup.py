@@ -35,14 +35,38 @@ class ReadingStartupTest(ReadingTrayTestCase):
         tray.set_ready(True)
         return tray, controller, panel
 
+    def test_first_import_respects_title_and_explicit_sources(self):
+        tray, controller, _panel = self._window_tray()
+        controller.prepared_audio.snapshot = discover_prepared_audio(
+            catalog_root=self.root / "game-content"
+        )
+        imported = inspect_story_index(write_story_index(self.root / "imported"))
+        cases = (
+            {"game_window_title": "Another game"},
+            {"game_window_title": "Reverse: 1999", "game_pack": "other.pack"},
+            {"game_window_title": "Reverse: 1999", "story_index": "other.jsonl"},
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                controller.settings = tray.settings.updated(**overrides)
+                tray.reading_startup.catalog_imported(imported)
+                self.assertFalse(tray.reading_startup.catalog_changed())
+
+    def test_hotkey_admits_first_matching_catalog_before_start(self):
+        self._check_catalog_import(previously_installed=False)
+
     def test_hotkey_reads_replaced_catalog_only_after_the_current_run(self):
+        self._check_catalog_import(previously_installed=True)
+
+    def _check_catalog_import(self, *, previously_installed):
         root = self.root / "game-content" / "reverse1999" / "reverse1999"
-        path = write_story_index(root)
+        path = write_story_index(root) if previously_installed else None
         settings = AppSettings(
             onboarding_completed=True,
-            capture_mode="screen",
+            capture_mode="window",
+            game_window_title="Reverse: 1999 - client",
             discover_text_layouts=False,
-            story_index=str(path),
+            story_index=str(path) if path else None,
             audio_source_policy="prefer-game-audio",
         )
         tray = TrayApplication(
@@ -63,6 +87,9 @@ class ReadingStartupTest(ReadingTrayTestCase):
         controller.speech_backend = Mock()
         controller.prepared_audio.refresh(force=True)
         tray.set_ready(True)
+        self.assertEqual(
+            bool(controller.prepared_audio.snapshot.catalogs), previously_installed
+        )
         matcher = controller.dialogue_matcher
         backend = controller.speech_backend
         pool = self._queue_reading(tray)
@@ -76,6 +103,8 @@ class ReadingStartupTest(ReadingTrayTestCase):
 
         controller.live_reader.is_running = False
         with (
+            patch.object(controller, "check_reading_window"),
+            patch.object(tray.model_setup, "is_ready_for_use", return_value=True),
             patch.object(tray, "schedule_hotkeys"),
             patch.object(tray.live_scope, "start", return_value=True) as start,
         ):
