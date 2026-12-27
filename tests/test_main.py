@@ -3495,6 +3495,7 @@ class MainTest(unittest.TestCase):
         )
 
         self.assertFalse(controller.dialogues.observe("Rhiannon", "Canonical words."))
+        self.assertIsNone(matcher.current_match)
         self.assertEqual(
             controller.navigation.cursor.state,
             StoryCursorState.DESYNCHRONIZED,

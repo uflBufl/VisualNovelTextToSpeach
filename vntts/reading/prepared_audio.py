@@ -286,7 +286,6 @@ class PreparedAudioSession:
                 request.transfer_position(matcher, selection.snapshot)
             app.dialogue_matcher = matcher
             if isinstance(backend, GeneratedAudioFallbackBackend):
-                backend.generated_reservations.clear()
                 backend.library = (
                     selection.library
                     if selection is not None

@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from tests import test_controller_transition_observation as transitions
 from tests.reading.test_live import AutoAdvanceFakeFrameHarness
 from vntts.controller import AppController
+from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.settings import AppSettings
 
 
@@ -108,6 +109,117 @@ class DialogueRoutingTests(unittest.TestCase):
         (chunk,) = app.live_reader.speech.accepted.values()
         self.assertEqual((chunk.character, chunk.text), ("Ada", early.text))
         self.assertTrue(chunk.one_shot)
+
+    def test_exact_chapter_reanchor_is_selected_before_the_status_callback(self):
+        for mode in ("audio-manual", "shadow"):
+            with self.subTest(mode=mode):
+                app, lines = (
+                    transitions.ControllerTransitionObservationTest().controller()
+                )
+                app.settings = app.settings.updated(live_sequence_mode=mode)
+                app.dialog_handler = Mock()
+                app.navigation.cursor.anchor_event("event-1")
+                app.dialogue_matcher.select_line(lines[0])
+                reported = []
+                app.sequence_status_handler = lambda status: reported.append(
+                    (status.line_id, app.dialogue_matcher.current_match.sequence)
+                )
+                target = lines[-1]
+                self.assertTrue(app.dialogues.observe(target.speaker, target.text))
+                self.assertEqual(reported, [(target.line_id, target.sequence)])
+
+    def test_sequence_notifications_cannot_adopt_a_new_observation_owner(self):
+        for callback, change, mode in (
+            ("pipeline", "stop", "audio-auto"),
+            ("status", "matcher", "audio-auto"),
+            ("status", "reload", "audio-manual"),
+            ("pipeline", "stop", "shadow"),
+            ("miss", "stop", "shadow"),
+        ):
+            with self.subTest(callback=callback, change=change, mode=mode):
+                app, lines = (
+                    transitions.ControllerTransitionObservationTest().controller()
+                )
+                app.settings = app.settings.updated(live_sequence_mode=mode)
+                app.dialog_handler = Mock()
+                app.status_handler = Mock()
+                nav = app.navigation
+                replacement = DialogueMatcher(lines)
+                previous = []
+                app.sequence_status_handler = Mock()
+
+                def change_owner(*args, **kwargs):
+                    if change == "stop":
+                        nav.stop_session()
+                    elif change == "matcher":
+                        app.dialogue_matcher = replacement
+                    else:
+                        # Reinstall the same event with an identical visible snapshot.
+                        position = nav.cursor.snapshot()
+                        previous.append(position)
+                        app.sequence_status_handler = Mock()
+                        nav.load_plan()
+                        nav.cursor.anchor_event(
+                            position.current_event_id, position.reason
+                        )
+
+                changed = Mock(side_effect=change_owner)
+                if callback == "status":
+                    app.sequence_status_handler = changed
+                else:
+                    app.pipeline_event_handler = changed
+                text = "Unknown dialogue." if callback == "miss" else lines[0].text
+                self.assertFalse(app.dialogues.observe(lines[0].speaker, text))
+                changed.assert_called_once()
+                if change == "reload":
+                    self.assertEqual(previous, [nav.cursor.snapshot()])
+                if callback != "status":
+                    app.sequence_status_handler.assert_not_called()
+                self.assertIsNone(replacement.current_match)
+                app.voice_warmup.observe.assert_not_called()
+                app.dialog_handler.assert_not_called()
+
+    def test_prefix_report_can_revoke_dispatch_before_a_complete_match(self):
+        app, lines, harness = (
+            transitions.ControllerTransitionObservationTest().expected_prefix_harness()
+        )
+        nav = app.navigation
+        origin = nav.cursor.snapshot()
+        app.dialog_handler = Mock()
+        app.sequence_status_handler = Mock()
+        harness.reader.advance.confirm_pending = Mock()
+
+        def revoke(event, *_args, **_kwargs):
+            if event == "sequence-prefix-gate":
+                nav.revoke_dispatch()
+
+        app.pipeline_event_handler = revoke
+        self.assertFalse(app.dialogues.observe(lines[1].speaker, lines[1].text))
+        self.assertIsNone(nav.prefix_dispatch_lease)
+        self.assertEqual(nav.cursor.snapshot(), origin)
+        harness.reader.advance.confirm_pending.assert_not_called()
+        app.sequence_status_handler.assert_not_called()
+        app.dialog_handler.assert_not_called()
+
+    def test_advance_confirmation_can_stop_delivery_before_status_publication(self):
+        app, lines, harness = (
+            transitions.ControllerTransitionObservationTest().expected_prefix_harness()
+        )
+        harness.reader.advance.confirm_pending = Mock(
+            side_effect=app.navigation.stop_session
+        )
+        app.dialog_handler = Mock()
+        app.sequence_status_handler = Mock()
+        app.pipeline_event_handler = Mock()
+        self.assertFalse(app.dialogues.observe(lines[1].speaker, lines[1].text))
+        harness.reader.advance.confirm_pending.assert_called_once()
+        self.assertNotIn(
+            "sequence-audio-auto",
+            [call.args[0] for call in app.pipeline_event_handler.call_args_list],
+        )
+        app.sequence_status_handler.assert_not_called()
+        app.dialog_handler.assert_not_called()
+        app.voice_warmup.observe.assert_not_called()
 
     def test_cancellation_inside_matching_cannot_publish_the_private_match(self):
         for stage in ("name", "story"):

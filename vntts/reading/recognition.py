@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from vntts.dialog_capture import (
     CapturedDialogFrame,
@@ -20,6 +20,7 @@ from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.dialogue import (
     EXACT_STORY_MATCHES,
     ChapterDialogue,
+    ChapterMatch,
     StoryMatchingCancelled,
     StoryObservationMatch,
 )
@@ -43,16 +44,41 @@ if TYPE_CHECKING:
     from vntts.caption_layout import StoryMatcher
     from vntts.controller import AppController
     from vntts.reading.scene import SceneRequest
+    from vntts.reading.sequence.cursor import StoryCursorSnapshot
+
+
+class _SessionIdentity(NamedTuple):
+    source: tuple[object, ...]
+    selection: ChapterMatch | None = None
+    position: tuple[str | None, int, StoryCursorState] | None = None
 
 
 @dataclass
 class StoryObservationLease:
-    owner: tuple[object, ...]
+    owner: tuple[_SessionIdentity, int]
     stale: bool = False
     request_cancelled: Callable[[], bool] | None = None
     source_only: bool = False
     # Startup OCR and the initial story lookup share a private match until Start.
     staged_matcher: DialogueMatcher | None = None
+    # Early speech must still belong to the catalog that reserved its audio.
+    prefix_reservations: object | None = None
+
+    def advance(
+        self,
+        selection: ChapterMatch | None,
+        snapshot: StoryCursorSnapshot | None = None,
+    ) -> None:
+        """Only adopt the selection and cursor movement made by this observation."""
+        if self.source_only:
+            return
+        session, matcher_id = self.owner
+        position = (
+            session.position
+            if snapshot is None
+            else (snapshot.current_event_id, snapshot.occurrence_id, snapshot.state)
+        )
+        self.owner = _SessionIdentity(session.source, selection, position), matcher_id
 
 
 class StoryRecognition:
@@ -66,18 +92,14 @@ class StoryRecognition:
     def invalidate(self) -> None:
         self.serial += 1
 
-    def _session_identity(self) -> tuple[object, ...]:
+    def _session_identity(self) -> _SessionIdentity:
         app = self._app
         cursor, reader = app.navigation.cursor, app.live_reader
-        return (
+        source = (
             recognition_source(app.settings, app.capture_target),
             id(app.correction_dictionary),
-            app.dialogue_matcher.current_match,
             id(app.navigation.plan),
             id(cursor),
-            None if cursor is None else cursor.current_event_id,
-            None if cursor is None else cursor.occurrence_id,
-            None if cursor is None else cursor.state,
             self.serial,
             app.live_reader_session_id,
             id(reader),
@@ -89,12 +111,20 @@ class StoryRecognition:
             else None,
             app.shutdown_requested.is_set(),
         )
+        position = (
+            None
+            if cursor is None
+            else (cursor.current_event_id, cursor.occurrence_id, cursor.state)
+        )
+        return _SessionIdentity(source, app.dialogue_matcher.current_match, position)
 
-    def observation_owner(self, *, source_only: bool = False) -> tuple[object, ...]:
+    def observation_owner(
+        self, *, source_only: bool = False
+    ) -> tuple[_SessionIdentity, int]:
         """Poll without blocking OCR. Only authorize publication under the navigation lock."""
         app = self._app
         identity = (
-            recognition_source(app.settings, app.capture_target)
+            _SessionIdentity(recognition_source(app.settings, app.capture_target))
             if source_only
             else self._session_identity()
         )
@@ -103,6 +133,13 @@ class StoryRecognition:
     def observation_cancelled(self, lease: StoryObservationLease) -> bool:
         # A match can legitimately advance its own lease. Poll its current owner
         # without taking the navigation lock while holding the OCR request lock.
+        if lease.prefix_reservations is not None:
+            backend = self._app.speech_backend
+            if (
+                not isinstance(backend, GeneratedAudioFallbackBackend)
+                or backend.generated_reservations is not lease.prefix_reservations
+            ):
+                return True
         return (
             self._app.shutdown_requested.is_set()
             or lease.stale
@@ -363,7 +400,6 @@ class StoryRecognition:
             if confirmation is None:
                 return StoryOCRResolution(result, "ocr-uncertain")
             backend = app.speech_backend
-            cursor = app.navigation.cursor
             query = StoryMatch(
                 matcher=self.snapshot_locked(lease.request_cancelled)
                 if staged is None
@@ -377,12 +413,7 @@ class StoryRecognition:
                 else None,
                 automatic=app.prepared_audio.active,
                 has_plan=app.navigation.plan is not None,
-                line_ids=self._candidate_ids_locked(),
-                matching_chapter=(
-                    lambda ids: app.navigation.transitions.matching_chapter(lease, ids)
-                )
-                if cursor is not None and cursor.current_event is not None
-                else None,
+                sequence=app.navigation.candidates_locked(),
                 fully_observed_line_id=self.fully_observed_line_id(),
                 transition=transition.kind,
                 confirmation=confirmation,
@@ -395,6 +426,12 @@ class StoryRecognition:
                 allow_prefix_speaker=allow_prefix_speaker,
                 frame=frame,
             )
+            if resolution.line is not None and query.automatic:
+                # Resolving the index entry can cross a frame change. Keep that
+                # lookup and its selection private until the ownership check.
+                if query.cancelled():
+                    raise StoryMatchingCancelled
+                query.matcher.select_line_id(resolution.line.line_id)
         except StoryMatchingCancelled, OCRPreviewCancelled:
             lease.stale = True
             return StoryOCRResolution(result, "stale-observation")
@@ -403,11 +440,11 @@ class StoryRecognition:
                 return StoryOCRResolution(result, "stale-observation")
             if resolution.diagnostics is not None:
                 matcher.last_resolution_diagnostics = resolution.diagnostics
-            if resolution.line is not None and query.automatic:
-                matcher.select_line_id(resolution.line.line_id)
             if staged is not None:
                 return resolution
-            lease.owner = self.observation_owner()
+            if resolution.line is not None and query.automatic:
+                matcher.current_match = query.matcher.current_match
+                lease.advance(matcher.current_match)
         if resolution.line is not None:
             app.audio_routing.request_original(resolution.line)
         return resolution
@@ -434,33 +471,6 @@ class StoryRecognition:
             else ""
         )
         return speaker, confidence
-
-    def _candidate_ids_locked(self) -> tuple[str, ...] | None:
-        app = self._app
-        plan, cursor = app.navigation.plan, app.navigation.cursor
-        matcher = app.dialogue_matcher
-        settings = app.settings
-        if plan is not None and settings.live_sequence_mode != "off":
-            events = (
-                (cursor.current_event, *cursor.bounded_visible_successors())
-                if cursor is not None
-                and cursor.current_event is not None
-                and cursor.state
-                not in {StoryCursorState.UNSYNCHRONIZED, StoryCursorState.ANCHORING}
-                else tuple(plan.events.values())
-            )
-            return tuple(
-                event.line_id
-                for event in events
-                if event is not None and event.is_speech and event.line_id is not None
-            )
-        if matcher.current_match is None:
-            return None
-        return tuple(
-            row.line_id
-            for row in matcher.chapter_rows(matcher.current_match.chapter)
-            if row.line_id
-        )
 
     def _confirmation_locked(
         self,
@@ -619,7 +629,7 @@ class StoryRecognition:
         matcher: DialogueMatcher,
         line_ids: Sequence[str] | None,
         prefer_synthesis: bool,
-    ) -> tuple[ChapterDialogue | None, object]:
+    ) -> tuple[ChapterDialogue | None, str]:
         """Resolve one complete startup line inside the configured sequence."""
         match = matcher.resolve_observation_among(
             character,
@@ -631,15 +641,8 @@ class StoryRecognition:
         return match.line, match.method
 
     def initial_line_ids_locked(self) -> tuple[str, ...] | None:
-        app = self._app
-        plan = app.navigation.plan
-        if plan is None or app.settings.live_sequence_mode == "off":
-            return None
-        return tuple(
-            event.line_id
-            for event in plan.events.values()
-            if event.is_speech and event.line_id is not None
-        )
+        index = self._app.navigation.line_index_locked()
+        return None if index is None else index.initial_ids
 
     def resolve_early_dialogue(
         self, character: str, text: str, *, stable: bool = False
@@ -685,7 +688,6 @@ class StoryRecognition:
             if lease.stale:
                 return original
             if app.navigation.transitions.expected_prefix_line_locked() is not None:
-                lease.owner = self.observation_owner()
                 return original
             owner_matcher = app.dialogue_matcher
             matcher = self.snapshot_locked(lease.request_cancelled)
@@ -701,7 +703,7 @@ class StoryRecognition:
             owner_matcher.last_resolution_diagnostics = (
                 matcher.last_resolution_diagnostics
             )
-            lease.owner = self.observation_owner()
+            lease.advance(matcher.current_match)
         return canonical
 
     def canonical_from_story(

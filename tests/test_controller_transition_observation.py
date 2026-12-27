@@ -514,18 +514,22 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 controller.navigation.cursor.anchor_event("event-1")
                 controller.navigation.advance.input = Mock()
                 controller.navigation.playback.schedule_prefetch = Mock()
+                nav = controller.navigation
+                with nav.lock:
+                    candidates = nav.candidates_locked()
+                store = controller.dialogue_matcher.store
                 with patch.object(
-                    controller.dialogue_matcher,
-                    "line_for_id",
-                    wraps=controller.dialogue_matcher.line_for_id,
+                    store, "line_for_id", wraps=store.line_for_id
                 ) as lookup:
-                    expected_ids = (
-                        controller.navigation.transitions._chapter_line_ids_locked()
+                    hit = {lines[1].line_id}
+                    expected_ids = candidates.matching_chapter(hit, lambda: False)
+                    self.assertIn(lines[1].line_id, expected_ids)
+                    self.assertEqual(
+                        lines[2].line_id in expected_ids, control != "automatic"
                     )
                     lookup.reset_mock()
                     self.assertEqual(
-                        controller.navigation.transitions._chapter_line_ids_locked(),
-                        expected_ids,
+                        candidates.matching_chapter(hit, lambda: False), expected_ids
                     )
                     lookup.assert_not_called()
 
@@ -1149,15 +1153,30 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertFalse(controller.navigation.advance.dispatch())
         controller.navigation.advance.input.assert_not_called()
 
-    def test_bounded_prefix_cannot_bypass_revoked_dispatch_lease(self):
-        controller, _, _ = self.expected_prefix_harness(
-            ("Good morning.", "The door was open! We saw it.", "Goodbye.")
-        )
-        origin = controller.navigation.cursor.snapshot()
-        controller.navigation.prefix_dispatch_lease = None
-        self.assertFalse(controller.dialogues.observe("Ada", "The door was open! We"))
-        controller.audio_routing.reserve_prefix.assert_not_called()
-        self.assertEqual(controller.navigation.cursor.snapshot(), origin)
+    def test_rejected_prefix_keeps_both_the_cursor_and_the_selected_line(self):
+        for reason in ("dispatch-revoked", "audio-unavailable"):
+            with self.subTest(reason=reason):
+                controller, lines, _ = self.expected_prefix_harness(
+                    ("Good morning.", "The door was open! We saw it.", "Goodbye.")
+                )
+                matcher = controller.dialogue_matcher
+                matcher.select_line(lines[0])
+                previous = matcher.current_match
+                origin = controller.navigation.cursor.snapshot()
+                reserve = controller.audio_routing.reserve_prefix
+                if reason == "dispatch-revoked":
+                    controller.navigation.revoke_dispatch()
+                else:
+                    reserve.return_value = False
+                self.assertFalse(
+                    controller.dialogues.observe("Ada", "The door was open! We")
+                )
+                if reason == "dispatch-revoked":
+                    reserve.assert_not_called()
+                else:
+                    reserve.assert_called_once_with(lines[1])
+                self.assertEqual(controller.navigation.cursor.snapshot(), origin)
+                self.assertEqual(matcher.current_match, previous)
 
     def test_blocked_audio_reservation_allows_stop_to_revoke_the_prefix(self):
         controller, _, _ = self.expected_prefix_harness(
@@ -1194,21 +1213,204 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertEqual(controller.navigation.cursor.snapshot(), origin)
         self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
 
-    def test_prefix_reservation_cannot_outlive_dispatch_lease(self):
-        controller, lines, _ = self.expected_prefix_harness(
-            ("Good morning.", "The door was open!", "Goodbye.")
+    def test_prefix_reservation_cannot_outlive_dispatch_or_frame_ownership(self):
+        for revoked, reserved in (
+            ("dispatch", True),
+            ("dispatch", False),
+            ("frame", True),
+        ):
+            with self.subTest(revoked=revoked, reserved=reserved):
+                controller, lines, harness = self.expected_prefix_harness(
+                    ("Good morning.", "The door was open!", "Goodbye.")
+                )
+                nav = controller.navigation
+                reader = harness.reader
+                origin = nav.cursor.snapshot()
+                dispatch = nav.prefix_dispatch_lease
+                matcher = controller.dialogue_matcher
+                matcher.select_line(lines[0])
+                previous_match = matcher.current_match
+                previous_diagnostics = matcher.last_resolution_diagnostics.copy()
+                controller.pipeline_event_handler = Mock()
+                controller.sequence_status_handler = Mock()
+                controller.dialog_handler = Mock()
+                reader.advance.confirm_pending = Mock()
+
+                def reserve_and_revoke(_line):
+                    if revoked == "dispatch":
+                        nav.revoke_dispatch()
+                    else:
+                        reader.invalidate_observation()
+                    return reserved
+
+                controller.audio_routing.reserve_prefix.side_effect = reserve_and_revoke
+                # Complete text could otherwise fall through to ordinary matching.
+                text = "The door" if reserved else lines[1].text
+                self.assertFalse(controller.dialogues.observe("Ada", text))
+                controller.audio_routing.reserve_prefix.assert_called_once_with(
+                    lines[1]
+                )
+                self.assertEqual(nav.cursor.snapshot(), origin)
+                if revoked == "frame":
+                    self.assertEqual(nav.prefix_dispatch_lease, dispatch)
+                self.assertIsNone(nav.prefix_confirmation_event_id)
+                self.assertIsNone(nav.last_prefix_gate)
+                self.assertEqual(matcher.current_match, previous_match)
+                self.assertEqual(
+                    matcher.last_resolution_diagnostics, previous_diagnostics
+                )
+                controller.pipeline_event_handler.assert_not_called()
+                controller.sequence_status_handler.assert_not_called()
+                controller.dialog_handler.assert_not_called()
+                controller.voice_warmup.observe.assert_not_called()
+                reader.advance.confirm_pending.assert_not_called()
+
+    def test_republishing_the_same_library_revokes_a_prepared_prefix(self):
+        app, _, _, current, _ = self.generated_transition_harness(
+            "Ada", "The room was quiet."
         )
-        origin = controller.navigation.cursor.snapshot()
+        backend, nav = app.speech_backend, app.navigation
+        origin = nav.cursor.snapshot()
+        key = current.line_id, current.text_sha256
+        app.dialog_handler = Mock()
+        app.sequence_status_handler = Mock()
 
-        def reserve_and_revoke(_line):
-            controller.navigation.prefix_dispatch_lease = None
-            return True
+        def publish(event, *_args, **kwargs):
+            if event == "sequence-prefix-gate":
+                self.assertEqual(kwargs["reason"], "owned-prefix-accepted")
+                self.assertIsNotNone(backend.generated_reservations.get(key))
+                backend.library = backend.library
 
-        controller.audio_routing.reserve_prefix.side_effect = reserve_and_revoke
-        self.assertFalse(controller.dialogues.observe("Ada", "The door"))
-        controller.audio_routing.reserve_prefix.assert_called_once_with(lines[1])
-        self.assertEqual(controller.navigation.cursor.snapshot(), origin)
-        self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
+        app.pipeline_event_handler = publish
+        self.assertFalse(app.dialogues.observe(current.speaker, "The door"))
+        self.assertEqual(nav.cursor.snapshot(), origin)
+        self.assertIsNone(nav.prefix_confirmation_event_id)
+        self.assertIsNone(backend.generated_reservations.get(key))
+        app.sequence_status_handler.assert_not_called()
+        app.dialog_handler.assert_not_called()
+
+        app.pipeline_event_handler = Mock()
+        self.assertTrue(app.dialogues.observe(current.speaker, "The door"))
+        self.assertEqual(nav.cursor.current_event_id, "event-2")
+        self.assertEqual(nav.prefix_confirmation_event_id, "event-2")
+        self.assertIsNotNone(backend.generated_reservations.get(key))
+
+    def test_frame_revoked_during_canonical_lookup_does_not_move_the_cursor(self):
+        app, lines = self.controller()
+        reader = self.reader_harness(app).reader
+        nav, matcher = app.navigation, app.dialogue_matcher
+        origin = nav.cursor.anchor_event("event-1")
+        matcher.select_line(lines[0])
+        selected = matcher.current_match
+        app.dialog_handler = Mock()
+        app.sequence_status_handler = Mock()
+        app.pipeline_event_handler = Mock()
+        with nav.lock:
+            index = nav.line_index_locked()
+        lookup = index.canonical_line
+
+        def revoke(event_id, **kwargs):
+            line = lookup(event_id, **kwargs)
+            if event_id == "event-2":
+                reader.invalidate_observation()
+            return line
+
+        with patch.object(index, "canonical_line", side_effect=revoke) as resolve:
+            self.assertFalse(app.dialogues.observe(lines[1].speaker, lines[1].text))
+            resolve.assert_any_call("event-2", observed_line_id=lines[1].line_id)
+        self.assertEqual(nav.cursor.snapshot(), origin)
+        self.assertEqual(matcher.current_match, selected)
+        app.pipeline_event_handler.assert_not_called()
+        app.sequence_status_handler.assert_not_called()
+        app.dialog_handler.assert_not_called()
+        self.assertTrue(app.dialogues.observe(lines[1].speaker, lines[1].text))
+        self.assertEqual(nav.cursor.current_event_id, "event-2")
+
+    def test_retired_ocr_selection_does_not_publish_context_or_diagnostics(self):
+        app, lines = self.controller()
+        reader = self.reader_harness(app).reader
+        app.prepared_audio = Mock(active=True)
+        app.audio_routing.request_original = Mock()
+        app.navigation.cursor.anchor_event("event-1")
+        matcher = app.dialogue_matcher
+        matcher.select_line(lines[0])
+        selected = matcher.current_match
+        matcher.last_resolution_diagnostics = {"owner": "original"}
+        choose = DialogueMatcher.select_line_id
+
+        def revoke(snapshot, line_id):
+            line = choose(snapshot, line_id)
+            reader.invalidate_observation()
+            return line
+
+        target = lines[1]
+        with patch.object(
+            DialogueMatcher, "select_line_id", autospec=True, side_effect=revoke
+        ) as select:
+            result = app.recognition.resolve_result(
+                OCRResult(target.speaker, target.text, 95, "test", 1)
+            )
+        select.assert_called_once_with(ANY, target.line_id)
+        self.assertEqual(result.match_result, "stale-observation")
+        self.assertEqual(matcher.current_match, selected)
+        self.assertEqual(matcher.last_resolution_diagnostics, {"owner": "original"})
+        app.audio_routing.request_original.assert_not_called()
+
+    def test_search_result_requires_current_plan_and_request(self):
+        resolve = DialogueMatcher.resolve_observation_among
+        for revoked in ("plan", "request"):
+            with self.subTest(revoked=revoked):
+                controller, lines = self.controller()
+                nav = controller.navigation
+                cursor = nav.cursor
+                origin = cursor.anchor_event("event-1")
+                matcher = controller.dialogue_matcher
+                matcher.select_line(lines[0])
+                previous_match = matcher.current_match
+                previous_diagnostics = matcher.last_resolution_diagnostics.copy()
+                controller.pipeline_event_handler = Mock()
+                controller.sequence_status_handler = Mock()
+                controller.dialog_handler = Mock()
+                cancelled = Event()
+                delivery = controller.dialogues.delivery(cancelled.is_set)
+
+                def resolve_and_revoke(snapshot, *args, **kwargs):
+                    result = resolve(snapshot, *args, **kwargs)
+                    self.assertEqual(result.line, lines[1])
+                    if revoked == "plan":
+                        replacement = replace(cursor.plan)
+                        controller.live_sequence_plan_factory.return_value = replacement
+                        self.assertTrue(nav.load_plan())
+                        self.assertIs(nav.plan, replacement)
+                        self.assertIsNot(nav.cursor, cursor)
+                        self.assertEqual(nav.cursor.anchor_event("event-1"), origin)
+                        controller.sequence_status_handler.reset_mock()
+                    else:
+                        cancelled.set()
+                    return result
+
+                with patch.object(
+                    DialogueMatcher,
+                    "resolve_observation_among",
+                    autospec=True,
+                    side_effect=resolve_and_revoke,
+                ) as search:
+                    self.assertFalse(
+                        controller.dialogues.observe(
+                            "Ada", lines[1].text, one_shot=delivery
+                        )
+                    )
+
+                search.assert_called()
+                self.assertEqual(nav.cursor.snapshot(), origin)
+                self.assertEqual(matcher.current_match, previous_match)
+                self.assertEqual(
+                    matcher.last_resolution_diagnostics, previous_diagnostics
+                )
+                controller.pipeline_event_handler.assert_not_called()
+                controller.sequence_status_handler.assert_not_called()
+                controller.dialog_handler.assert_not_called()
+                controller.voice_warmup.observe.assert_not_called()
 
     def test_single_letter_only_confirms_a_complete_dispatched_ellipsis(self):
         for text in ("I", "I.", "I..", "I...", "l...", "|..."):

@@ -1,8 +1,9 @@
 import unittest
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import Mock, patch
 
 from vntts_artifacts.story_index import write_story_index
@@ -11,6 +12,7 @@ from tests import test_controller_transition_observation as fixtures
 from vntts.ocr.result import OCRResult
 from vntts.reading.frames import FrameSnapshot
 from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.sequence.candidates import SequenceLineIndex
 from vntts.reading.sequence.recovery import find_indexed_line
 
 
@@ -153,13 +155,8 @@ class SequenceRecoveryTest(unittest.TestCase):
     def test_expected_line_bypasses_chapter_and_recovery_search(self):
         app, lines = self.fixture.controller()
         self.fixture.accept(app, lines[0])
-        transitions = app.navigation.transitions
         with (
-            patch.object(
-                transitions,
-                "_chapter_line_ids_locked",
-                wraps=transitions._chapter_line_ids_locked,
-            ) as chapter,
+            patch.object(SequenceLineIndex, "chapter_ids") as chapter,
             patch.object(
                 app.dialogue_matcher.store,
                 "exact_rows",
@@ -171,6 +168,41 @@ class SequenceRecoveryTest(unittest.TestCase):
             self.assertFalse(app.dialogues.observe("Ada", "An unknown observation."))
         chapter.assert_not_called()
         indexed.assert_called()
+
+    def test_candidate_scope_keeps_the_captured_window_and_deduplicates_a_loop(self):
+        app, lines = self.fixture.controller()
+        nav = app.navigation
+        events = nav.plan.events
+        events["event-2"] = replace(events["event-2"], successors=("event-1",))
+        with nav.lock:
+            nav.cursor.anchor_event("event-1")
+            scope = nav.candidates_locked()
+            nav.cursor.anchor_event("event-4")
+            next_scope = nav.candidates_locked()
+        self.assertEqual(scope.event_ids, ("event-1", "event-2"))
+        self.assertEqual(scope.line_ids, (lines[0].line_id, lines[1].line_id))
+        self.assertEqual(next_scope.line_ids, (lines[3].line_id, lines[4].line_id))
+
+    def test_replacing_the_catalog_reloads_episode_continuations_for_the_same_plan(
+        self,
+    ):
+        app, lines = self.fixture.controller()
+        nav = app.navigation
+        events = nav.plan.events
+        events["event-1"] = replace(
+            events["event-1"], control="terminal", successors=()
+        )
+        events["event-5"] = replace(events["event-5"], chapter="extra")
+        nav.cursor.anchor_event("event-1")
+        extra = replace(lines[-1], chapter="extra")
+        for opening in (None, "chapter", None):
+            app.dialogue_matcher = DialogueMatcher(
+                (*lines[:-1], replace(extra, episode_start_chapter=opening))
+            )
+            with nav.lock:
+                scope = nav.candidates_locked()
+            ids = scope.matching_chapter({extra.line_id}, lambda: False)
+            self.assertEqual(extra.line_id in ids, opening == "chapter")
 
     @staticmethod
     def indexed_line(matcher, plan, speaker, text):
@@ -261,6 +293,67 @@ class SequenceRecoveryTest(unittest.TestCase):
         self.assertIn(lines[1].line_id, loaded)
         self.assertNotIn(lines[-1].line_id, loaded)
 
+    def test_stop_during_continuation_lookup_releases_navigation_and_discards_the_match(
+        self,
+    ):
+        for route in ("dialogue", "ocr"):
+            with self.subTest(route=route):
+                app, lines = self.fixture.controller()
+                nav, matcher = app.navigation, app.dialogue_matcher
+                nav.plan.events["event-1"] = replace(
+                    nav.plan.events["event-1"], control="terminal", successors=()
+                )
+                # Only a lookup of continuation metadata needs this other chapter.
+                nav.plan.events["event-2"] = replace(
+                    nav.plan.events["event-2"], chapter="other"
+                )
+                origin = nav.cursor.anchor_event("event-1")
+                matcher.select_line(lines[0])
+                original = matcher.current_match
+                app.dialog_handler = Mock()
+                app.sequence_status_handler = Mock()
+                line = lines[-1]
+                started, release = Event(), Event()
+                lookup = matcher.store.line_for_id
+
+                def wait_for_lookup(line_id):
+                    if line_id == lines[1].line_id:
+                        started.set()
+                        release.wait(3)
+                    return lookup(line_id)
+
+                def resolve():
+                    if route == "ocr":
+                        return app.recognition.resolve_result(
+                            OCRResult(line.speaker, line.text, 95, "test", 1)
+                        ).match_result
+                    return app.dialogues.observe(line.speaker, line.text)
+
+                with (
+                    patch.object(
+                        matcher.store, "line_for_id", side_effect=wait_for_lookup
+                    ),
+                    ThreadPoolExecutor(max_workers=1) as workers,
+                ):
+                    result = workers.submit(resolve)
+                    try:
+                        self.assertTrue(started.wait(2))
+                        self.assertTrue(nav.lock.acquire(blocking=False))
+                        try:
+                            nav.stop_session()
+                        finally:
+                            nav.lock.release()
+                    finally:
+                        release.set()
+                    self.assertEqual(
+                        result.result(timeout=2),
+                        "stale-observation" if route == "ocr" else False,
+                    )
+                self.assertEqual(nav.cursor.snapshot(), origin)
+                self.assertEqual(matcher.current_match, original)
+                app.dialog_handler.assert_not_called()
+                app.sequence_status_handler.assert_not_called()
+
     def test_cancelled_index_lookup_cannot_load_a_chapter_or_publish_a_match(self):
         app, lines = self.fixture.controller()
         self.fixture.accept(app, lines[0])
@@ -277,7 +370,7 @@ class SequenceRecoveryTest(unittest.TestCase):
 
         with (
             patch.object(matcher.store, "exact_rows", side_effect=cancel_lookup),
-            patch.object(nav.transitions, "_chapter_line_ids_locked") as chapter,
+            patch.object(SequenceLineIndex, "chapter_ids") as chapter,
         ):
             result = app.recognition.resolve_result(
                 OCRResult("Ada", lines[-1].text, 95, "test", 1)

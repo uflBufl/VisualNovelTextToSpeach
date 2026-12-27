@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from time import monotonic
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from vntts.dialog import is_symbol_only_text
 from vntts.reading import dialogue_keys
@@ -22,8 +21,7 @@ from vntts.reading.sequence.cursor import (
     StoryCursorSnapshot,
     StoryCursorState,
 )
-from vntts.reading.sequence.recovery import find_indexed_line
-from vntts.reading.story_matching import resolve_complete_exact_line
+from vntts.reading.sequence.observation import ObservationResult, ObservationSearch
 from vntts.reading.transition import (
     ReadingTransition,
     TransitionKind,
@@ -34,6 +32,12 @@ from vntts.settings import is_live_sequence_audio_mode
 if TYPE_CHECKING:
     from vntts.controller import AppController
     from vntts.reading.sequence.navigation import ReadingNavigation
+
+
+class ObservedEvent(NamedTuple):
+    snapshot: StoryCursorSnapshot
+    line: ChapterDialogue | None
+    method: str
 
 
 def _silent_sequence_successor(
@@ -59,67 +63,6 @@ class SequenceTransitions:
     def __init__(self, nav: ReadingNavigation, app: AppController) -> None:
         self._nav = nav
         self._app = app
-
-    def matching_chapter(
-        self, lease: StoryObservationLease, indexed_ids: set[str]
-    ) -> tuple[str, ...]:
-        """Load the full chapter for competing prefixes only after a text hit."""
-        if not indexed_ids:
-            return ()
-        with self._nav.lock:
-            if self._app.recognition.lease_locked(lease).stale:
-                raise StoryMatchingCancelled
-            line_ids = self._chapter_line_ids_locked()
-        return () if indexed_ids.isdisjoint(line_ids) else line_ids
-
-    def _chapter_line_ids_locked(self) -> tuple[str, ...]:
-        app = self._app
-        cursor, plan = self._nav.cursor, self._nav.plan
-        current = None if cursor is None else cursor.current_event
-        if (
-            cursor is None
-            or current is None
-            or plan is None
-            or app.settings.live_sequence_mode == "off"
-        ):
-            return ()
-        chapter_line_ids = tuple(
-            event.line_id
-            for event in plan.events.values()
-            if event.is_speech and event.chapter == current.chapter and event.line_id
-        )
-        if (
-            current.control not in {"terminal", "manual"}
-            or cursor.state == StoryCursorState.PLAYING
-        ):
-            return chapter_line_ids
-        # A producer-declared continuation permits exact observation, never advance.
-        matcher = app.dialogue_matcher
-        owner = self._nav.continuation_owner
-        if owner is None or owner[0] is not plan or owner[1] is not matcher.store:
-            continuations: dict[str, list[str]] = {}
-            episode_starts: dict[str, str | None] = {}
-            for event in plan.events.values():
-                if not event.is_speech or not event.line_id:
-                    continue
-                if event.chapter not in episode_starts:
-                    line = matcher.line_for_id(event.line_id)
-                    episode_starts[event.chapter] = (
-                        line.episode_start_chapter
-                        if line is not None and line.chapter == event.chapter
-                        else None
-                    )
-                opening = episode_starts[event.chapter]
-                if opening is not None and opening != event.chapter:
-                    continuations.setdefault(opening, []).append(event.line_id)
-            self._nav.continuation_line_ids = {
-                chapter: tuple(line_ids) for chapter, line_ids in continuations.items()
-            }
-            self._nav.continuation_owner = (plan, matcher.store)
-        return (
-            *chapter_line_ids,
-            *self._nav.continuation_line_ids.get(current.chapter, ()),
-        )
 
     def reading_transition_locked(self, character: str, text: str) -> ReadingTransition:
         app = self._app
@@ -164,7 +107,7 @@ class SequenceTransitions:
 
     def route_dialogue(
         self, character: str, text: str, lease: StoryObservationLease
-    ) -> tuple[ChapterDialogue, object] | SilentDialogRoute | bool:
+    ) -> tuple[ChapterDialogue, str] | SilentDialogRoute | bool:
         """Accept plain dialogue or bind a sequence match to its indexed speech."""
         app, nav = self._app, self._nav
         observation = self.observe(character, text, lease=lease)
@@ -173,7 +116,7 @@ class SequenceTransitions:
                 return False
             cursor = nav.cursor
             if observation is not None and (
-                cursor is None or cursor.snapshot() != observation[0]
+                cursor is None or cursor.snapshot() != observation.snapshot
             ):
                 return False
             if not nav.audio_active():
@@ -190,21 +133,9 @@ class SequenceTransitions:
                     return False
                 app.dialog_handler(character or "Narrator", text)
                 return SilentDialogRoute(event.event_id)
-            if not event.is_speech:
+            if not event.is_speech or observed_line is None:
                 return False
-            line = nav.canonical_line_locked(
-                event.event_id,
-                observed_line_id=observed_line.line_id
-                if observed_line is not None
-                else None,
-            )
-            if line is None:
-                cursor.desynchronize("canonical-line-integrity-failed")
-                nav.status.publish()
-                return False
-            app.dialogue_matcher.select_line(line)
-            lease.owner = app.recognition.observation_owner()
-            return line, match_result
+            return observed_line, match_result
 
     def observe(
         self,
@@ -212,16 +143,15 @@ class SequenceTransitions:
         text: str,
         *,
         lease: StoryObservationLease | None = None,
-    ) -> tuple[StoryCursorSnapshot, ChapterDialogue | None, object] | None:
-        app = self._app
-        with self._nav.lock:
+    ) -> ObservedEvent | None:
+        app, nav = self._app, self._nav
+        with nav.lock:
             lease = app.recognition.lease_locked(lease)
-            if lease.stale:
-                return None
-            cursor, plan = self._nav.cursor, self._nav.plan
+            cursor = nav.cursor
             if (
-                cursor is None
-                or plan is None
+                lease.stale
+                or cursor is None
+                or nav.plan is None
                 or app.settings.live_sequence_mode == "off"
             ):
                 return None
@@ -233,234 +163,246 @@ class SequenceTransitions:
                 and cursor.can_auto_advance
                 and is_symbol_only_text(text)
             ):
-                return cursor.snapshot(), None, "expected-silent-symbols"
+                return ObservedEvent(cursor.snapshot(), None, "expected-silent-symbols")
             transition = self.reading_transition_locked(character, text)
             if transition.kind is TransitionKind.AMBIGUOUS:
                 return None
             if transition.kind is TransitionKind.CURRENT:
                 assert event is not None and transition.current is not None
-                self._confirm_prefix_locked(event, transition.current)
-                return cursor.snapshot(), transition.current, "expected-owned-exact"
-            owner_matcher = app.dialogue_matcher
-            previous_event_id = cursor.current_event_id
-            confirming_dispatch = cursor.state == StoryCursorState.WAITING_TRANSITION
-            initial = previous_event_id is None or cursor.state in {
-                StoryCursorState.UNSYNCHRONIZED,
-                StoryCursorState.ANCHORING,
-            }
-            candidate_events = () if initial else cursor.bounded_visible_successors()
-            silent_event = (
-                None
-                if initial
-                else _silent_sequence_successor(
+                # The current line was already read through canonical_line_locked.
+                if app.recognition.lease_locked(lease).stale:
+                    return None
+                app.dialogue_matcher.select_line(transition.current)
+                lease.advance(app.dialogue_matcher.current_match)
+                self._confirm_prefix_locked(event.event_id, transition.current)
+                if app.recognition.lease_locked(lease).stale:
+                    return None
+                return ObservedEvent(
+                    cursor.snapshot(), transition.current, "expected-owned-exact"
+                )
+
+            candidates = nav.candidates_locked()
+            assert candidates is not None
+            if candidates.current is not None:
+                silent = _silent_sequence_successor(
                     cursor, text, shadow=app.settings.live_sequence_mode == "shadow"
                 )
-            )
-            current = cursor.current_event
-            candidate_event_ids = tuple(
-                dict.fromkeys(
-                    (
-                        *(
-                            (current.event_id,)
-                            if current is not None and current.is_speech
-                            else ()
-                        ),
-                        *(event.event_id for event in candidate_events),
+                if silent is not None:
+                    if app.recognition.lease_locked(lease).stale:
+                        return None
+                    previous = cursor.snapshot()
+                    snapshot = cursor.anchor_event(
+                        silent.event_id, "visual-transition-confirmed"
                     )
-                )
+                    return self._publish_locked(
+                        lease,
+                        previous,
+                        ObservedEvent(snapshot, None, "expected-silent-symbols"),
+                    )
+            search = ObservationSearch(
+                recognition=app.recognition,
+                lease=lease,
+                matcher=app.recognition.snapshot_locked(lease.request_cancelled),
+                candidates=candidates,
+                audio=nav.audio_active(),
+                fully_observed_line_id=app.recognition.fully_observed_line_id(),
+                allow_recovery=app.live_reader is not None
+                and cursor.state != StoryCursorState.PLAYING,
             )
-            candidate_line_ids = (
-                app.recognition.initial_line_ids_locked()
-                if initial
-                else tuple(
-                    plan.events[event_id].line_id
-                    for event_id in candidate_event_ids
-                    if plan.events[event_id].line_id is not None
-                )
-            )
-            allow_recovery = (
-                app.live_reader is not None and cursor.state != StoryCursorState.PLAYING
-            )
-            fully_observed_line_id = app.recognition.fully_observed_line_id()
-            expected = transition.expected
-            matcher = app.recognition.snapshot_locked(lease.request_cancelled)
-            lease.owner = app.recognition.observation_owner()
+
         try:
-            observation_match = None
-            if initial:
-                line, match_result = app.recognition.resolve_initial_line(
-                    character,
-                    text,
-                    matcher=matcher,
-                    line_ids=candidate_line_ids,
-                    prefer_synthesis=False,
-                )
-            elif silent_event is not None:
-                line, match_result = None, "expected-silent-symbols"
-            else:
-                if expected is not None:
-                    with self._nav.lock:
-                        if app.recognition.lease_locked(lease).stale:
-                            return None
-                        eligible = (
-                            transition.supports_successor
-                            and self.expected_prefix_line_locked() == expected
-                        )
-                    # Reserving may decode a WAV or wait on catalog publication.
-                    # Stop and frame changes must still be able to revoke the lease.
-                    reserved = eligible and app.audio_routing.reserve_prefix(expected)
-                    with self._nav.lock:
-                        if app.recognition.lease_locked(lease).stale or (
-                            reserved and self.expected_prefix_line_locked() != expected
-                        ):
-                            lease.stale = True
-                            return None
-                        self._report_prefix_gate_locked(
-                            "owned-prefix-accepted"
-                            if reserved
-                            else "prefix-text-mismatch"
-                            if not transition.text_matches
-                            else "prefix-speaker-mismatch"
-                            if not transition.speaker_matches
-                            else "generated-reservation-failed",
-                            line_id=expected.line_id,
-                            normalized_text_characters=len(
-                                dialogue_keys.normalized(text)
-                            ),
-                            prefix_matches=transition.text_matches,
-                            speaker_matches=transition.speaker_matches,
-                            reservation_ready=reserved,
-                        )
-                    if reserved:
-                        complete = transition.kind is TransitionKind.SUCCESSOR_COMPLETE
-                        observation_match = StoryObservationMatch(
-                            expected,
-                            "expected-owned-exact"
-                            if complete
-                            else "expected-owned-prefix",
-                            complete=complete,
-                            prefix=not complete,
-                        )
-                if observation_match is None:
-                    observation_match = matcher.resolve_observation_among(
-                        character,
-                        text,
-                        candidate_line_ids,
-                        allow_prefix=True,
-                        recover_crop_noise=True,
-                        fully_observed_line_id=fully_observed_line_id,
-                    )
-                line, match_result = observation_match.line, observation_match.method
-            indexed_ids = (
-                matcher.indexed_line_ids(text)
-                if line is None and (observation_match is not None or allow_recovery)
-                else set()
-            )
-            chapter_line, chapter_match = None, str(match_result)
-            if observation_match is not None and (
-                chapter_line_ids := self.matching_chapter(lease, indexed_ids)
-            ):
-                chapter_line, chapter_match = resolve_complete_exact_line(
-                    matcher,
-                    character,
-                    text,
-                    chapter_line_ids,
-                    fully_observed_line_id=fully_observed_line_id,
-                )
-            recovery_line = (
-                find_indexed_line(matcher, plan, character, text, indexed_ids)
-                if indexed_ids and allow_recovery
-                else None
-            )
+            reserved = self._reserve_prefix(transition, text, lease)
+            result = search.resolve(character, text, reserved)
         except StoryMatchingCancelled:
             lease.stale = True
             return None
-        with self._nav.lock:
+
+        with nav.lock:
             if app.recognition.lease_locked(lease).stale:
                 return None
-            owner_matcher.current_match = matcher.current_match
-            owner_matcher.last_resolution_diagnostics = (
-                matcher.last_resolution_diagnostics
-            )
-            if initial:
-                snapshot = (
-                    None
-                    if line is None or line.line_id is None
-                    else cursor.observe_line(line.line_id)
-                )
-            elif silent_event is not None:
-                snapshot = cursor.anchor_event(
-                    silent_event.event_id, "visual-transition-confirmed"
-                )
-                candidate_events = (silent_event,)
-            else:
-                assert observation_match is not None
-                snapshot, line, match_result = self._apply_observation_locked(
-                    cursor,
-                    observation_match,
-                    candidate_event_ids,
-                    chapter_line,
-                    chapter_match,
-                )
-            if line is None and recovery_line is not None:
-                self._nav.recovery.remember_locked(
-                    recovery_line, previous_event_id, candidate_events
-                )
-            candidate_miss = self._report_candidate_miss_if_needed(
-                cursor,
-                line,
-                snapshot,
-                previous_event_id,
-                candidate_events,
-                match_result,
-            )
-            lease.owner = app.recognition.observation_owner()
-            if candidate_miss or snapshot is None:
-                return None
-            generation = (
-                app.live_reader.active_generation if app.live_reader is not None else 0
-            )
-            if (
-                confirming_dispatch
-                and snapshot.state != StoryCursorState.DESYNCHRONIZED
-                and snapshot.current_event_id != previous_event_id
-                and app.live_reader is not None
+            if transition.expected is not None and not self._owns_dispatch_locked(
+                transition.expected
             ):
-                app.live_reader.advance.confirm_pending()
-            app.pipeline_event_handler(
-                (
-                    "sequence-shadow"
-                    if app.settings.live_sequence_mode == "shadow"
-                    else f"sequence-{app.settings.live_sequence_mode}"
-                ),
-                generation,
-                monotonic(),
-                state=snapshot.state.value,
-                previous_event_id=previous_event_id,
-                event_id=snapshot.current_event_id,
-                line_id=None if line is None else snapshot.current_line_id,
-                next_event_count=len(snapshot.expected_successor_ids),
-                reason=snapshot.reason,
-                match_result=match_result,
+                lease.stale = True
+                return None
+            return self._commit_locked(cursor, search, result)
+
+    def _owns_dispatch_locked(self, expected: ChapterDialogue) -> bool:
+        successor = self.dispatched_successor_locked()
+        return successor is not None and successor.line_id == expected.line_id
+
+    def _reserve_prefix(
+        self, transition: ReadingTransition, text: str, lease: StoryObservationLease
+    ) -> StoryObservationMatch | None:
+        expected = transition.expected
+        if expected is None:
+            return None
+        app, nav = self._app, self._nav
+        # The dispatch can be withdrawn while the audio catalog is preparing a WAV.
+        # A failed reservation can only fall back to matching on the original dispatch.
+        reserved = False
+        if transition.supports_successor:
+            with nav.lock:
+                if (
+                    app.recognition.lease_locked(lease).stale
+                    or self.expected_prefix_line_locked() != expected
+                ):
+                    raise StoryMatchingCancelled
+                backend = app.speech_backend
+                if isinstance(backend, GeneratedAudioFallbackBackend):
+                    lease.prefix_reservations = backend.generated_reservations
+            reserved = app.audio_routing.reserve_prefix(expected)
+        with nav.lock:
+            if (
+                app.recognition.lease_locked(lease).stale
+                or not self._owns_dispatch_locked(expected)
+                or (reserved and self.expected_prefix_line_locked() != expected)
+            ):
+                raise StoryMatchingCancelled
+            self._report_prefix_gate_locked(
+                "owned-prefix-accepted"
+                if reserved
+                else "prefix-text-mismatch"
+                if not transition.text_matches
+                else "prefix-speaker-mismatch"
+                if not transition.speaker_matches
+                else "generated-reservation-failed",
+                line_id=expected.line_id,
+                normalized_text_characters=len(dialogue_keys.normalized(text)),
+                prefix_matches=transition.text_matches,
+                speaker_matches=transition.speaker_matches,
+                reservation_ready=reserved,
             )
-            self._nav.status.publish()
-            lease.owner = app.recognition.observation_owner()
-            return snapshot, line, match_result
+        if not reserved:
+            return None
+        complete = transition.kind is TransitionKind.SUCCESSOR_COMPLETE
+        return StoryObservationMatch(
+            expected,
+            "expected-owned-exact" if complete else "expected-owned-prefix",
+            complete=complete,
+            prefix=not complete,
+        )
+
+    def _commit_locked(
+        self,
+        cursor: SequenceCursor,
+        search: ObservationSearch,
+        result: ObservationResult,
+    ) -> ObservedEvent | None:
+        """Only the live owner may publish the private match or change the cursor."""
+        app, nav = self._app, self._nav
+        previous = cursor.snapshot()
+        app.dialogue_matcher.last_resolution_diagnostics = (
+            search.matcher.last_resolution_diagnostics
+        )
+        scope = search.candidates
+        match = result.match
+        if scope.current is None:
+            line = match.line
+            snapshot = (
+                None
+                if line is None or line.line_id is None
+                else cursor.observe_line(line.line_id)
+            )
+        else:
+            snapshot, match = self._apply_observation_locked(
+                cursor, result, scope.event_ids
+            )
+        if snapshot is None:
+            if result.indexed is not None:
+                nav.recovery.remember_locked(
+                    result.indexed, previous.current_event_id, scope.successors
+                )
+            if not app.recognition.lease_locked(search.lease).stale:
+                self._report_miss_locked(search, previous, match.method)
+            return None
+
+        # A private matcher can suggest a prefix the cursor refused. Only select
+        # an accepted line, and bind speech to the checked index before notifying.
+        line = match.line
+        if line is not None and snapshot.state != StoryCursorState.DESYNCHRONIZED:
+            if search.audio:
+                line = result.canonical
+                if line is None or line.line_id != snapshot.current_line_id:
+                    cursor.desynchronize("canonical-line-integrity-failed")
+                    nav.status.publish()
+                    return None
+            app.dialogue_matcher.select_line(line)
+        return self._publish_locked(
+            search.lease,
+            previous,
+            ObservedEvent(snapshot, line, match.method),
+            complete=match.complete,
+        )
+
+    def _publish_locked(
+        self,
+        lease: StoryObservationLease,
+        previous: StoryCursorSnapshot,
+        observed: ObservedEvent,
+        *,
+        complete: bool = False,
+    ) -> ObservedEvent | None:
+        app, nav = self._app, self._nav
+        snapshot, line, method = observed
+        # Only our own cursor change can advance the lease. A synchronous callback
+        # may stop reading or start another observation, even at the same event.
+        lease.advance(app.dialogue_matcher.current_match, snapshot)
+        if app.recognition.lease_locked(lease).stale:
+            return None
+        reader = app.live_reader
+        if (
+            app.settings.live_sequence_mode == "audio-auto"
+            and snapshot.state != StoryCursorState.DESYNCHRONIZED
+            and complete
+            and line is not None
+            and snapshot.current_event_id is not None
+            and snapshot.current_event_id == nav.prefix_confirmation_event_id
+        ):
+            self._confirm_prefix_locked(snapshot.current_event_id, line)
+            if app.recognition.lease_locked(lease).stale:
+                return None
+        if (
+            previous.state == StoryCursorState.WAITING_TRANSITION
+            and snapshot.state != StoryCursorState.DESYNCHRONIZED
+            and snapshot.current_event_id != previous.current_event_id
+            and reader is not None
+        ):
+            reader.advance.confirm_pending()
+            if app.recognition.lease_locked(lease).stale:
+                return None
+        app.pipeline_event_handler(
+            f"sequence-{app.settings.live_sequence_mode}",
+            reader.active_generation if reader is not None else 0,
+            monotonic(),
+            state=snapshot.state.value,
+            previous_event_id=previous.current_event_id,
+            event_id=snapshot.current_event_id,
+            line_id=None if line is None else snapshot.current_line_id,
+            next_event_count=len(snapshot.expected_successor_ids),
+            reason=snapshot.reason,
+            match_result=method,
+        )
+        if app.recognition.lease_locked(lease).stale:
+            return None
+        nav.status.publish()
+        return None if app.recognition.lease_locked(lease).stale else observed
 
     def _apply_observation_locked(
         self,
         cursor: SequenceCursor,
-        observation_match: StoryObservationMatch,
+        result: ObservationResult,
         candidate_event_ids: tuple[str, ...],
-        chapter_line: ChapterDialogue | None,
-        chapter_match: str,
-    ) -> tuple[StoryCursorSnapshot | None, ChapterDialogue | None, object]:
-        line, match_result = observation_match.line, observation_match.method
+    ) -> tuple[StoryCursorSnapshot | None, StoryObservationMatch]:
+        match = result.match
+        chapter = result.chapter
+        chapter_line = None if chapter is None else chapter.line
         chapter_event = (
             None
             if chapter_line is None or chapter_line.line_id is None
             else cursor.plan.event_for_line(chapter_line.line_id)
         )
+        line = match.line
         resolved_event = (
             None
             if line is None or line.line_id is None
@@ -472,27 +414,21 @@ class SequenceTransitions:
             and observed_event.event_id != cursor.current_event_id
             and observed_event.event_id in self._nav.admissions
         ):
-            return None, None, "expected-previously-admitted-occurrence"
+            return None, StoryObservationMatch(
+                None, "expected-previously-admitted-occurrence"
+            )
         if (
-            chapter_event is not None
+            chapter is not None
+            and chapter_event is not None
             and chapter_event.event_id not in candidate_event_ids
         ):
-            return (
-                cursor.anchor_event(
-                    chapter_event.event_id, "observation-chapter-exact"
-                ),
-                chapter_line,
-                chapter_match,
-            )
-        line = self._apply_prefix_barrier_locked(
-            cursor, observation_match, resolved_event
-        )
-        snapshot = (
-            None
-            if line is None or line.line_id is None
-            else cursor.observe_bounded_line(line.line_id, candidate_event_ids)
-        )
-        return snapshot, line, match_result
+            return cursor.anchor_event(
+                chapter_event.event_id, "observation-chapter-exact"
+            ), chapter
+        line = self._apply_prefix_barrier_locked(cursor, match, resolved_event)
+        if line is None or line.line_id is None:
+            return None, match
+        return cursor.observe_bounded_line(line.line_id, candidate_event_ids), match
 
     def _apply_prefix_barrier_locked(
         self,
@@ -505,8 +441,6 @@ class SequenceTransitions:
         if app.settings.live_sequence_mode != "audio-auto" or line is None:
             return line
         if not observation_match.prefix:
-            if observation_match.complete and resolved_event is not None:
-                self._confirm_prefix_locked(resolved_event, line)
             return line
 
         if (
@@ -522,16 +456,12 @@ class SequenceTransitions:
             or self.dispatched_successor_locked() != resolved_event
         ):
             return None
-        self._nav.prefix_confirmation_event_id = (
-            None if resolved_event is None else resolved_event.event_id
-        )
+        self._nav.prefix_confirmation_event_id = resolved_event.event_id
         return line
 
-    def _confirm_prefix_locked(
-        self, event: LiveSequenceEvent, line: ChapterDialogue
-    ) -> None:
+    def _confirm_prefix_locked(self, event_id: str, line: ChapterDialogue) -> None:
         app = self._app
-        if self._nav.prefix_confirmation_event_id != event.event_id:
+        if self._nav.prefix_confirmation_event_id != event_id:
             return
         self._nav.prefix_confirmation_event_id = None
         reader = app.live_reader
@@ -655,35 +585,27 @@ class SequenceTransitions:
             )
         return line if reason == "owned-successor-eligible" else None
 
-    def _report_candidate_miss_if_needed(
-        self,
-        cursor: SequenceCursor,
-        line: ChapterDialogue | None,
-        snapshot: StoryCursorSnapshot | None,
-        previous_event_id: str | None,
-        candidate_events: Sequence[LiveSequenceEvent],
-        match_result: object,
-    ) -> bool:
+    def _report_miss_locked(
+        self, search: ObservationSearch, previous: StoryCursorSnapshot, method: str
+    ) -> None:
         app = self._app
-        if line is None and snapshot is not None:
-            return False
-        if line is not None and line.line_id is not None:
-            return False
         generation = app.live_reader.active_generation if app.live_reader else 0
-        diagnostics = dict(app.dialogue_matcher.last_resolution_diagnostics)
+        diagnostics = dict(search.matcher.last_resolution_diagnostics)
         diagnostics.pop("match_result", None)
         app.pipeline_event_handler(
             "sequence-candidate-miss",
             generation,
             monotonic(),
-            state=cursor.state.value,
-            event_id=previous_event_id,
-            candidate_event_ids=tuple(event.event_id for event in candidate_events),
-            match_result=match_result,
+            state=previous.state.value,
+            event_id=previous.current_event_id,
+            candidate_event_ids=tuple(
+                event.event_id for event in search.candidates.successors
+            ),
+            match_result=method,
             **diagnostics,
         )
-        self._nav.status.publish()
-        return True
+        if not app.recognition.lease_locked(search.lease).stale:
+            self._nav.status.publish()
 
     def stable_frame_owner(self) -> str | None:
         app = self._app

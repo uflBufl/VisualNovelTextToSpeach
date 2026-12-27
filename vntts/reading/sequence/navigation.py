@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-from hashlib import sha256
 from threading import Lock, RLock
 from typing import TYPE_CHECKING, TypeGuard
 from weakref import ReferenceType
 
 from vntts.reading.advance.dispatch import AdvanceDispatch
 from vntts.reading.dialogue import ChapterDialogue
+from vntts.reading.sequence.candidates import SequenceCandidates, SequenceLineIndex
 from vntts.reading.sequence.contracts import (
     SequenceCursor,
     SequenceEventLease,
@@ -53,8 +53,7 @@ class ReadingNavigation:
         self.last_prefix_gate: tuple[object, ...] | None = None
         self.prefix_dispatch_lease: SequenceEventLease | None = None
         self.prefix_confirmation_event_id: str | None = None
-        self.continuation_owner: tuple[object, object] | None = None
-        self.continuation_line_ids: dict[str, tuple[str, ...]] = {}
+        self._line_index: SequenceLineIndex | None = None
         self.status = SequenceStatusReporter(self, app)
         self.recovery = SequenceRecovery(self, app)
         self.transitions = SequenceTransitions(self, app)
@@ -64,6 +63,19 @@ class ReadingNavigation:
     def revoke_dispatch(self) -> None:
         with self.lock:
             self.prefix_dispatch_lease = None
+
+    def line_index_locked(self) -> SequenceLineIndex | None:
+        if self.plan is None or self._app.settings.live_sequence_mode == "off":
+            return None
+        store = self._app.dialogue_matcher.store
+        index = self._line_index
+        if index is None or index.plan is not self.plan or index.store is not store:
+            self._line_index = index = SequenceLineIndex(self.plan, store)
+        return index
+
+    def candidates_locked(self) -> SequenceCandidates | None:
+        index = self.line_index_locked()
+        return None if index is None else SequenceCandidates.capture(index, self.cursor)
 
     def invalidate_observation_locked(self) -> None:
         self._app.recognition.invalidate()
@@ -95,30 +107,12 @@ class ReadingNavigation:
     def canonical_line_locked(
         self, event_id: str | None, *, observed_line_id: str | None = None
     ) -> ChapterDialogue | None:
-        """Return the checksum-bound story payload owned by one plan event.
-
-        OCR and visual tracking may identify an event, but they are never speech
-        payload authorities. Every sequence speech route crosses this boundary
-        and receives speaker/text from the story index selected by the plan's
-        line identity.
-        """
-        app = self._app
-        plan = self.plan
-        if plan is None or event_id is None:
-            return None
-        event = plan.events.get(str(event_id))
-        if event is None or not event.is_speech or not event.line_id:
-            return None
-        if observed_line_id is not None and str(observed_line_id) != event.line_id:
-            return None
-        if plan.event_for_line(event.line_id) != event:
-            return None
-        line = app.dialogue_matcher.line_for_id(event.line_id)
-        if line is None or line.line_id != event.line_id or not line.text_sha256:
-            return None
-        if sha256(line.text.encode("utf-8")).hexdigest() != line.text_sha256:
-            return None
-        return line
+        index = self.line_index_locked()
+        return (
+            None
+            if index is None
+            else index.canonical_line(event_id, observed_line_id=observed_line_id)
+        )
 
     def cursor_for_lease_locked(
         self, lease: SequenceEventLease
@@ -217,8 +211,7 @@ class ReadingNavigation:
     def _load_plan_locked(self) -> bool:
         app = self._app
         app.audio_routing.invalidate_context()
-        self.continuation_owner = None
-        self.continuation_line_ids.clear()
+        self._line_index = None
         self.plan = None
         self.cursor = None
         app.diagnostics.clear_sequence_route()

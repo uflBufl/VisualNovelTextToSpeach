@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cached_property, partial
 
 from vntts.audio.events import plan_inline_audio_events
 from vntts.dialog_capture import CapturedDialogFrame
@@ -19,6 +19,7 @@ from vntts.reading.dialogue import (
 )
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.matching.matcher import DialogueMatcher
+from vntts.reading.sequence.candidates import SequenceCandidates
 from vntts.reading.transition import TransitionKind
 from vntts.settings import AppSettings
 from vntts.story_text_matching import compare_text, prepare_text
@@ -58,15 +59,23 @@ class StoryMatch:
     backend: GeneratedAudioFallbackBackend | None
     automatic: bool
     has_plan: bool
-    line_ids: tuple[str, ...] | None
-    matching_chapter: Callable[[set[str]], tuple[str, ...]] | None
+    sequence: SequenceCandidates | None
     fully_observed_line_id: str | None
     transition: TransitionKind
     confirmation: Confirmation
 
-    @property
-    def sequence_active(self) -> bool:
-        return self.has_plan and self.settings.live_sequence_mode != "off"
+    @cached_property
+    def line_ids(self) -> tuple[str, ...] | None:
+        if self.sequence is not None:
+            return self.sequence.line_ids
+        current = self.matcher.current_match
+        if current is None:
+            return None
+        return tuple(
+            row.line_id
+            for row in self.matcher.chapter_rows(current.chapter)
+            if row.line_id
+        )
 
     def resolve(
         self,
@@ -110,7 +119,7 @@ class StoryMatch:
                 confident=confident,
                 confirming=confirmation_line_id is not None,
             )
-        if line is None and confident and self.automatic and not self.sequence_active:
+        if line is None and confident and self.automatic and self.sequence is None:
             if (
                 allow_prefix_speaker
                 and match == "expected-incomplete"
@@ -155,7 +164,7 @@ class StoryMatch:
                 line_ids,
                 allow_successor=(
                     self.automatic
-                    and not self.sequence_active
+                    and self.sequence is None
                     and self.backend is not None
                     and self.backend.library is not None
                 ),
@@ -201,7 +210,7 @@ class StoryMatch:
             line_ids,
             update_context=False,
             prefer_synthesis=(
-                not self.sequence_active
+                self.sequence is None
                 and self.matcher.current_match is None
                 and not confirming
             ),
@@ -234,9 +243,16 @@ class StoryMatch:
             or (confirming and speaker and match != "expected-exact")
         ):
             return None, "ocr-uncertain"
-        if line is not None or not confident or self.matching_chapter is None:
+        if (
+            line is not None
+            or not confident
+            or self.sequence is None
+            or self.sequence.current is None
+        ):
             return line, match
-        chapter_ids = self.matching_chapter(self.matcher.indexed_line_ids(text))
+        chapter_ids = self.sequence.matching_chapter(
+            self.matcher.indexed_line_ids(text), self.cancelled
+        )
         if chapter_ids:
             chapter_line, chapter_match = resolve_complete_exact_line(
                 self.matcher,

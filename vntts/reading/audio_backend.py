@@ -144,9 +144,6 @@ class GeneratedAudioFallbackBackend:
             else live_backend.capabilities
         )
         self.generated_preflight_lock = Lock()
-        self.generated_reservations: BoundedCache[
-            tuple[str, str], PreparedGeneratedAudio
-        ] = BoundedCache(32)
         self.live_mode_active = False
         self.speed = 1.0
         self.voice_override: Callable[[str], bool] | None = None
@@ -172,6 +169,19 @@ class GeneratedAudioFallbackBackend:
         )
         self.set_volume(volume, delegate=False)
         self.set_speed(speed, delegate=False)
+
+    @property
+    def library(self) -> GeneratedAudioLibrary | None:
+        return self._library
+
+    @library.setter
+    def library(self, library: GeneratedAudioLibrary | None) -> None:
+        # A published catalog starts a new set of reservations, even if it
+        # reuses the same story index or library instance.
+        self.generated_reservations: BoundedCache[
+            tuple[str, str], PreparedGeneratedAudio
+        ] = BoundedCache(32)
+        self._library = library
 
     @property
     def live_backend(self) -> SpeechBackend | None:
