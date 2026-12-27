@@ -1766,6 +1766,7 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                         snapshot = discover_prepared_audio(
                             game_pack=found, story_index=index
                         )
+                        self.assertEqual(snapshot.sources[0].pack_manifest, found)
                         for settings in (by_pack, by_story):
                             self.assertIsNotNone(
                                 snapshot.for_settings(settings).store.line_for_id(

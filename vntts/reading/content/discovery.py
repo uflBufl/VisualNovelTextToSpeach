@@ -62,7 +62,7 @@ def discover_prepared_audio(
     if store is not None:
         with _report_invalid(warn):
             _discover_archive(store, loader)
-    pack = _component_path(game_pack) if game_pack else None
+    pack = Path(game_pack).expanduser().absolute() if game_pack else None
     if pack is not None:
         with _report_invalid(warn):
             loader.add_pack(pack, explicit=True)
@@ -244,10 +244,11 @@ def _discover_catalogs(
         paths.add(configured)
     if pack is not None and paths:
         # A selected pack has priority over other catalogs of the same game.
+        selected = pack.resolve()
         paths.update(
             source.story_index
             for source in sources
-            if source.pack_manifest and source.pack_manifest.resolve() == pack
+            if source.pack_manifest and source.pack_manifest.resolve() == selected
         )
 
     catalogs = list(loader.pack_catalogs)
