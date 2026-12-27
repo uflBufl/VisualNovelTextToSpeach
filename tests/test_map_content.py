@@ -1,18 +1,22 @@
 import json
 import unittest
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from vntts_artifacts import write_story_index_document
 
+from vntts.dialogue_search import MemoryDialogueStore
 from vntts.games.reverse1999 import catalog as reverse_catalog
-from vntts.games.reverse1999.map_chapters import panel_labels
+from vntts.games.reverse1999.map_chapters import allows_caption, map_index, panel_labels
 from vntts.games.reverse1999.map_content import include_map_content
 from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.reading.content import story_cache
+from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
+from vntts.reading.matching.matcher import DialogueMatcher
 
 MAP_DIALOGUE = "json_chapter_map_element_dialog"
 DIALOGUE_STEP = "json_dialog_step"
@@ -213,6 +217,130 @@ class MapContentImportTest(unittest.TestCase):
             store = open_reading_catalog(self.index).store
             with store.catalog:
                 self.assertEqual(list(panel_labels(store)), expected)
+
+    def test_map_rules_use_admitted_identity_for_both_stores_and_optional_loading(self):
+        for metadata, is_reverse in (
+            ({"game": "Independent novel"}, False),
+            ({"game": "Reverse: 1999", "game_id": "unrelated"}, False),
+            ({"game": "Localized name", "game_id": "reverse1999"}, True),
+            ({"game": "Reverse: 1999"}, True),
+        ):
+            write_story_index_document(
+                self.index,
+                {
+                    **metadata,
+                    "language": "en",
+                    "map_panel_labels": [["Heading", "Open"]],
+                },
+                [
+                    dict(
+                        _line(MAP_DIALOGUE, 39, 1, "The gate is still open."),
+                        chapter="map:dialogue:harbor",
+                        kind="dialogue",
+                    ),
+                    dict(
+                        _line(MAP_DIALOGUE, 40, 1, "This is the prologue."),
+                        chapter="map:prologue",
+                        kind="dialogue",
+                    ),
+                ],
+            )
+            for indexed in (False, True):
+                with (
+                    self.subTest(metadata=metadata, indexed=indexed),
+                    patch.object(
+                        story_cache,
+                        "story_catalog_minimum_bytes",
+                        0 if indexed else 10**6,
+                    ),
+                    patch.object(
+                        story_cache,
+                        "get_local_data_directory",
+                        return_value=self.index.parent,
+                    ),
+                ):
+                    store = DialogueMatcher.load_optional(self.index).store
+                    if indexed:
+                        self.addCleanup(store.catalog.close)
+                    (dialogue,) = store.chapter_rows("map:dialogue:harbor")
+                    (ordinary,) = store.chapter_rows("map:prologue")
+                    self.assertEqual(map_index(store) is not None, is_reverse)
+                    self.assertEqual(bool(tuple(panel_labels(store))), is_reverse)
+                    self.assertEqual(
+                        allows_caption(store, dialogue, ()), not is_reverse
+                    )
+                    self.assertTrue(allows_caption(store, ordinary, ()))
+
+    def test_pack_binding_does_not_change_map_rules_for_other_users_of_cached_rows(
+        self,
+    ):
+        write_story_index_document(
+            self.index,
+            {"game": "Reverse: 1999", "language": "en"},
+            [
+                dict(
+                    _line(MAP_DIALOGUE, 41, 1, "The gate is still open."),
+                    chapter="map:dialogue:harbor",
+                    kind="dialogue",
+                )
+            ],
+        )
+        with patch.object(
+            story_cache, "get_local_data_directory", return_value=self.index.parent
+        ):
+            for cutoff in (0, 10**6):
+                with patch.object(story_cache, "story_catalog_minimum_bytes", cutoff):
+                    for binding in ("other", "reverse1999", "Reverse: 1999", None):
+                        with self.subTest(game_id=binding, cutoff=cutoff):
+                            store = open_reading_catalog(
+                                self.index, game_id=binding
+                            ).store
+                            if not cutoff:
+                                self.addCleanup(store.catalog.close)
+                            self.assertEqual(
+                                map_index(store) is not None, binding != "other"
+                            )
+
+    def test_new_reverse_note_only_replaces_archived_reverse_paragraphs(self):
+        chapter = "map:note:journal"
+        write_story_index_document(
+            self.index,
+            {"game": "Reverse: 1999", "language": "en"},
+            [
+                dict(
+                    _line(FRAGMENT, 41, 1, "The whole note."),
+                    chapter=chapter,
+                    kind="dialogue",
+                )
+            ],
+        )
+        with (
+            patch.object(story_cache, "story_catalog_minimum_bytes", 0),
+            patch.object(
+                story_cache, "get_local_data_directory", return_value=self.index.parent
+            ),
+        ):
+            current = open_reading_catalog(self.index).store
+            self.addCleanup(current.catalog.close)
+        (note,) = current.chapter_rows(chapter)
+        archived = tuple(
+            replace(note, line_id=f"older:{n}", sequence=n) for n in (2, 3)
+        )
+        other = replace(note, line_id="novel:2", sequence=2)
+        mixed = PreparedDialogueStore(
+            (
+                ("reverse1999", MemoryDialogueStore(archived)),
+                ("novel", MemoryDialogueStore((other,))),
+            ),
+            (current,),
+        )
+        with patch.object(
+            current, "chapter_ids", wraps=current.chapter_ids
+        ) as chapters:
+            self.assertEqual(mixed.chapter_rows(chapter), (note, other))
+            self.assertLessEqual(chapters.call_count, 1)
+        self.assertTrue(allows_caption(mixed, other, ()))
+        self.assertFalse(allows_caption(mixed, note, ()))
 
     def test_flat_catalog_keeps_selectable_chapters_with_or_without_notes(self):
         language = {"area": "The Pier", "text": "The gate is still open."}

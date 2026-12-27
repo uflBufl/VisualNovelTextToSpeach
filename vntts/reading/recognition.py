@@ -614,7 +614,7 @@ class StoryRecognition:
                     speaker or "Narrator", corrected
                 )
             )
-            return caption_match(matched, equivalents)
+            return caption_match(matcher.store, matched, equivalents)
 
         return match
 

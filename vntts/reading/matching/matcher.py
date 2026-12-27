@@ -127,7 +127,10 @@ class DialogueMatcher:
 
     @classmethod
     def from_document(cls, document: Mapping[str, object]) -> DialogueMatcher:
-        return cls(dialogue_from_document(document))
+        metadata = {key: value for key, value in document.items() if key != "dialogue"}
+        return cls(
+            MemoryDialogueStore(dialogue_from_document(document), metadata=metadata)
+        )
 
     @classmethod
     def load_snapshot(cls, path: str | Path, payload: bytes) -> DialogueMatcher:

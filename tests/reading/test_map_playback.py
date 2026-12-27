@@ -9,7 +9,7 @@ from unittest.mock import ANY, Mock, call, patch
 from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
-from tests.reading.test_map_text import line, row
+from tests.reading.test_map_text import line, map_store, row
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.controller import AppController
@@ -75,7 +75,7 @@ class MapPlaybackTest(unittest.TestCase):
             speaker="Ada",
         )
         self.controller.dialogue_matcher = DialogueMatcher(
-            MemoryDialogueStore(
+            map_store(
                 (*self.note, self.pilot, self.next),
                 metadata={
                     "map_panel_labels": [
@@ -296,7 +296,7 @@ class MapPlaybackTest(unittest.TestCase):
         description = "[A thick notebook in which the explorer recorded everything from her travels]"
         chapter = "map:note:journal"
         rows = (row(chapter, 0, "Explorer's Notes"), row(chapter, 1, description))
-        self.controller.dialogue_matcher = DialogueMatcher(MemoryDialogueStore(rows))
+        self.controller.dialogue_matcher = DialogueMatcher(map_store(rows))
         del self.controller._speak_with_live_backend
         backend = self.controller.speech_backend = Mock()
         backend.name = "fish-s2-pro"
@@ -487,7 +487,9 @@ class MapPlaybackTest(unittest.TestCase):
         first = row(chapter, 1, self.pilot.text, speaker=self.pilot.speaker)
         narration = row(chapter, 2, "A boat vanishes into the mist.")
         reply = row(chapter, 3, "I can still see the light.", speaker="Ada")
-        self.controller.dialogue_matcher = DialogueMatcher((first, narration, reply))
+        self.controller.dialogue_matcher = DialogueMatcher(
+            map_store((first, narration, reply))
+        )
         history = []
         for turn, bubble in (
             (first, (line(first.speaker, y=0.20), line(first.text, y=0.24))),
@@ -642,7 +644,7 @@ class MapPlaybackTest(unittest.TestCase):
             speaker="Ada",
         )
         self.controller.dialogue_matcher = DialogueMatcher(
-            (*self.note, self.pilot, event)
+            map_store((*self.note, self.pilot, event))
         )
         for lines in (
             (line(self.note[1].text),),
@@ -808,13 +810,28 @@ class MapPlaybackTest(unittest.TestCase):
         self.assertIsNone(self.reader.notices.open_document)
         self.assertFalse(self.playback.jobs)
 
+    def test_ordinary_novel_captions_survive_map_like_chapter_names(self):
+        for chapter in ("map:prologue", "map:note:journal", "map:dialogue:harbor"):
+            with self.subTest(chapter=chapter):
+                caption = row(chapter, 1, self.note[1].text)
+                self.controller.dialogue_matcher = DialogueMatcher(
+                    MemoryDialogueStore(
+                        (caption,), metadata={"game": "Independent novel"}
+                    )
+                )
+                frame = self.capture(line(caption.text))
+                self.assertEqual(frame.layout_kind, "caption")
+                self.assertEqual(frame.recognized_result.text, caption.text)
+                self.assertIsNone(frame.document)
+        self.assertIsNone(self.reader.notices.open_document)
+
     def test_disabled_map_requires_story_evidence_for_repeated_caption_text(self):
         self.controller.settings = self.controller.settings.updated(
             read_map_content=False
         )
         text = self.note[1].text
         map_rows = (*self.note, row("map:note:duplicate", 1, text))
-        self.controller.dialogue_matcher = DialogueMatcher(map_rows)
+        self.controller.dialogue_matcher = DialogueMatcher(map_store(map_rows))
 
         frame = self.capture(line(text))
         self.assertNotEqual(frame.layout_id, "map")
@@ -829,7 +846,7 @@ class MapPlaybackTest(unittest.TestCase):
         for story_rows in ((story,), (story, row("other-story", 1, text))):
             with self.subTest(story_rows=story_rows):
                 self.controller.dialogue_matcher = DialogueMatcher(
-                    (*map_rows, *story_rows)
+                    map_store((*map_rows, *story_rows))
                 )
                 frame = self.capture(line(text))
                 self.assertEqual(frame.layout_kind, "caption")
@@ -844,7 +861,7 @@ class MapPlaybackTest(unittest.TestCase):
         )
         note = self.note[1]
         story = row("story", 1, note.text)
-        matcher = DialogueMatcher((*self.note, story))
+        matcher = DialogueMatcher(map_store((*self.note, story)))
         self.controller.dialogue_matcher = matcher
 
         for current in (note, story):

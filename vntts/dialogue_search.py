@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, overload
 
@@ -39,15 +40,29 @@ def projection_may_match(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class DialogueOrigin:
+    """Keep the game binding alongside its own header, including in merged stores."""
+
+    metadata: Mapping[str, object]
+    game_id: str | None = None
+
+    def bound_to(self, game_id: str) -> DialogueOrigin:
+        if self.game_id or not game_id or "game_id" in self.metadata:
+            return self
+        return DialogueOrigin(self.metadata, game_id)
+
+
 class DialogueStore:
     """One immutable dialogue source, with bounded hydration and candidate queries."""
 
-    _metadata: Mapping[str, object] | None = None
+    origin = DialogueOrigin({})
 
-    def metadata_values(self, key: str) -> Iterator[object]:
-        """Return the requested metadata field from each contributing catalog."""
-        if self._metadata is not None and key in self._metadata:
-            yield self._metadata[key]
+    def catalog_sources(self) -> Iterator[tuple[DialogueOrigin, DialogueStore]]:
+        yield self.origin, self
+
+    def origin_for(self, row: ChapterDialogue) -> DialogueOrigin:
+        return self.origin
 
     def ensure_open(self) -> None:
         """Check the lifetime of a backing resource before returning cached rows."""
@@ -91,6 +106,14 @@ class DialogueStore:
 
     def chapter_ids(self) -> tuple[str, ...]:
         raise NotImplementedError
+
+    def has_chapter(self, chapter: str) -> bool:
+        self.ensure_open()
+        return chapter in self._chapter_names
+
+    @cached_property
+    def _chapter_names(self) -> frozenset[str]:
+        return frozenset(self.chapter_ids())
 
     def chapter_rows(self, chapter: str) -> tuple[ChapterDialogue, ...]:
         """Return dialogue ordered by story_position, preserving ties."""
@@ -171,9 +194,10 @@ class MemoryDialogueStore(DialogueStore):
         *,
         voice_roles: Mapping[str, str] | None = None,
         metadata: Mapping[str, object] | None = None,
+        game_id: str | None = None,
     ) -> None:
         self.rows = tuple(rows)
-        self._metadata = metadata
+        self.origin = DialogueOrigin(metadata or {}, game_id)
         self._voice_roles = voice_roles or {}
         self.by_id = {row.line_id: row for row in self.rows if row.line_id}
         self._chapters: dict[str, tuple[ChapterDialogue, ...]] = {}
@@ -213,6 +237,9 @@ class MemoryDialogueStore(DialogueStore):
 
     def chapter_ids(self) -> tuple[str, ...]:
         return tuple(self._chapters)
+
+    def has_chapter(self, chapter: str) -> bool:
+        return chapter in self._chapters
 
     def chapter_rows(self, chapter: str) -> tuple[ChapterDialogue, ...]:
         return self._chapters.get(chapter, ())
@@ -284,9 +311,9 @@ class MemoryDialogueStore(DialogueStore):
 
 
 class IndexedDialogueStore(DialogueStore):
-    def __init__(self, catalog: DialogueCatalog) -> None:
+    def __init__(self, catalog: DialogueCatalog, *, game_id: str | None = None) -> None:
         self.catalog = catalog
-        self._metadata = catalog.metadata
+        self.origin = DialogueOrigin(catalog.metadata, game_id)
         self._rows: BoundedCache[str, ChapterDialogue] = BoundedCache(512)
         self._chapters: BoundedCache[str, tuple[ChapterDialogue, ...]] = BoundedCache(2)
         self._chapter_ids = catalog.chapter_ids()

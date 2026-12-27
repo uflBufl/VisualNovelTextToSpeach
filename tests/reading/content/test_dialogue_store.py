@@ -79,6 +79,21 @@ class PreparedDialogueStoreTests(unittest.TestCase):
         with self.assertRaises(StoryCatalogError):
             merged.chapter_rows("a")
 
+    def test_merged_chapter_keeps_origin_after_individual_lines_are_evicted(self):
+        rows = tuple(self.line(str(i), sequence=i) for i in range(600))
+        source = ObservedStore(rows)
+        merged = PreparedDialogueStore((("novel", source),), ())
+        chapter = merged.chapter_rows("chapter")
+        with patch.object(
+            source, "line_for_id", side_effect=AssertionError("second pass")
+        ):
+            self.assertEqual(
+                {merged.origin_for(row).game_id for row in chapter}, {"novel"}
+            )
+        source.closed = True
+        with self.assertRaises(StoryCatalogError):
+            merged.origin_for(chapter[0])
+
     def test_cached_chapter_does_not_hide_matching_cancellation(self):
         source = ObservedStore((self.line(),))
         merged = PreparedDialogueStore((("game", source),), ())

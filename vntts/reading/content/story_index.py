@@ -146,7 +146,8 @@ def load_optional_store(path: str | Path) -> DialogueStore:
         indexed = False
     if indexed:
         return open_reading_catalog(path).store
-    return MemoryDialogueStore(load_optional_dialogue(path))
+    metadata, rows = load_optional_dialogue(path)
+    return MemoryDialogueStore(rows, metadata=metadata)
 
 
 def open_reading_catalog(
@@ -176,7 +177,7 @@ def open_reading_catalog(
             content.game_id or "",
             content.game,
             ContentRevision.from_catalog(owner),
-            IndexedDialogueStore(owner),
+            IndexedDialogueStore(owner, game_id=content.game_id),
             audio_root,
         )
     payload = story_source.verified_payload(path, content.story_index_sha256)
@@ -184,6 +185,7 @@ def open_reading_catalog(
     store = MemoryDialogueStore(
         dialogue_from_story_index(path, document, game_id=content.game_id),
         metadata=document.metadata,
+        game_id=content.game_id,
         voice_roles={
             record.line_id: record.voice_character for record in document.records
         },

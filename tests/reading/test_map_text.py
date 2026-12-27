@@ -1,14 +1,19 @@
 import unittest
+from dataclasses import replace
 from hashlib import sha256
 from unittest.mock import patch
 
 from vntts.dialogue_search import MemoryDialogueStore
-from vntts.games.reverse1999.map_chapters import map_index, panel_labels
+from vntts.games.reverse1999.map_chapters import allows_caption, map_index, panel_labels
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import TextLine
 from vntts.reading.content.dialogue_store import PreparedDialogueStore
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.matching.matcher import DialogueMatcher
+
+
+def map_store(rows=(), *, metadata=None):
+    return MemoryDialogueStore(rows, game_id="reverse1999", metadata=metadata)
 
 
 def row(chapter, order, text, *, speaker="Narrator", audio="absent"):
@@ -50,7 +55,7 @@ class MapTextIndexTest(unittest.TestCase):
 
     def test_panel_labels_follow_all_catalogs_and_ignore_malformed_metadata(self):
         def catalog(labels):
-            return MemoryDialogueStore(metadata={"map_panel_labels": labels})
+            return map_store(metadata={"map_panel_labels": labels})
 
         old = catalog([["On the pier", "Read the log"], ["bad"], ["invalid", 3]])
         current = catalog([["Letter from home", ""], "not a pair"])
@@ -63,10 +68,8 @@ class MapTextIndexTest(unittest.TestCase):
         )
 
     def test_old_silent_heading_does_not_hide_an_imported_note(self):
-        old = MemoryDialogueStore(
-            metadata={"map_panel_labels": [[self.title.text, ""]]}
-        )
-        current = MemoryDialogueStore((self.title, self.first))
+        old = map_store(metadata={"map_panel_labels": [[self.title.text, ""]]})
+        current = map_store((self.title, self.first))
         index = map_index(PreparedDialogueStore((("game", old),), (current,)))
         heading = line(self.title.text, y=0.25, height=0.05)
         body = line(self.first.text, y=0.34)
@@ -78,14 +81,14 @@ class MapTextIndexTest(unittest.TestCase):
 
     def test_imported_note_supersedes_segments_from_an_older_pack(self):
         old_rows = (self.title, self.first, self.second)
-        old = MemoryDialogueStore(old_rows)
+        old = map_store(old_rows)
         combined = row(self.note_id, 1, f"{self.first.text} {self.second.text}")
-        current = MemoryDialogueStore((self.title, combined))
+        current = map_store((self.title, combined))
         visible = (line("a waterlogged compass and a brass key."),)
 
         for catalogs, expected in (
             ((), old_rows),
-            ((MemoryDialogueStore((self.dialogue,)),), old_rows),
+            ((map_store((self.dialogue,)),), old_rows),
             ((current,), (self.title, combined)),
             ((old, current), (self.title, combined)),
         ):
@@ -98,11 +101,111 @@ class MapTextIndexTest(unittest.TestCase):
                     (self.second,) if self.second in expected else (),
                 )
 
+    def test_foreign_catalog_cannot_enable_panels_or_retire_archive_paragraphs(self):
+        journal = MemoryDialogueStore(
+            (self.title,),
+            metadata={"game": "Other novel", "map_panel_labels": [["Foreign", "Open"]]},
+        )
+        self.assertIsNone(map_index(journal))
+        self.assertEqual(tuple(panel_labels(journal)), ())
+        for game, archive, current, expected_map in (
+            ("other", MemoryDialogueStore((self.second,)), journal, False),
+            (
+                "other",
+                MemoryDialogueStore((self.second,)),
+                map_store((self.title,)),
+                False,
+            ),
+            ("reverse1999", MemoryDialogueStore((self.second,)), journal, True),
+        ):
+            with self.subTest(game=game, current=current):
+                merged = PreparedDialogueStore(((game, archive),), (current,))
+                self.assertEqual(merged.line_for_id(self.second.line_id), self.second)
+                self.assertEqual(merged.exact_rows(self.second.text), (self.second,))
+                self.assertEqual(tuple(panel_labels(merged)), ())
+                self.assertEqual(bool(map_index(merged)), expected_map)
+                self.assertEqual(
+                    allows_caption(merged, self.second, ()), not expected_map
+                )
+
+    def test_mixed_chapter_keeps_panel_rows_separate_from_ordinary_captions(self):
+        regular = replace(self.second, line_id="novel:2")
+        journal = MemoryDialogueStore((regular,), metadata={"game_id": "novel"})
+        reverse = map_store((self.title, self.first))
+        merged = PreparedDialogueStore((), (reverse, journal))
+        result = map_index(merged).match((line(self.first.text),), 70)
+        self.assertEqual(result.rows, (self.title, self.first))
+        self.assertIsNone(map_index(merged).match((line(regular.text),), 70))
+        self.assertTrue(allows_caption(merged, regular, ()))
+        self.assertFalse(allows_caption(merged, self.first, (regular,)))
+        self.assertTrue(allows_caption(merged, None, (self.first, regular)))
+        self.assertFalse(allows_caption(merged, None, (self.first,)))
+
+    def test_current_text_owns_caption_rules_when_a_pack_supplies_audio(self):
+        recorded = replace(
+            self.first,
+            source_audio_authoritative=True,
+            source_audio_duration_seconds=2.0,
+        )
+        for pack_game, current, allowed in (
+            ("reverse1999", MemoryDialogueStore((self.first,)), True),
+            ("other", map_store((self.first,)), False),
+        ):
+            with self.subTest(game=pack_game):
+                store = PreparedDialogueStore(
+                    ((pack_game, MemoryDialogueStore((recorded,))),), (current,)
+                )
+                selected = store.line_for_id(self.first.line_id)
+                self.assertIs(selected, recorded)
+                self.assertEqual(allows_caption(store, selected, ()), allowed)
+
+    def test_document_loading_keeps_game_identity_separate_from_the_chapter_name(self):
+        for identity in ("reverse1999", "other"):
+            with self.subTest(game_id=identity):
+                matcher = DialogueMatcher.from_document(
+                    {
+                        "game": "Reverse: 1999",
+                        "game_id": identity,
+                        "dialogue": [
+                            {
+                                "line_id": self.first.line_id,
+                                "speaker_name": self.first.speaker,
+                                "chapter": self.first.chapter,
+                                "sequence": self.first.sequence,
+                                "text": self.first.text,
+                            }
+                        ],
+                    }
+                )
+                selected = matcher.line_for_id(self.first.line_id)
+                self.assertEqual(
+                    allows_caption(matcher.store, selected, ()), identity == "other"
+                )
+
+    def test_retiring_an_archived_paragraph_needs_only_newer_chapter_metadata(self):
+        old = MemoryDialogueStore(
+            (self.second, row(self.note_id, 3, "Another paragraph."))
+        )
+        current = MemoryDialogueStore((self.first,))
+        store = PreparedDialogueStore(
+            (("reverse1999", old), ("reverse1999", current)), (current,)
+        )
+        with (
+            patch.object(
+                current, "chapter_rows", side_effect=AssertionError("full chapter read")
+            ),
+            patch.object(
+                current, "chapter_ids", side_effect=AssertionError("chapter scan")
+            ),
+        ):
+            for paragraph in old.rows:
+                self.assertIsNone(store.line_for_id(paragraph.line_id))
+
     def test_map_reader_and_its_absence_are_cached_per_source(self):
         other = row("story", 1, "Our town has always relied on the harbor.")
         for rows, available in (((self.first,), True), ((other,), False)):
             with self.subTest(available=available):
-                matcher = DialogueMatcher(rows)
+                matcher = DialogueMatcher(map_store(rows))
                 store = matcher.store
                 with patch.object(
                     store, "chapter_ids", wraps=store.chapter_ids
@@ -121,7 +224,7 @@ class MapTextIndexTest(unittest.TestCase):
             audio="available",
         )
         other = row("story", 1, "Our town has always relied on the harbor.")
-        store = MemoryDialogueStore((self.first, other, voiced))
+        store = map_store((self.first, other, voiced))
         with (
             patch.object(
                 store, "iter_rows", side_effect=AssertionError("unscoped read")
@@ -136,12 +239,12 @@ class MapTextIndexTest(unittest.TestCase):
             {self.note_id, voiced.chapter},
         )
         self.assertTrue(index)
-        self.assertFalse(map_index(MemoryDialogueStore((voiced,))))
+        self.assertFalse(map_index(map_store((voiced,))))
         self.assertIsNone(index.match((line(voiced.text),), 70))
         self.assertIsNone(index.match((line(other.text),), 70))
 
     def test_visible_wrapped_fragment_returns_whole_note_in_order(self):
-        index = map_index(MemoryDialogueStore((self.second, self.title, self.first)))
+        index = map_index(map_store((self.second, self.title, self.first)))
         # A map control is outside the visible note text column.
         first = line("keeper recorded three", width=0.25)
         second = line("strange lights offshore.", y=0.49)
@@ -161,9 +264,7 @@ class MapTextIndexTest(unittest.TestCase):
         other_id = "map:note:duplicate-body"
         other_title = row(other_id, 0, "Pages from the Harbor Register")
         other_body = row(other_id, 1, self.first.text)
-        index = map_index(
-            MemoryDialogueStore((self.title, self.first, other_title, other_body))
-        )
+        index = map_index(map_store((self.title, self.first, other_title, other_body)))
         title = line(self.title.text, y=0.40, width=0.30)
         body = line(self.first.text)
         self.assertIsNone(index.match((title,), 70, current_id=self.note_id))
@@ -183,7 +284,7 @@ class MapTextIndexTest(unittest.TestCase):
             1,
             "The train departs from the western terminal tomorrow.",
         )
-        index = map_index(MemoryDialogueStore((self.first, other)))
+        index = map_index(map_store((self.first, other)))
         self.assertIsNone(
             index.match(
                 (line(self.first.text), line(other.text, y=0.10)),
@@ -193,7 +294,7 @@ class MapTextIndexTest(unittest.TestCase):
         )
 
     def test_scrolling_current_note_can_keep_identity_with_a_short_exact_fragment(self):
-        index = map_index(MemoryDialogueStore((self.first, self.second)))
+        index = map_index(map_store((self.first, self.second)))
         fragment = line("with a waterlogged")
         self.assertIsNone(index.match((fragment,), 70))
         result = index.match((fragment,), 70, current_id=self.note_id)
@@ -205,11 +306,11 @@ class MapTextIndexTest(unittest.TestCase):
             1,
             "A visitor with a waterlogged notebook knocked on the door.",
         )
-        ambiguous = map_index(MemoryDialogueStore((self.first, self.second, other)))
+        ambiguous = map_index(map_store((self.first, self.second, other)))
         self.assertIsNone(ambiguous.match((fragment,), 70, current_id=self.note_id))
 
     def test_dialogue_requires_complete_text_and_corrects_minor_ocr_error(self):
-        index = map_index(MemoryDialogueStore((self.dialogue,)))
+        index = map_index(map_store((self.dialogue,)))
         for text in (
             "We should reach the harbor well before",
             "We should reach the harbor well before sunris",
@@ -228,7 +329,7 @@ class MapTextIndexTest(unittest.TestCase):
     def test_scrolling_transcript_never_replays_history_or_mixes_dialogues(self):
         follow = row(self.dialogue.chapter, 2, "All aboard!", speaker="Ferry Pilot")
         other = row("map:dialogue:castle", 1, "Sound the alarm!", speaker="Guard")
-        index = map_index(MemoryDialogueStore((self.dialogue, follow, other)))
+        index = map_index(map_store((self.dialogue, follow, other)))
         top = (line("Ferry Pilot", y=0.22), line(self.dialogue.text, y=0.25))
         bottom = (line("Ferry Pilot", y=0.34), line(follow.text, y=0.37))
         self.assertEqual(index.match(top + bottom, 70).rows, (follow,))
@@ -244,7 +345,7 @@ class MapTextIndexTest(unittest.TestCase):
         reply = row(
             self.dialogue.chapter, 2, "All aboard! We are leaving now.", speaker="Ada"
         )
-        index = map_index(MemoryDialogueStore((self.dialogue, reply)))
+        index = map_index(map_store((self.dialogue, reply)))
         history = (line("Ferry Pilot", y=0.12), line(self.dialogue.text, y=0.16))
         bubble = (
             line(reply.speaker, x=0.67, y=0.40, width=0.08),
@@ -260,7 +361,7 @@ class MapTextIndexTest(unittest.TestCase):
     def test_detached_right_label_requires_a_known_adjacent_reply(self):
         reply = row(self.dialogue.chapter, 2, "All aboard!", speaker="Ada")
         later = row(self.dialogue.chapter, 3, "Too late!", speaker="Ada")
-        index = map_index(MemoryDialogueStore((self.dialogue, reply, later)))
+        index = map_index(map_store((self.dialogue, reply, later)))
         history = (line("Ferry Pilot", y=0.12), line(self.dialogue.text, y=0.16))
         label = line(reply.speaker, x=0.68, y=0.40, width=0.08)
         bubble = (label, line(reply.text, y=0.44, width=0.21))
@@ -279,7 +380,7 @@ class MapTextIndexTest(unittest.TestCase):
         scene = row(chapter, 2, "The pilot lowers the anchor.")
         pause = row(chapter, 4, "The boat falls silent.")
         reply = row(chapter, 5, "Wait!", speaker="Ada")
-        index = map_index(MemoryDialogueStore((self.dialogue, scene, pause, reply)))
+        index = map_index(map_store((self.dialogue, scene, pause, reply)))
         history = [
             line(self.dialogue.speaker, y=0.20),
             line(self.dialogue.text, y=0.23),
@@ -297,7 +398,7 @@ class MapTextIndexTest(unittest.TestCase):
     def test_short_dialogue_requires_nearby_speaker_and_unique_line(self):
         ferry = row(self.dialogue.chapter, 2, "No chance!", speaker="Ferry Pilot")
         keeper = row(self.dialogue.chapter, 3, "No chance!", speaker="Harbor Keeper")
-        index = map_index(MemoryDialogueStore((ferry, keeper)))
+        index = map_index(map_store((ferry, keeper)))
         body = line(ferry.text, width=0.12)
         self.assertIsNone(index.match((body,), 70))
         self.assertIsNone(index.match((line(ferry.speaker, y=0.10), body), 70))
@@ -319,7 +420,7 @@ class MapTextIndexTest(unittest.TestCase):
         short = row(self.dialogue.chapter, 2, "Yes.", speaker="Ada")
         longer = row(self.dialogue.chapter, 5, "Yes. I saw it too.", speaker="Ada")
         other = row("map:dialogue:other", 2, "Yes.", speaker="Ada")
-        index = map_index(MemoryDialogueStore((self.dialogue, short, longer, other)))
+        index = map_index(map_store((self.dialogue, short, longer, other)))
         actor = line("Ada", y=0.40)
         self.assertIsNone(index.match((actor, line("Yes.")), 70))
         self.assertIsNone(
@@ -339,7 +440,7 @@ class MapTextIndexTest(unittest.TestCase):
         story = row("story", 1, "Right, Captain!", speaker="Ada")
         same = row(self.dialogue.chapter, 2, story.text, speaker="Ada")
         other = row(self.dialogue.chapter, 3, story.text, speaker="Kay")
-        index = map_index(MemoryDialogueStore((self.dialogue, story, same, other)))
+        index = map_index(map_store((self.dialogue, story, same, other)))
         lines = (line("Ada", y=0.40), line(story.text))
         self.assertIsNone(index.match(lines, 70))
         self.assertFalse(index.dialogue_pending(lines, 70))
@@ -353,7 +454,7 @@ class MapTextIndexTest(unittest.TestCase):
     def test_opening_interjection_needs_its_distinguishing_punctuation(self):
         ordinary = row("story", 1, "Hmm ...", speaker="X", audio="available")
         opening = row(self.dialogue.chapter, 1, "Hmm ...?", speaker="X")
-        index = map_index(MemoryDialogueStore((ordinary, opening)))
+        index = map_index(map_store((ordinary, opening)))
         actor = line("X", y=0.40)
         for text in ("Hmm", ordinary.text):
             lines = (actor, line(text))
@@ -366,7 +467,7 @@ class MapTextIndexTest(unittest.TestCase):
         turn = row(
             self.dialogue.chapter, 2, "What are you talking about?", speaker="Ada"
         )
-        index = map_index(MemoryDialogueStore((article, turn)))
+        index = map_index(map_store((article, turn)))
         self.assertIsNone(index.match((line(turn.text),), 70))
         self.assertEqual(
             index.match((line("Ada", y=0.40), line(turn.text)), 70).rows, (turn,)
@@ -390,9 +491,9 @@ class MapTextIndexTest(unittest.TestCase):
         body = line(self.dialogue.text)
         for alternative in (longer, voiced):
             with self.subTest(alternative=alternative.line_id):
-                index = map_index(MemoryDialogueStore((self.dialogue, alternative)))
+                index = map_index(map_store((self.dialogue, alternative)))
                 self.assertIsNone(index.match((body,), 70))
-        index = map_index(MemoryDialogueStore((self.dialogue, longer)))
+        index = map_index(map_store((self.dialogue, longer)))
         result = index.match((line(longer.text),), 70)
         self.assertIsNotNone(result)
         self.assertEqual(result.rows, (longer,))

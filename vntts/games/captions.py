@@ -14,15 +14,18 @@ if TYPE_CHECKING:
 
     from vntts.caption_layout import PrepareMatcher
     from vntts.dialog_capture import CapturedDialogFrame
+    from vntts.dialogue_search import DialogueStore
     from vntts.ocr.screen_text import ScreenTextDetection
     from vntts.reading.dialogue import ChapterDialogue
 
 
 def caption_match(
-    matched: StoryObservationMatch, equivalents: tuple[ChapterDialogue, ...]
+    store: DialogueStore,
+    matched: StoryObservationMatch,
+    equivalents: tuple[ChapterDialogue, ...],
 ) -> StoryObservationMatch:
     """Equivalent speech can confirm text without choosing a story position."""
-    if not allows_caption(matched.line, equivalents):
+    if not allows_caption(store, matched.line, equivalents):
         return StoryObservationMatch(None, "expected-no-match")
     if equivalents:
         return StoryObservationMatch(None, "expected-equivalent-speech", complete=True)

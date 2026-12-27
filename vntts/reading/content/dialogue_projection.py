@@ -65,16 +65,18 @@ def dialogue_from_document(
     return tuple(rows)
 
 
-def load_optional_dialogue(path: str | Path) -> tuple[ChapterDialogue, ...]:
+def load_optional_dialogue(
+    path: str | Path,
+) -> tuple[Mapping[str, object], tuple[ChapterDialogue, ...]]:
     try:
         document = load_story_index_document(path)
     except StoryIndexError, ValueError:
         try:
             metadata, lines = load_story_index(path)
         except StoryIndexError:
-            return ()
-        return _index_dialogue(path, metadata, lines, None)
-    return dialogue_from_story_index(path, document)
+            return {}, ()
+        return metadata, _index_dialogue(path, metadata, lines, None)
+    return document.metadata, dialogue_from_story_index(path, document)
 
 
 def dialogue_from_story_index(

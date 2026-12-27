@@ -18,7 +18,7 @@ from vntts.games.reverse1999.map_chapters import (
     DIALOGUE_PREFIX,
     DIALOGUE_STEPS,
     NOTE_PREFIX,
-    is_map_chapter,
+    is_map_row,
     panel_labels,
 )
 from vntts.ocr.screen_text import TextLine, group_text_lines
@@ -238,10 +238,12 @@ class MapTextIndex:
         notes: dict[str, _Note] = {}
         dialogue: dict[str, _Dialogue] = {}
         for chapter in chapters:
+            # A merged chapter can contain unrelated rows with the same name.
+            panel_rows = (
+                row for row in store.chapter_rows(chapter) if is_map_row(store, row)
+            )
             if chapter.startswith(NOTE_PREFIX):
-                rows = tuple(
-                    sorted(store.chapter_rows(chapter), key=lambda row: row.sequence)
-                )
+                rows = tuple(sorted(panel_rows, key=lambda row: row.sequence))
                 if any(row.source_audio_status != "absent" for row in rows):
                     continue
                 title = next(
@@ -254,7 +256,7 @@ class MapTextIndex:
                 if body:
                     notes[chapter] = _Note(rows, title, body)
             elif chapter.startswith(DIALOGUE_PREFIX):
-                for row in store.chapter_rows(chapter):
+                for row in panel_rows:
                     text = prepare_text(row.text)
                     if row.line_id and text.key:
                         dialogue[row.line_id] = _Dialogue(
@@ -360,7 +362,7 @@ class MapTextIndex:
             self._other_speakers[key] = {
                 _speaker_key(row.speaker)
                 for row in self._store.exact_rows(key, normalized=True)
-                if not is_map_chapter(row.chapter)
+                if not is_map_row(self._store, row)
             }
         other = self._other_speakers[key]
         return bool(other and (not speakers or not other.isdisjoint(speakers)))
@@ -736,7 +738,7 @@ class MapTextIndex:
                 not speaker
                 or raw.strip() != row.text.strip()
                 or any(
-                    not is_map_chapter(other.chapter)
+                    not is_map_row(self._store, other)
                     and _speaker_key(other.speaker) == speaker
                     for other in self._store.exact_rows(row.text)
                 )

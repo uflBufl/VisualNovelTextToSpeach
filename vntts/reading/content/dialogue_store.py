@@ -5,10 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import cached_property, lru_cache
 
-from vntts.dialogue_search import DialogueStore
-from vntts.games.reverse1999.map_chapters import NOTE_PREFIX
+from vntts.bounded_cache import BoundedCache
+from vntts.dialogue_search import DialogueOrigin, DialogueStore
+from vntts.games.reverse1999.map_chapters import superseded_note
 from vntts.reading.dialogue import (
     ChapterDialogue,
     StoryMatchingCancelled,
@@ -20,6 +22,18 @@ def canonical_identity(line: ChapterDialogue) -> tuple[object, ...]:
     return line.line_id, line.text_sha256, line.speaker, line.text, line.chapter
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedLine:
+    line: ChapterDialogue
+    origin: DialogueOrigin
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedChapter:
+    rows: tuple[ChapterDialogue, ...]
+    origins: dict[str | None, DialogueOrigin]
+
+
 class PreparedDialogueStore(DialogueStore):
     def __init__(
         self,
@@ -27,20 +41,31 @@ class PreparedDialogueStore(DialogueStore):
         catalogs: tuple[DialogueStore, ...],
     ) -> None:
         self.sources = sources
-        self.catalogs = catalogs
         self.stores = tuple(
             dict.fromkeys((*[store for _game, store in sources], *catalogs))
         )
+        self._origins = {store: store.origin for store in self.stores}
+        for game, store in sources:
+            self._origins[store] = store.origin.bound_to(game)
+        self._catalogs = tuple((self._origins[store], store) for store in catalogs)
         self._cached_line = lru_cache(maxsize=512)(self._resolve_line)
-        self._cached_chapter = lru_cache(maxsize=2)(self._resolve_chapter)
+        self._chapters: BoundedCache[str, _ResolvedChapter] = BoundedCache(2)
 
         self._query_cancellation: ContextVar[Callable[[], bool] | None] = ContextVar(
             "prepared_dialogue_query_cancellation", default=None
         )
 
-    def metadata_values(self, key: str) -> Iterator[object]:
+    def catalog_sources(self) -> Iterator[tuple[DialogueOrigin, DialogueStore]]:
         for store in self.stores:
-            yield from store.metadata_values(key)
+            yield self._origins[store], store
+
+    def origin_for(self, row: ChapterDialogue) -> DialogueOrigin:
+        self.ensure_open()
+        chapter = self._chapters.get(row.chapter)
+        if chapter is not None and row.line_id in chapter.origins:
+            return chapter.origins[row.line_id]
+        resolved = self._cached_line(row.line_id) if row.line_id else None
+        return resolved.origin if resolved is not None else self.origin
 
     def ensure_open(self) -> None:
         cancelled = self._query_cancellation.get()
@@ -59,73 +84,85 @@ class PreparedDialogueStore(DialogueStore):
 
     def line_for_id(self, line_id: str) -> ChapterDialogue | None:
         self.ensure_open()
-        return self._cached_line(line_id)
+        resolved = self._cached_line(line_id)
+        return resolved.line if resolved is not None else None
 
-    def _resolve_line(self, line_id: str) -> ChapterDialogue | None:
+    def _resolve_line(self, line_id: str) -> _ResolvedLine | None:
         candidates = [
-            (game, line)
+            (game, store, line)
             for game, store in self.sources
             if (line := store.line_for_id(line_id)) is not None
         ]
         owner, current = next(
             (
                 (store, line)
-                for store in reversed(self.catalogs)
+                for _, store in reversed(self._catalogs)
                 if (line := store.line_for_id(line_id)) is not None
             ),
             (None, None),
         )
-        # A newer catalog can combine a note's paragraphs and retire the
-        # trailing IDs still present in a pack, job or older catalog.
-        witness = current or (candidates[0][1] if candidates else None)
-        if witness and witness.chapter.startswith(NOTE_PREFIX):
-            for catalog in reversed(self.catalogs):
-                if catalog is owner:
-                    break
-                if catalog.chapter_rows(witness.chapter):
-                    return None
-        if current is not None:
-            return next(
+        if current is not None and owner is not None:
+            # An archive can supply better audio, but the current catalog
+            # still determines how the visible text should be interpreted.
+            origin = self._origins[owner]
+            line = next(
                 (
-                    line
-                    for _game, line in sorted(
+                    candidate
+                    for _game, _store, candidate in sorted(
                         candidates,
-                        key=lambda pair: pair[1].has_full_source_audio,
+                        key=lambda item: item[2].has_full_source_audio,
                         reverse=True,
                     )
-                    if canonical_identity(line) == canonical_identity(current)
-                    and line.source_audio_id == current.source_audio_id
-                    and line.source_audio_status == current.source_audio_status
-                    and line.source_audio_authoritative
-                    and line.source_audio_duration_seconds is not None
-                    and (not current.has_original_speech or line.has_full_source_audio)
+                    if canonical_identity(candidate) == canonical_identity(current)
+                    and candidate.source_audio_id == current.source_audio_id
+                    and candidate.source_audio_status == current.source_audio_status
+                    and candidate.source_audio_authoritative
+                    and candidate.source_audio_duration_seconds is not None
+                    and (
+                        not current.has_original_speech
+                        or candidate.has_full_source_audio
+                    )
                 ),
                 current,
             )
-        if not candidates or len({game for game, _line in candidates}) != 1:
+        else:
+            if not candidates or len({game for game, _, _ in candidates}) != 1:
+                return None
+            if len({canonical_identity(line) for _, _, line in candidates}) != 1:
+                return None
+            _, source, line = max(
+                candidates,
+                key=lambda item: (
+                    item[2].has_original_speech,
+                    item[2].has_full_source_audio,
+                ),
+            )
+            origin = self._origins[source]
+        if superseded_note(line, origin, owner, self._catalogs):
             return None
-        if len({canonical_identity(line) for _game, line in candidates}) != 1:
-            return None
-        return max(
-            (line for _game, line in candidates),
-            key=lambda line: (line.has_original_speech, line.has_full_source_audio),
-        )
+        return _ResolvedLine(line, origin)
 
     def _resolved(
         self, query: Callable[[DialogueStore], tuple[ChapterDialogue, ...]]
     ) -> tuple[ChapterDialogue, ...]:
+        return tuple(entry.line for entry in self._resolved_entries(query))
+
+    def _resolved_entries(
+        self, query: Callable[[DialogueStore], tuple[ChapterDialogue, ...]]
+    ) -> Iterator[_ResolvedLine]:
         with self.query():
             candidates = tuple(line for store in self.stores for line in query(store))
             identities = {canonical_identity(line) for line in candidates}
             # A pack and its progress snapshots often contain the same chapter.
             # Resolve each ID once, retaining source order and all identity witnesses.
             ids = dict.fromkeys(row.line_id for row in candidates if row.line_id)
-            return tuple(
-                line
-                for line_id in ids
-                if (line := self._cached_line(line_id)) is not None
-                and canonical_identity(line) in identities
-            )
+            for line_id in ids:
+                resolved = self._cached_line(line_id)
+                if (
+                    resolved is not None
+                    and canonical_identity(resolved.line) in identities
+                ):
+                    yield resolved
 
     def __len__(self) -> int:
         return sum(1 for _line in self.iter_rows())
@@ -171,15 +208,19 @@ class PreparedDialogueStore(DialogueStore):
 
     def chapter_rows(self, chapter: str) -> tuple[ChapterDialogue, ...]:
         self.ensure_open()
-        return self._cached_chapter(chapter)
-
-    def _resolve_chapter(self, chapter: str) -> tuple[ChapterDialogue, ...]:
-        return tuple(
-            sorted(
-                self._resolved(lambda store: store.chapter_rows(chapter)),
-                key=story_position,
+        result = self._chapters.get(chapter)
+        if result is None:
+            # A chapter can outlive every entry in the individual line cache.
+            # Keep its origins for exactly as long as its merged rows.
+            entries = tuple(
+                self._resolved_entries(lambda store: store.chapter_rows(chapter))
             )
-        )
+            rows = tuple(sorted((entry.line for entry in entries), key=story_position))
+            result = _ResolvedChapter(
+                rows, {entry.line.line_id: entry.origin for entry in entries}
+            )
+            self._chapters.put(chapter, result)
+        return result.rows
 
     def speakers(self) -> Mapping[str, str]:
         return {

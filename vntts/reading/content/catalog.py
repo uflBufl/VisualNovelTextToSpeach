@@ -48,7 +48,9 @@ class ReadingCatalog:
         return (
             self.dialogue
             if isinstance(self.dialogue, DialogueStore)
-            else MemoryDialogueStore(self.dialogue)
+            else MemoryDialogueStore(
+                self.dialogue, metadata={"game": self.game_name}, game_id=self.game_id
+            )
         )
 
     @cached_property
