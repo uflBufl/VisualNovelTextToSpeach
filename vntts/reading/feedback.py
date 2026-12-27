@@ -61,20 +61,9 @@ ROUTINE_ADVANCE_STATUSES = frozenset(
 )
 
 _MANUAL = {
-    "dispatched": _Message(
-        "Auto advance key sent; a choice/manual boundary is next. Make the "
-        "in-game decision; reading resumes with the next dialogue."
-    ),
-    "waiting": _Message(
-        "A choice/manual boundary is waiting for your in-game decision; no "
-        "second key will be sent."
-    ),
-    "failed": _Message(
-        "The expected choice/manual transition was not confirmed; no second "
-        "key was sent. Make the decision; reading is still watching for the "
-        "next dialogue.",
-        "Make the in-game choice. Reading resumes with the next dialogue.",
-    ),
+    "dispatched": "Auto advance key sent.",
+    "waiting": "No second key will be sent.",
+    "failed": "The next line was not confirmed. No second key was sent.",
 }
 
 
@@ -137,12 +126,12 @@ class ReadingFeedback:
             return _MESSAGES.get(state)
         navigation = self._app.navigation
         with navigation.lock:
-            cursor = navigation.cursor
-            if (
-                cursor is not None
-                and cursor.deterministic_manual_successor() is not None
-            ):
-                return _MANUAL[state]
+            guidance = navigation.recovery.manual_guidance_locked()
+            if guidance:
+                return _Message(
+                    f"{_MANUAL[state]} {guidance}",
+                    guidance if state == "failed" else None,
+                )
         if state == "failed":
             key = auto_advance_key_labels[self._app.settings.auto_advance_key]
             return _Message(

@@ -1,6 +1,7 @@
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -10,6 +11,7 @@ from vntts_artifacts.story_index import write_story_index
 
 from tests import test_controller_transition_observation as fixtures
 from vntts.ocr.result import OCRResult
+from vntts.reading.dialogue import StoryMatchingCancelled
 from vntts.reading.frames import FrameSnapshot
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.candidates import SequenceLineIndex
@@ -47,6 +49,34 @@ class SequenceRecoveryTest(unittest.TestCase):
         app.live_reader.requests.replace_queue.assert_not_called()
         self.assertEqual(cursor.snapshot(), position)
         self.assertEqual(app.dialogue_matcher.current_match, match)
+
+    def test_checksum_reuse_does_not_hide_replacement_rows_or_cancellation(self):
+        app, lines = self.fixture.controller()
+        index = SequenceLineIndex(app.navigation.plan, app.dialogue_matcher.store)
+        original = replace(lines[0])
+        stale = replace(original, text="A different line.")
+        updated = replace(stale, text_sha256=sha256(stale.text.encode()).hexdigest())
+        with (
+            patch.object(
+                index.store,
+                "line_for_id",
+                side_effect=[
+                    original,
+                    original,
+                    stale,
+                    updated,
+                    StoryMatchingCancelled,
+                ],
+            ),
+            patch("vntts.reading.dialogue.sha256", wraps=sha256) as digest,
+        ):
+            self.assertIs(index.canonical_line("event-1"), original)
+            self.assertIs(index.canonical_line("event-1"), original)
+            digest.assert_called_once_with(original.text.encode())
+            self.assertIsNone(index.canonical_line("event-1"))
+            self.assertIs(index.canonical_line("event-1"), updated)
+            with self.assertRaises(StoryMatchingCancelled):
+                index.canonical_line("event-1")
 
     def test_bad_checksum_does_not_replace_current_speech_or_position(self):
         app, _ = self.offer(bad_checksum=True)

@@ -14810,8 +14810,12 @@ class TrayApplicationTest(unittest.TestCase):
                 )
 
         sequence_status = controller.get_live_sequence_status()
+        cursor = Mock()
+        cursor.bounded_visible_successors.return_value = (
+            Mock(event_id="next", is_speech=True),
+        )
         with (
-            patch.object(controller.navigation, "cursor", Mock()),
+            patch.object(controller.navigation, "cursor", cursor),
             patch.object(
                 controller, "poll_live_sequence_status", return_value=sequence_status
             ),

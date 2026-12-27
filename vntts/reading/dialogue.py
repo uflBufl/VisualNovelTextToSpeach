@@ -1,6 +1,8 @@
 """Dialogue identity, story position and the outcome of matching a visible line."""
 
 from dataclasses import dataclass
+from functools import cached_property
+from hashlib import sha256
 from typing import TypeAlias
 
 EXACT_STORY_MATCHES = frozenset(
@@ -31,6 +33,14 @@ class ChapterDialogue:
     story_order: int | None = None
     source_audio_main_story: bool = False
     episode_start_chapter: str | None = None
+
+    @cached_property
+    def has_valid_text_checksum(self) -> bool:
+        """Reuse the checksum check only for this immutable catalog row."""
+        return bool(
+            self.text_sha256
+            and sha256(self.text.encode("utf-8")).hexdigest() == self.text_sha256
+        )
 
     @property
     def has_original_speech(self) -> bool:

@@ -35,7 +35,7 @@ _ANCHORING = {StoryCursorState.UNSYNCHRONIZED, StoryCursorState.ANCHORING}
 
 
 def _guidance(
-    cursor: SequenceCursor, *, indexed_event_id: str | None, candidate_count: int
+    cursor: SequenceCursor, *, indexed_event_id: str | None, manual_guidance: str | None
 ) -> _Guidance:
     """Describe only actions available for this position, in order of priority."""
     if indexed_event_id is not None:
@@ -69,18 +69,8 @@ def _guidance(
             "Story position lost. Choose the line shown in the game.",
             recovery_required=True,
         )
-    if (
-        state == StoryCursorState.MANUAL
-        or cursor.deterministic_manual_successor() is not None
-    ):
-        if candidate_count:
-            return _Guidance(
-                "Make the in-game decision. Reading resumes automatically when the "
-                "next dialogue appears."
-            )
-        return _Guidance(
-            "Continue manually in the game. Set the story position when the next dialogue appears."
-        )
+    if manual_guidance:
+        return _Guidance(manual_guidance)
     event = cursor.current_event
     if event is not None and not event.successors:
         return _Guidance("This is a terminal sequence event. No successor is expected.")
@@ -213,7 +203,11 @@ class SequenceStatusReporter:
         if event is not None and line is None:
             title = app.dialogue_matcher.story_title_for(event.chapter)
         count = len(nav.recovery.expected_events_locked())
-        guidance = _guidance(cursor, indexed_event_id=indexed, candidate_count=count)
+        guidance = _guidance(
+            cursor,
+            indexed_event_id=indexed,
+            manual_guidance=nav.recovery.manual_guidance_locked(),
+        )
         return LiveSequenceStatus(
             app.settings.live_sequence_mode,
             snapshot.state.value,

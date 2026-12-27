@@ -66,7 +66,7 @@ class SequencePlayback:
             event = None if cursor is None else cursor.current_event
             if (
                 cursor is None
-                or cursor.state != StoryCursorState.LOCKED
+                or not cursor.state.allows_playback
                 or event is None
                 or not event.is_speech
             ):
@@ -110,7 +110,7 @@ class SequencePlayback:
                 return lease
             event = cursor.current_event
             if (
-                cursor.state != StoryCursorState.LOCKED
+                not cursor.state.allows_playback
                 or event is None
                 or not event.is_speech
                 or (chunk.line_id is not None and chunk.line_id != event.line_id)

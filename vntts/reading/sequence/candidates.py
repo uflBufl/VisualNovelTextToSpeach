@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
-from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from vntts.reading.dialogue import ChapterDialogue, StoryMatchingCancelled
@@ -45,9 +44,11 @@ class SequenceLineIndex:
         if plan.event_for_line(event.line_id) != event:
             return None
         line = self.store.line_for_id(event.line_id)
-        if line is None or line.line_id != event.line_id or not line.text_sha256:
-            return None
-        if sha256(line.text.encode("utf-8")).hexdigest() != line.text_sha256:
+        if (
+            line is None
+            or line.line_id != event.line_id
+            or not line.has_valid_text_checksum
+        ):
             return None
         return line
 

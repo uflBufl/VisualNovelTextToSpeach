@@ -188,6 +188,44 @@ class SequenceRecovery:
             return ()
         return cursor.bounded_visible_successors()
 
+    def manual_guidance_locked(self) -> str | None:
+        """The picker can repeat a line. OCR alone cannot prove a second visit."""
+        cursor = self._nav.cursor
+        if cursor is None:
+            return None
+        boundary = (
+            cursor.current_event
+            if cursor.state == StoryCursorState.MANUAL
+            else cursor.deterministic_manual_successor()
+        )
+        if boundary is None:
+            return None
+
+        # A later unseen line in the full picker says nothing about the first
+        # visible result of this decision.
+        immediate = cursor.bounded_visible_successors(maximum_visible_depth=1)
+        if boundary.kind == "wait" or not immediate:
+            return (
+                "Continue manually in the game. Set the story position when "
+                "the next dialogue appears."
+            )
+        readable = sum(
+            event.is_speech
+            and event.event_id != cursor.current_event_id
+            and not self._nav.visits.seen(event.event_id)
+            for event in immediate
+        )
+        if not readable:
+            return (
+                "Make the in-game decision, then select the line on screen in Reading."
+            )
+        if readable < len(immediate):
+            return (
+                "Make the in-game decision. In Reading, select any silent line "
+                "or line you have already read."
+            )
+        return "Make the in-game decision. Reading resumes when the next line is recognized."
+
     def expected_options(self) -> tuple[tuple[str, str], ...]:
         with self._nav.lock:
             options = tuple(

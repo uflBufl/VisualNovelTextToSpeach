@@ -543,8 +543,7 @@ class ReadingAudioRouting:
                 if (
                     candidate is not None
                     and candidate.chapter == event.chapter
-                    and candidate.text_sha256
-                    == sha256(candidate.text.encode("utf-8")).hexdigest()
+                    and candidate.has_valid_text_checksum
                 ):
                     rows.append(candidate)
             contexts = fish_context_instructions(plan, rows)

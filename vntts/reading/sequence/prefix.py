@@ -253,7 +253,9 @@ class SequencePrefix:
             cursor is not None
             and app.settings.live_sequence_mode == "audio-auto"
             and app.game_focused
-            and cursor.state in {StoryCursorState.LOCKED, StoryCursorState.PLAYING}
+            and (
+                cursor.state.allows_playback or cursor.state == StoryCursorState.PLAYING
+            )
             and cursor.current_event_id is not None
             and self._nav.visits.admitted(
                 SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)

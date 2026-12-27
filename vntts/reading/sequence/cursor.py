@@ -163,6 +163,11 @@ class StoryCursorState(str, Enum):
     DESYNCHRONIZED = "desynchronized"
     MANUAL = "manual"
 
+    @property
+    def allows_playback(self) -> bool:
+        """A speech event can require a decision after its line is read."""
+        return self in {StoryCursorState.LOCKED, StoryCursorState.MANUAL}
+
 
 @dataclass(frozen=True)
 class StoryCursorSnapshot:
@@ -309,7 +314,7 @@ class StoryCursor:
 
     def begin_playback(self) -> StoryCursorSnapshot:
         event = self._require_current()
-        if self.state != StoryCursorState.LOCKED:
+        if not self.state.allows_playback:
             raise StoryCursorError(f"Cannot play while cursor is {self.state.value}")
         if not event.is_speech:
             raise StoryCursorError(f"Event {event.event_id!r} is not speakable")

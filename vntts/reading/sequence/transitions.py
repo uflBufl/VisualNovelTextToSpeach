@@ -431,6 +431,8 @@ class SequenceTransitions:
         return bool(
             cursor is not None
             and self._nav.audio_active()
-            and cursor.state in {StoryCursorState.LOCKED, StoryCursorState.PLAYING}
+            and (
+                cursor.state.allows_playback or cursor.state == StoryCursorState.PLAYING
+            )
             and self._nav.canonical_line_locked(cursor.current_event_id) is not None
         )

@@ -570,7 +570,7 @@ class StoryCursorTest(unittest.TestCase):
         self.assertEqual(successor, failed)
         self.assertEqual(cursor.state, StoryCursorState.DESYNCHRONIZED)
 
-    def test_manual_and_silent_events_cannot_start_speech_playback(self):
+    def test_automatic_silent_event_cannot_start_speech_playback(self):
         temporary, cursor = self.create_cursor()
         self.addCleanup(temporary.cleanup)
         cursor.anchor_event("event-2")
