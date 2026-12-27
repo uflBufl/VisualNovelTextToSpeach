@@ -1315,6 +1315,11 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
             return
         if not state.can_read:
             return
+        if not state.indexed_current and self.reading_startup.catalog_changed():
+            self.reading_startup.prepare(
+                reading_settings=self.controller.settings, read_once=True
+            )
+            return
         if not self._audio_runtime_available():
             return
         self.session_timings.begin_reading(requested_at)
@@ -1695,6 +1700,7 @@ class TrayApplication(ConfigurationApplyMixin, DurableSettingsMixin, QObject):
         dialog.sources.sourceSelected.connect(
             self.dashboard.character_browser.set_game_content
         )
+        dialog.sources.catalogImported.connect(self.reading_startup.catalog_imported)
         dialog.preparedNarratorRequested.connect(
             partial(self._restore_prepared_narration, dialog)
         )

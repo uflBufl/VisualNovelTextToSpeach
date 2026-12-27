@@ -23,7 +23,10 @@ from vntts.settings import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from vntts.app import TrayApplication
+    from vntts.reading.content.story_content import GameContent
 
 
 def window_recovery_hint(error: BaseException) -> str | None:
@@ -54,6 +57,33 @@ class ReadingStartupController(QObject):
         self.retry_settings: AppSettings | None = None
         self._retry_start: ReadingStart | None = None
         self.window_hint: str | None = None
+        self._superseded_catalogs: dict[Path, str] = {}
+
+    def catalog_imported(self, content: GameContent) -> None:
+        # Stories can publish while Reading is live. Keep the current matcher
+        # and queued speech until the next request, even if Stories closes.
+        path = content.story_index
+        self._superseded_catalogs.pop(path, None)
+        snapshot = self.tray.controller.prepared_audio.snapshot
+        if snapshot is None:
+            return
+        for catalog in snapshot.catalogs:
+            if catalog.story_index == path:
+                digest = catalog.revision.source_sha256
+                if digest != content.story_index_sha256:
+                    self._superseded_catalogs[path] = digest
+                return
+
+    def catalog_changed(self) -> bool:
+        """Only a replacement in the loaded game's scope requires setup."""
+        if not self._superseded_catalogs:
+            return False
+        snapshot = self.tray.controller.prepared_audio.snapshot
+        return snapshot is not None and any(
+            self._superseded_catalogs.get(catalog.story_index)
+            == catalog.revision.source_sha256
+            for catalog in snapshot.catalogs
+        )
 
     def clear_retry(self) -> None:
         self.retry_settings = None
@@ -142,6 +172,13 @@ class ReadingStartupController(QObject):
                 start_live=True, reading_settings=pending, reveal_game=reveal_game
             )
             return False
+        if not window_checked and not from_ocr and self.catalog_changed():
+            self.prepare(
+                start_live=True,
+                reading_settings=tray.controller.settings,
+                reveal_game=reveal_game,
+            )
+            return False
         if not window_checked:
             tray.session_timings.begin_reading(monotonic())
         if not tray._audio_runtime_available():
@@ -187,6 +224,7 @@ class ReadingStartupController(QObject):
         self,
         *,
         start_live: bool = False,
+        read_once: bool = False,
         require_preparation: bool = False,
         reading_settings: AppSettings | None = None,
         reveal_game: bool = False,
@@ -205,7 +243,7 @@ class ReadingStartupController(QObject):
             )
             tray.dashboard.show_voices()
             return
-        if start_live:
+        if start_live or read_once:
             tray.session_timings.begin_reading(monotonic())
         if not tray._audio_runtime_available():
             tray._set_reading_status(
@@ -213,7 +251,7 @@ class ReadingStartupController(QObject):
             )
             return
 
-        # Only a retry explicitly carries forward a failed window's source.
+        # A retry or catalog refresh keeps the requested playback source.
         reading = reading_settings or self.source_settings(
             require_preparation=require_preparation
         )
@@ -256,12 +294,17 @@ class ReadingStartupController(QObject):
         reuse = tray.session_owner.can_reuse_runtime(reading)
         resume = start_live or (reuse and tray.controller.is_live_running is True)
         generation = tray._begin_controller_lifecycle(preserve_runtime=reuse)
-        tray.lifecycle.reading_start = ReadingStart(
-            generation, resume, reading, reason, reuse_runtime=reuse
+        tray.lifecycle.reading_start = start = ReadingStart(
+            generation,
+            resume,
+            reading,
+            reason,
+            reuse_runtime=reuse,
+            read_once=read_once,
         )
         tray._set_reading_status(
             "Reading will start automatically when ready."
-            if resume
+            if start.autostart
             else "Preparing reading. Controls will unlock when ready."
         )
         tray.reading_controls.refresh_playback()
@@ -296,17 +339,24 @@ class ReadingStartupController(QObject):
                 "a second TTS generation."
             )
         elif settings is not None and not (
-            start.start_live and tray.lifecycle.may_resume(start.generation)
+            start.autostart and tray.lifecycle.may_resume(start.generation)
         ):
             tray._set_reading_status("Reading is ready. Select Start reading.")
         if tray.hotkey_listener is None:
             tray.schedule_hotkeys()
         if (
-            start.start_live
+            start.autostart
             and tray.lifecycle.may_resume(start.generation)
             and not tray.controller.is_live_running
         ):
-            tray.toggle_live(window_checked=True)
+            if self.catalog_changed():
+                tray._set_reading_status(
+                    "Stories changed during setup. Start reading again."
+                )
+            elif start.read_once:
+                tray.read_once(indexed_current=False)
+            else:
+                tray.toggle_live(window_checked=True)
 
     def _start_failed(self, start: ReadingStart, error: Exception | None) -> None:
         tray = self.tray

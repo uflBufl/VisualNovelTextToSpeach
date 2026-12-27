@@ -13,10 +13,11 @@
 
 ## Reading
 
-- [ ] In an already unlocked macOS map replay, verify the narrator reads an
-  unsigned turn once and the next speaker resumes. One example is The Faerie
-  Trove I (`4062002`, turns 4-6) with Bozzetto, the narrator and Angelica.
-  Leave choices to the player.
+- [ ] Once the player has unlocked Corner of the Otherworld on macOS, replay
+  an open Ashmere Reading Club conversation under Ties of the Story. In The
+  Faerie Trove II (`4062008`, turns 1-3), verify Bozzetto, one narrator turn
+  and Coppélia. Alternatively, check Bozzetto, the narrator and Angelica in
+  The Faerie Trove I (`4062002`, turns 4-6). Leave choices to the player.
 - [ ] On a saved Nebelmonat route eligible for the flowerpot achievement,
   start Reading before `302006077`. After the player's choice, verify a single
   silent advance from banner `302006092` and playback of `302006085` with

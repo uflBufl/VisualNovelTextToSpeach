@@ -908,6 +908,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
                     thread_pool=pool,
                 )
                 self.addCleanup(dialog.deleteLater)
+                imported = []
+                dialog.sources.catalogImported.connect(imported.append)
                 dialog.show()
                 self.application.processEvents()
                 importer.installed_story_changed.assert_not_called()
@@ -939,6 +941,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             self.assertIsNot(dialog.workflow.stage, PreparationStage.IMPORTING)
             self.assertEqual(len(self._source_actions(dialog)), 1)
             self.assertEqual(dialog.current_content().story_index_sha256, "f" * 64)
+            self.assertEqual(imported, [updated])
             self.assertFalse(obsolete_cache.exists())
             importer.import_installed.assert_called_once()
 
@@ -1361,6 +1364,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.assertFalse(dialog.isWindow())
         dialog.selection_panel.header.checkbox.click()
         selected = dialog.selected_story_ids()
+        imported = []
+        dialog.sources.catalogImported.connect(imported.append)
         dialog.selection_panel.detect_game_action.trigger()
         write_story_index(root / "game", generated_text="Committed changes.")
         updated = inspect_story_index(path)
@@ -1368,6 +1373,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         dialog.cancel_button.click()
         self.run_next_task(pool)
         self.assertEqual(dialog.current_content(), updated)
+        self.assertEqual(imported, [updated])
         self.assertEqual(dialog.selected_story_ids(), selected)
         self.assertFalse(dialog.isHidden())
         self.assertNotIn("cancel", dialog.selection_panel.source_status.text().lower())
@@ -6047,6 +6053,8 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
             thread_pool=pool,
         )
 
+        imported = []
+        dialog.sources.catalogImported.connect(imported.append)
         dialog.selection_panel.detect_game_action.trigger()
         dialog.cancel_button.click()
 
@@ -6055,6 +6063,7 @@ class OfflineAudioPreparationDialogTest(unittest.TestCase):
         self.run_next_task(pool)
 
         self.assertIsNot(dialog.workflow.stage, PreparationStage.IMPORTING)
+        self.assertFalse(imported)
         self.assertEqual(
             dialog.selection_panel.source_status.text(), "Game import cancelled."
         )

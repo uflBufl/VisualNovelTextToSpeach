@@ -1,5 +1,7 @@
 """Reading retries belong to the requested story and capture target."""
 
+from dataclasses import replace
+from functools import partial
 from threading import Event, Thread
 from unittest.mock import Mock, call, patch
 
@@ -7,11 +9,15 @@ from PySide6.QtCore import QThreadPool, QTimer
 
 from tests.qt_task_fixtures import ManualThreadPool, release_and_wait_for_pool
 from tests.reading.ui.test_preparation_lifecycle import ReadingTrayTestCase
-from tests.story_fixtures import write_synthetic_game_pack
+from tests.story_fixtures import write_story_index, write_synthetic_game_pack
 from vntts.app import TrayApplication
 from vntts.capture.window import WindowNotFoundError
+from vntts.controller import AppController
 from vntts.game_pack import apply_game_pack
 from vntts.ocr.assets import RecognitionFilesUnavailable
+from vntts.prepared_audio.store import PreparedAudioStore
+from vntts.reading.content.discovery import discover_prepared_audio
+from vntts.reading.content.story_index import inspect_story_index
 from vntts.settings import AppSettings
 from vntts.speech.backends.moss.cpp_installation import MossCppInstallRequired
 from vntts.speech.errors import SpeechRuntimeError
@@ -28,6 +34,96 @@ class ReadingStartupTest(ReadingTrayTestCase):
         )
         tray.set_ready(True)
         return tray, controller, panel
+
+    def test_hotkey_reads_replaced_catalog_only_after_the_current_run(self):
+        root = self.root / "game-content" / "reverse1999" / "reverse1999"
+        path = write_story_index(root)
+        settings = AppSettings(
+            onboarding_completed=True,
+            capture_mode="screen",
+            discover_text_layouts=False,
+            story_index=str(path),
+            audio_source_policy="prefer-game-audio",
+        )
+        tray = TrayApplication(
+            self.application,
+            settings,
+            controller_factory=partial(
+                AppController,
+                prepared_audio_store=PreparedAudioStore(
+                    self.root / "pregeneration" / "jobs"
+                ),
+            ),
+        )
+        self.trays.append(tray)
+        tray.speech_runtime_timer.stop()
+        controller = tray.controller
+        controller.live_reader = Mock(is_running=True)
+        controller.live_reader.runtime_control_snapshot.return_value = {}
+        controller.speech_backend = Mock()
+        controller.prepared_audio.refresh(force=True)
+        tray.set_ready(True)
+        matcher = controller.dialogue_matcher
+        backend = controller.speech_backend
+        pool = self._queue_reading(tray)
+        updated = inspect_story_index(
+            write_story_index(root, generated_text="New line.")
+        )
+        tray.reading_startup.catalog_imported(updated)
+        self.assertIs(controller.dialogue_matcher, matcher)
+        self.assertIs(controller.speech_backend, backend)
+        self.assertFalse(pool.tasks)
+
+        controller.live_reader.is_running = False
+        with (
+            patch.object(tray, "schedule_hotkeys"),
+            patch.object(tray.live_scope, "start", return_value=True) as start,
+        ):
+            tray.signals.live_requested.emit()
+            self.application.processEvents()
+            start.assert_not_called()
+            self.assertTrue(tray.lifecycle.reading_start.reuse_runtime)
+            self._finish_reading(pool)
+            start.assert_called_once_with()
+            line = controller.dialogue_matcher.line_for_id("reverse1999:2")
+            self.assertEqual(line.text, "New line.")
+            tray.reading_startup.catalog_imported(updated)
+            self.assertTrue(tray.toggle_live())
+            self.assertFalse(pool.tasks)
+
+    def test_catalog_reload_keeps_progressive_selection_and_read_once_intent(self):
+        tray, controller, panel = self._window_tray()
+        selected = panel.current_settings
+        self._attach(tray, selected)
+        root = self.root / "game-content"
+        path = write_story_index(root / "reverse1999" / "reverse1999")
+        previous = discover_prepared_audio(catalog_root=root)
+        controller.prepared_audio.snapshot = previous
+        updated = inspect_story_index(
+            write_story_index(path.parent, generated_text="New line.")
+        )
+        tray.reading_startup.catalog_imported(
+            replace(updated, story_index=self.root / "other.jsonl")
+        )
+        self.assertFalse(tray.reading_startup.catalog_changed())
+        tray.reading_startup.catalog_imported(updated)
+        pool = self._queue_reading(tray)
+        with patch.object(tray, "schedule_hotkeys"):
+            tray.read_once()
+            self.assertEqual(tray.lifecycle.reading_start.settings, selected)
+            controller.read_once.assert_not_called()
+            tray.lifecycle.begin_stop()
+            self._finish_reading(pool)
+            controller.read_once.assert_not_called()
+            tray.set_ready(True)
+            tray.read_once()
+            controller.prepared_audio.snapshot = discover_prepared_audio(
+                catalog_root=root, previous=previous, revalidate_previous=True
+            )
+            self._finish_reading(pool)
+        controller.read_once.assert_called_once_with()
+        controller.toggle_live.assert_not_called()
+        self.assertEqual(tray.preparation_reading.loaded_settings(), selected)
 
     def test_warm_plan_loading_keeps_qt_responsive_and_finishes_once(self):
         self._check_plan_loading(configuring=False)

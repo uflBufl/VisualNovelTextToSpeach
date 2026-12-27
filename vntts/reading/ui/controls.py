@@ -81,7 +81,7 @@ class ReadingControls(QObject):
         start = tray.lifecycle.reading_start
         autostart = (
             start is not None
-            and start.start_live
+            and start.autostart
             and tray.lifecycle.may_resume(start.generation)
         )
         snapshot = self._snapshot()

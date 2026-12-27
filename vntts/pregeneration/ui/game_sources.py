@@ -39,6 +39,7 @@ class GameSourceController(QObject):
     activityChanged = Signal(bool)
     loadingChanged = Signal(bool)
     sourceSelected = Signal(object)
+    catalogImported = Signal(object)
     catalogInvalidated = Signal()
     jobRefreshed = Signal(object, object)
     importProgress = Signal(object)
@@ -537,6 +538,7 @@ class GameSourceController(QObject):
         self.discovery_message.setText("Finding local stories...")
         if error is None and isinstance(content, GameContent):
             # A late stop can arrive after the importer has committed the new index.
+            self.catalogImported.emit(content)
             self.select_content(
                 content,
                 "Updated stories from the installed game."

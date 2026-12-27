@@ -22,6 +22,11 @@ class ReadingStart:
     settings: AppSettings | None = None
     sequence_reason: SequenceUnavailableReason | None = None
     reuse_runtime: bool = False
+    read_once: bool = False
+
+    @property
+    def autostart(self) -> bool:
+        return self.start_live or self.read_once
 
 
 @dataclass(frozen=True)
