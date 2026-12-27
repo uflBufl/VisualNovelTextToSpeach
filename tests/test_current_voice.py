@@ -81,7 +81,9 @@ class CurrentVoiceTests(unittest.TestCase):
         changed = CurrentVoiceSnapshot.capture(self.library, self.settings, first)
         self.assertIsNot(changed, first)
         self.assertTrue(first.matches(entry))
+        self.assertTrue(first.may_match(entry, None))
         self.assertFalse(changed.matches(entry))
+        self.assertFalse(changed.may_match(entry, None))
         self.assertTrue(changed.matches(recording("Ada", (new,))))
         self.library.select("Ada", route="voice", source_sha256s=(old,))
         returned = CurrentVoiceSnapshot.capture(self.library, self.settings, changed)
@@ -98,6 +100,7 @@ class CurrentVoiceTests(unittest.TestCase):
         self.assertNotEqual(binding.source_sha256s, (original_hash,))
         snapshot = CurrentVoiceSnapshot.capture(self.library, self.settings)
         self.assertTrue(snapshot.matches(recording("Ada", binding.source_sha256s)))
+        self.assertTrue(snapshot.may_match(recording("Ada", (original_hash,)), None))
         entry = recording("Ada", ("c" * 64,))
         self.assertFalse(snapshot.matches(entry))
         self.assertTrue(
@@ -364,6 +367,8 @@ class CurrentVoiceTests(unittest.TestCase):
         entry = recording("Ada", ("c" * 64,))
         snapshot = CurrentVoiceSnapshot.capture(self.library, self.settings)
         self.assertFalse(snapshot.matches(entry))
+        self.assertFalse(snapshot.may_match(entry, None))
+        self.assertTrue(snapshot.may_match(entry, sources))
         self.assertTrue(
             snapshot.matches(entry, reference_source_sha256s=sources.for_entry(entry))
         )

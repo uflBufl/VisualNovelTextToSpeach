@@ -156,6 +156,15 @@ class DiscoveredAudioLibrary(PlaybackLibrary):
         routes = self.routes.get((line_id, text_sha256))
         if not routes:
             return []
+        voices = self.entry_filter
+        # Reject only the entire group. If any take might play, the other
+        # sources still count for speaker conflicts and original speech.
+        if isinstance(voices, CurrentVoiceSnapshot) and not any(
+            source.voice_manifest not in self.invalid_reference_manifests
+            and voices.may_match(entry, self._references(source))
+            for source, entry in routes
+        ):
+            return []
         owner = routes[0][0].owner
         current = self._current_line(owner, line_id)
         current_identity = canonical_identity(current) if current is not None else None
@@ -302,17 +311,22 @@ class DiscoveredAudioLibrary(PlaybackLibrary):
             return self.entry_filter(entry)
         if source.voice_manifest in self.invalid_reference_manifests:
             return False
-        references = (
-            self.reference_sources.get(source.voice_manifest)
-            if source.voice_manifest is not None
-            else None
-        )
+        references = self._references(source)
         return self.entry_filter.matches(
             entry,
             role=role,
             reference_source_sha256s=references.for_entry(entry)
             if references
             else None,
+        )
+
+    def _references(
+        self, source: PreparedAudioSource
+    ) -> RecordedReferenceSources | None:
+        return (
+            self.reference_sources.get(source.voice_manifest)
+            if source.voice_manifest is not None
+            else None
         )
 
     def _speaker_recordings(

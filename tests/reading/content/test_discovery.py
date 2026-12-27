@@ -2001,6 +2001,93 @@ class PreparedAudioDiscoveryTests(unittest.TestCase):
                 self.assertIsNone(library.find(line_id, text_hash))
             self.assertFalse(library.runtime_progress)
 
+    def test_legacy_recordings_need_no_story_lookup_to_reject_automatic_playback(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            pack, key, _, digest, wav = write_synthetic_game_pack(root / "legacy")
+            snapshot = discover_prepared_audio(game_pack=pack)
+            source = snapshot.sources[0]
+            current = CurrentVoiceSnapshot.capture(
+                VoiceLibrary(root / "voices"), AppSettings()
+            )
+            with patch.object(
+                source.store, "line_for_id", side_effect=AssertionError("story lookup")
+            ):
+                library = snapshot.library_for(current)
+                self.assertEqual(list(library.iter_entries()), [])
+                self.assertFalse(library.has_entry(key, digest))
+                self.assertIsNone(library.reserve(key, digest))
+                self.assertEqual(
+                    library.find_with_preflight(key, digest),
+                    (None, "generated-audio-no-compatible-recording"),
+                )
+            self.assertEqual(source.library.find(key, digest).audio_path, wav)
+
+    def test_legacy_take_still_counts_for_ambiguous_speakers_and_original_speech(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            voices = VoiceLibrary(root / "voices")
+            pack, key, _, digest, _ = write_synthetic_game_pack(root / "legacy")
+            legacy = discover_prepared_audio(game_pack=pack).sources[0]
+            pack, *_ = self._recorded_pack(
+                root / "new", voices, "pocket-tts", "pocket-tts:english:revision"
+            )
+            current = discover_prepared_audio(game_pack=pack).sources[0]
+            active = CurrentVoiceSnapshot.capture(
+                voices, AppSettings(speech_backend="pocket-tts")
+            )
+            line = legacy.store.line_for_id(key)
+            for other, eligible in (
+                (line, True),
+                (replace(line, speaker="Bea"), False),
+                (
+                    replace(
+                        line,
+                        source_audio_authoritative=True,
+                        source_audio_status="available",
+                        source_audio_completeness="full",
+                        source_audio_duration_seconds=1.0,
+                    ),
+                    False,
+                ),
+            ):
+                old = replace(legacy, store=MemoryDialogueStore((other,)))
+                for sources in ((old, current), (current, old)):
+                    library = PreparedAudioSnapshot(sources).library_for(active)
+                    reference = library.reserve(key, digest)
+                    self.assertEqual(reference is not None, eligible)
+                    if eligible:
+                        self.assertEqual(reference.manifest_root, pack.parent)
+
+    def test_removed_reference_skips_the_story_but_other_roles_do_not_authorize_it(
+        self,
+    ):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            voices = VoiceLibrary(root / "voices")
+            pack, key, _, digest, _ = self._recorded_pack(
+                root / "pack", voices, "pocket-tts", "pocket-tts:english:revision"
+            )
+            snapshot = discover_prepared_audio(game_pack=pack)
+            settings = AppSettings(speech_backend="pocket-tts")
+            previous = CurrentVoiceSnapshot.capture(voices, settings)
+            self.assertTrue(snapshot.library_for(previous).has_entry(key, digest))
+            voices.select("Ada", route="narrator")
+            changed = CurrentVoiceSnapshot.capture(voices, settings, previous)
+            with patch.object(
+                snapshot.sources[0].store,
+                "line_for_id",
+                side_effect=AssertionError("story lookup"),
+            ):
+                self.assertFalse(snapshot.library_for(changed).has_entry(key, digest))
+
+            reference = voices.discover("Bea", pack.parent / "voices" / "ada.wav")
+            voices.select("Bea", route="voice", source_sha256s=(reference.sha256,))
+            other = CurrentVoiceSnapshot.capture(voices, settings, changed)
+            entry = snapshot.sources[0].library.index.entries[0]
+            self.assertTrue(other.may_match(entry, None))
+            self.assertFalse(snapshot.library_for(other).has_entry(key, digest))
+
     def test_unchanged_canonical_lines_reuse_audio_across_catalog_revisions(self):
         with TemporaryDirectory() as temporary:
             pack, line_id, _text, text_hash, _wav = write_synthetic_game_pack(

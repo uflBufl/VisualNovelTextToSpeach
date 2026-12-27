@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 from vntts_artifacts.voice_manifest import (
@@ -160,6 +161,34 @@ class CurrentVoiceSnapshot:
             identity = None
         self._identities[key] = identity
         return identity
+
+    @cached_property
+    def _active_references(self) -> frozenset[str]:
+        # A converted reference is also identified by its original source.
+        return frozenset(
+            hashes[0]
+            for binding in self.library.bindings()
+            if binding.route == "voice"
+            for hashes in (
+                binding.source_sha256s,
+                voice_binding_original_references(binding),
+            )
+            if hashes
+        )
+
+    def may_match(
+        self, entry: GeneratedAudioEntryLike, sources: RecordedReferenceSources | None
+    ) -> bool:
+        """Rule out impossible voices before resolving the story's actual role."""
+        recorded = recorded_voice_identity(entry)
+        if recorded is None:
+            return False
+        references = recorded["reference_sha256s"]
+        if not references or references[0] in self._active_references:
+            # Built-in voices and model defaults need the role-specific check.
+            return True
+        original = sources.for_entry(entry) if sources is not None else None
+        return original is not None and original[0] in self._active_references
 
     def matches(
         self,
