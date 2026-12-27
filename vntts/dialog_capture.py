@@ -104,6 +104,8 @@ class CapturedDialogFrame(ReadingObservation):
     capture_region: DialogRegion | None = None
     recognized_result: OCRResult | None = None
     layout_detection_ms: float = 0.0
+    # A typing turn can keep matching context without exposing a playable document.
+    pending_document_id: str | None = None
 
     _layout: _FrameLayout | None = field(
         default=None, kw_only=True, repr=False, compare=False
@@ -131,7 +133,11 @@ class CapturedDialogFrame(ReadingObservation):
         object.__setattr__(self, "ocr_regions", effective)
 
     def as_pending(
-        self, layout_id: str | None = None, *, document: ReadingDocument | None = None
+        self,
+        layout_id: str | None = None,
+        *,
+        document: ReadingDocument | None = None,
+        pending_document_id: str | None = None,
     ) -> "CapturedDialogFrame":
         """Hold story reading without carrying over text or a previous input target."""
         return replace(
@@ -143,6 +149,7 @@ class CapturedDialogFrame(ReadingObservation):
             silent_event_id=None,
             recognized_result=None,
             document=document,
+            pending_document_id=pending_document_id,
             page_lines=(),
         )
 

@@ -187,12 +187,25 @@ class ReadingNotices:
         notice.completed_at = None
         return True
 
-    def hold_document(self, *, cancelled: Callable[[], bool]) -> bool:
-        """Tolerate one inconclusive frame without treating it as dismissal."""
+    def hold_document(
+        self, *, cancelled: Callable[[], bool], pending_id: str | None = None
+    ) -> bool:
+        """Retain a confirmed position, or tolerate one inconclusive frame."""
         with self._reader.state_lock:
             check_cancelled(cancelled)
             notice = self._current_locked()
-            if notice is None or notice.document is None or notice.missing_frame:
+            if notice is None or notice.document is None:
+                return False
+            if pending_id is not None:
+                if notice.document.id != pending_id:
+                    return False
+                # Cancel queued speech. A single uncertain capture must not
+                # cut off audio that has already reached the device.
+                notice.missing_frame = False
+                if self.occupies_output and not notice.playback_attempted:
+                    notice.interrupted = True
+                return True
+            if notice.missing_frame:
                 return False
             notice.missing_frame = True
             return True
@@ -225,20 +238,23 @@ class ReadingNotices:
         reader = self._reader
         is_document = notice.document is not None
 
-        def current() -> bool:
+        def current(*, admitting: bool = False) -> bool:
             with reader.state_lock:
-                return (
+                allowed = (
                     not notice.interrupted
                     and (not reader.paused or is_document)
                     and self._current_locked() is notice
                 )
+                if allowed and admitting:
+                    notice.playback_attempted = True
+                return allowed
 
         if not current() or not reader.capture.is_focused():
             return
         # Checking window focus can block while another thread replaces the notice.
         if not current():
             return
-        admission = PcmAdmission(current)
+        admission = PcmAdmission(lambda: current(admitting=True))
         token = pcm_admission_context.set(admission)
         guard_token = stream_guard_context.set(current)
         pause_token = playback_pause_context.set(

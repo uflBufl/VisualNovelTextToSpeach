@@ -13,11 +13,14 @@
 
 ## Reading
 
-- [ ] When an already unlocked map replay on macOS includes unvoiced text
-  between named speakers, verify the narrator reads it once and the next
-  speaker resumes. Use only previously opened scenes and leave choices to the player.
-- [ ] On a saved anecdote route eligible for flowerpot achievement banner
-  `302006092`, verify a single advance and an open ending screen.
+- [ ] In an already unlocked macOS map replay, verify the narrator reads an
+  unsigned turn once and the next speaker resumes. One example is The Faerie
+  Trove I (`4062002`, turns 4-6) with Bozzetto, the narrator and Angelica.
+  Leave choices to the player.
+- [ ] On a saved Nebelmonat route eligible for the flowerpot achievement,
+  start Reading before `302006077`. After the player's choice, verify a single
+  silent advance from banner `302006092` and playback of `302006085` with
+  the ending screen left open.
 - [ ] Automate WGC regression tests with a synthetic window. Compare static
   and changing frames at 0 and 250 ms intervals and verify recovery after
   resize and simulated scale changes. Use saved recordings to check frame

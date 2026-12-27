@@ -42,8 +42,9 @@ class MapReader:
         )
         if match is None:
             return None
-        if match == "pending":
-            return frame.as_pending("map")
+        if isinstance(match, str):
+            anchor = current.id if match == "typing" and current else None
+            return frame.as_pending("map", pending_document_id=anchor)
         if note_heading is not None and (
             match.kind != "note"
             or prepare_text(match.lines[0].text).key != note_heading

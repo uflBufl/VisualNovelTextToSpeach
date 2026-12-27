@@ -395,6 +395,41 @@ class MapTextIndexTest(unittest.TestCase):
                 result = index.match(history, 70, current_id=current.line_id)
                 self.assertEqual(result.rows, (turn,))
 
+    def test_only_a_detached_central_continue_icon_can_follow_a_complete_bubble(self):
+        index = map_index(map_store((self.dialogue,)))
+        bubble = (line(self.dialogue.speaker, y=0.55), line(self.dialogue.text, y=0.59))
+        mark = line("V", x=0.49, y=0.67, width=0.02, height=0.018)
+        for icon in (mark, replace(mark, text=".")):
+            match = index.match((*bubble, icon), 70, current_id=self.dialogue.line_id)
+            self.assertEqual(match.lines, bubble)
+        for text in (
+            replace(mark, text="I"),
+            line("V", x=0.20, y=0.67),
+            line("Wait!", y=0.67),
+        ):
+            self.assertIsNone(
+                index.match((*bubble, text), 70, current_id=self.dialogue.line_id)
+            )
+
+    def test_faint_label_does_not_hide_an_independent_narrator_paragraph(self):
+        narration = row(
+            self.dialogue.chapter,
+            2,
+            "The pilot lowers the anchor behind the lighthouse.",
+        )
+        index = map_index(map_store((self.dialogue, narration)))
+        faint = line(self.dialogue.speaker, y=0.20, confidence=20)
+        body = line(narration.text, y=0.57)
+        self.assertEqual(index.match((faint, body), 70).rows, (narration,))
+        self.assertIsNone(index.match((faint, line(self.dialogue.text, y=0.24)), 70))
+
+    def test_ordinary_story_line_is_not_a_typing_prefix_in_the_previous_chat(self):
+        story = row("story", 1, "We.", speaker="Ada")
+        next_turn = row(self.dialogue.chapter, 2, "We leave at sunrise.", speaker="Ada")
+        index = map_index(map_store((self.dialogue, next_turn, story)))
+        ordinary = (line(story.speaker, y=0.74), line(story.text, y=0.80))
+        self.assertIsNone(index.resolve(ordinary, 70, current_id=self.dialogue.line_id))
+
     def test_short_dialogue_requires_nearby_speaker_and_unique_line(self):
         ferry = row(self.dialogue.chapter, 2, "No chance!", speaker="Ferry Pilot")
         keeper = row(self.dialogue.chapter, 3, "No chance!", speaker="Harbor Keeper")
@@ -443,7 +478,7 @@ class MapTextIndexTest(unittest.TestCase):
         index = map_index(map_store((self.dialogue, story, same, other)))
         lines = (line("Ada", y=0.40), line(story.text))
         self.assertIsNone(index.match(lines, 70))
-        self.assertFalse(index.dialogue_pending(lines, 70))
+        self.assertIsNone(index.resolve(lines, 70, current_id=None))
         self.assertEqual(
             index.match(lines, 70, current_id=self.dialogue.line_id).rows, (same,)
         )
@@ -459,7 +494,7 @@ class MapTextIndexTest(unittest.TestCase):
         for text in ("Hmm", ordinary.text):
             lines = (actor, line(text))
             self.assertIsNone(index.match(lines, 70))
-            self.assertFalse(index.dialogue_pending(lines, 70))
+            self.assertIsNone(index.resolve(lines, 70, current_id=None))
         self.assertEqual(index.match((actor, line(opening.text)), 70).rows, (opening,))
 
     def test_named_turn_is_distinct_from_a_quote_in_an_article(self):

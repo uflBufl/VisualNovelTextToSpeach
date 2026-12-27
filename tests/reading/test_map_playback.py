@@ -10,6 +10,7 @@ from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
 from tests.reading.test_map_text import line, map_store, row
+from vntts.audio.control import pcm_admission_context
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.capture.targets import WindowCaptureTarget
 from vntts.controller import AppController
@@ -508,6 +509,138 @@ class MapPlaybackTest(unittest.TestCase):
         self.click.assert_not_called()
         self.key.assert_not_called()
         self.reader.advance.callback.assert_not_called()
+
+    def test_typing_between_narrated_turns_keeps_the_position_without_replaying(self):
+        self.enable_map_advance()
+        chapter = "map:dialogue:json_college_story_dialog:2"
+        first = row(chapter, 1, self.pilot.text, speaker=self.pilot.speaker)
+        scene = row(chapter, 2, "The pilot lowers the anchor.")
+        pause = row(chapter, 3, "Silence.")
+        reply = row(chapter, 4, "Wait!", speaker="Ada")
+        turns = (first, scene, pause, reply)
+        self.controller.dialogue_matcher = DialogueMatcher(map_store(turns))
+        history = [line(first.speaker, y=0.20), line(first.text, y=0.24)]
+        footer = line("Continue", y=0.91)
+
+        def finish(turn):
+            frame = self.capture(*history, footer)
+            self.assertEqual(frame.document.rows, (turn,))
+            self.playback.run_next().result()
+
+        finish(first)
+        history.append(line(scene.text, y=0.38))
+        finish(scene)
+        # A small paragraph gap can leave both entries in one OCR group.
+        for partial in (line("Si", y=0.45), line(pause.text, y=0.45, confidence=20)):
+            pending = self.capture(*history, partial, footer)
+            self.assertIsNone(pending.document)
+            self.assertIsNone(pending.recognized_result)
+            self.assertIsNone(pending.continue_point)
+            self.assertFalse(pending.navigation_allowed)
+            self.assertFalse(self.playback.jobs)
+            self.assertEqual(self.reader.notices.open_document.rows, (scene,))
+        history.append(line(pause.text, y=0.45))
+        finish(pause)
+        # The short answer ends to the left of its right-aligned name.
+        history.extend(
+            (
+                line(reply.speaker, x=0.68, y=0.58, width=0.08),
+                line(reply.text, y=0.62, width=0.16),
+            )
+        )
+        finish(reply)
+        self.assertEqual(
+            [call.args[:2] for call in self.live.call_args_list],
+            [(turn.speaker, turn.text) for turn in turns],
+        )
+        self.click.assert_not_called()
+        self.key.assert_not_called()
+
+    def test_faint_new_speaker_cannot_advance_the_previous_bubble(self):
+        self.enable_map_advance()
+        previous = (line(self.pilot.speaker, y=0.20), line(self.pilot.text, y=0.24))
+        label = line(self.next.speaker, y=0.45)
+        body = line(self.next.text, y=0.49)
+        self.capture(*previous)
+        self.playback.run_next().result()
+        weak = replace(label, confidence=20)
+        for suffix in ((weak,), (weak, body), (label, replace(body, text="Only"))):
+            waiting = self.capture(*previous, *suffix)
+            self.assertIsNone(waiting.document)
+            self.assertIsNone(waiting.continue_point)
+            self.assertFalse(self.playback.jobs)
+            self.click.assert_not_called()
+        scrolled = self.capture(weak, body)
+        self.assertIsNone(scrolled.document)
+        self.assertFalse(scrolled.navigation_allowed)
+        self.assertFalse(self.playback.jobs)
+        complete = self.capture(*previous, label, body)
+        self.assertEqual(complete.document.rows, (self.next,))
+        self.playback.run_next().result()
+        self.capture(*previous, label, body)
+        self.click.assert_called_once_with(
+            ANY, ANY, complete.continue_point, content_size=ANY, refusal=ANY
+        )
+        self.capture(*previous, label, body, line("END OF DIALOGUE", y=0.63))
+        self.assertIsNone(self.reader.notices.open_document)
+        self.key.assert_not_called()
+
+    def test_map_speaker_alone_does_not_hold_unrelated_story_dialogue(self):
+        self.capture(line(self.pilot.speaker, y=0.20), line(self.pilot.text, y=0.24))
+        self.playback.run_next().result()
+        ordinary = (line("Ada", y=0.74), line("We're here.", y=0.80))
+        self.capture(*ordinary)
+        resumed = self.capture(*ordinary)
+        self.assertEqual(resumed.layout_kind, "dialogue")
+        self.assertTrue(resumed.navigation_allowed)
+        self.assertIsNone(self.reader.notices.open_document)
+
+    def test_typing_a_new_turn_cancels_the_queued_voice_but_keeps_context(self):
+        self.enable_map_advance()
+        previous = (line(self.pilot.speaker, y=0.20), line(self.pilot.text, y=0.24))
+        label = line(self.next.speaker, y=0.45)
+        first = self.capture(*previous)
+        for _ in range(2):
+            waiting = self.capture(*previous, label, line("Only", y=0.49))
+            self.assertIsNone(waiting.document)
+            self.assertIs(self.reader.notices.open_document, first.document)
+        self.playback.run_next().result()
+        self.live.assert_not_called()
+        self.click.assert_not_called()
+        self.reader.interrupt_speech.assert_not_called()
+        self.capture(*previous, label, line(self.next.text, y=0.49))
+        self.playback.run_next().result()
+        self.live.assert_called_once_with(self.next.speaker, self.next.text, ANY)
+
+    def test_uncertain_frame_during_speech_does_not_cut_off_the_current_turn(self):
+        self.enable_map_advance()
+        name = line(self.pilot.speaker, y=0.20)
+        body = line(self.pilot.text, y=0.24)
+
+        def speak(_speaker, _text, current):
+            pcm_admission_context.get().admit()
+            self.capture(name, replace(body, confidence=20))
+            return current()
+
+        self.live.side_effect = speak
+        self.capture(name, body)
+        self.playback.run_next().result()
+        self.click.assert_not_called()
+        self.capture(name, body)
+        self.reader.interrupt_speech.assert_not_called()
+        self.live.assert_called_once()
+        self.click.assert_called_once()
+
+    def test_existing_position_cannot_turn_unlabelled_options_into_a_reply(self):
+        self.enable_map_advance()
+        self.capture(line(self.pilot.speaker, y=0.20), line(self.pilot.text, y=0.24))
+        self.playback.run_next().result()
+        for text in ("Only", self.next.text):
+            options = self.capture(line(self.pilot.text, y=0.73), line(text, y=0.89))
+            self.assertIsNone(options.document)
+            self.assertFalse(options.navigation_allowed)
+            self.assertFalse(self.playback.jobs)
+            self.click.assert_not_called()
 
     def test_chat_reads_only_the_new_bottom_bubble_and_stops_at_the_end(self):
         first = (

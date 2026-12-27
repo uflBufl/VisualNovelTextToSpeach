@@ -64,6 +64,10 @@ def update_document_playback(
         return frame
     if previous is None:
         return None
+    if frame.pending_document_id is not None and notices.hold_document(
+        pending_id=frame.pending_document_id, cancelled=cancelled
+    ):
+        return frame
     # An explicit return to the sheet or map ends playback immediately. Only
     # an inconclusive capture can keep the previous document for another frame.
     if (

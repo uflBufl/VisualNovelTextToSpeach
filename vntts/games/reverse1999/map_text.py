@@ -115,16 +115,43 @@ def _near_label(label: TextLine, body: TextLine) -> bool:
     )
 
 
+def _detached_right_label(label: TextLine, body: TextLine) -> bool:
+    # A short reply can end before its right-aligned name.
+    a, b = label.box, body.box
+    return a.left >= b.left + b.width and 0 < b.top - a.top <= 2 * max(
+        a.height, b.height
+    )
+
+
+def _wrapped(first: TextLine, second: TextLine) -> bool:
+    # Wrapped OCR boxes can overlap. A blank line or a separate column
+    # starts another paragraph, even within a single OCR text block.
+    a, b = first.box, second.box
+    return (
+        b.top - a.top - a.height <= min(a.height, b.height)
+        and a.left + a.width > b.left
+        and b.left + b.width > a.left
+    )
+
+
+def _continue_icon(body: TextLine, mark: TextLine) -> bool:
+    # The animated chevron below the chat can produce a single OCR glyph.
+    # It is smaller than the text, detached and centred on the game window.
+    box = mark.box
+    glyph = mark.text.strip()
+    return (
+        len(glyph) == 1
+        and (not glyph.isalnum() or glyph.casefold() == "v")
+        and box.left <= 0.5 <= box.left + box.width
+        and max(box.width, box.height) < body.box.height
+        and box.top > body.box.top + body.box.height
+        and not _wrapped(body, mark)
+    )
+
+
 def _bubble_lines(lines: list[TextLine]) -> tuple[TextLine, ...]:
-    # Once the speaker has delimited a turn, wrapped OCR boxes can overlap.
-    # A blank line or separate column ends the bubble before map controls.
     for i, (first, second) in enumerate(pairwise(lines), 1):
-        a, b = first.box, second.box
-        if (
-            b.top - a.top - a.height > min(a.height, b.height)
-            or a.left + a.width <= b.left
-            or b.left + b.width <= a.left
-        ):
+        if not _wrapped(first, second):
             return tuple(lines[:i])
     return tuple(lines)
 
@@ -297,14 +324,14 @@ class MapTextIndex:
         minimum_confidence: float,
         *,
         current_id: str | None,
-    ) -> MapMatch | Literal["pending"] | None:
+    ) -> MapMatch | Literal["pending", "typing"] | None:
         """Only unrelated frames may fall through to ordinary dialogue OCR."""
         match = self.match(lines, minimum_confidence, current_id=current_id)
         if self._controls_visible(lines, minimum_confidence, match):
             return "pending"
-        if match is None and self.dialogue_pending(lines, minimum_confidence):
-            return "pending"
-        return match
+        if match is not None:
+            return match
+        return self._pending_dialogue(lines, minimum_confidence, current_id)
 
     def _controls_visible(
         self,
@@ -367,18 +394,27 @@ class MapTextIndex:
         other = self._other_speakers[key]
         return bool(other and (not speakers or not other.isdisjoint(speakers)))
 
-    def dialogue_pending(
-        self, lines: tuple[TextLine, ...], minimum_confidence: float
-    ) -> bool:
+    def _pending_dialogue(
+        self,
+        lines: tuple[TextLine, ...],
+        minimum_confidence: float,
+        current_id: str | None,
+    ) -> Literal["pending", "typing"] | None:
         """An incomplete or ambiguous reply must not fall through to lower-box OCR."""
+        adjacent = (
+            (self._dialogue.get(current_id), self._following.get(current_id))
+            if current_id
+            else ()
+        )
         labels = {
             line: key
             for line in lines
             if line.confidence >= minimum_confidence
             and (key := _speaker_key(line.text)) in self._speaker_keys
         }
+        pending = False
         for line in lines:
-            if line.confidence < minimum_confidence or line in labels:
+            if line in labels:
                 continue
             speaker, sep, body = line.text.partition(":")
             inline = _speaker_key(speaker) if sep else ""
@@ -390,7 +426,24 @@ class MapTextIndex:
             else:
                 body = line.text
             observed = prepare_text(body)
-            if observed.alphanumeric_length < (2 if speakers else 18):
+            if observed.alphanumeric_length < 2:
+                continue
+            # A fragment of the current or next turn can retain the position,
+            # but a speaker name or a complete ordinary story line cannot.
+            if any(
+                entry
+                and (not speakers or entry.speaker in speakers)
+                and entry.text.key.startswith(observed.key)
+                for entry in adjacent
+            ):
+                if not self._overlaps_story(observed.key, speakers):
+                    return "typing"
+                continue
+            if (
+                pending
+                or line.confidence < minimum_confidence
+                or (not speakers and observed.alphanumeric_length < 18)
+            ):
                 continue
             if observed.key in self._exact_dialogue and self._overlaps_story(
                 observed.key, speakers
@@ -406,8 +459,11 @@ class MapTextIndex:
                     self._dialogue[identity].speaker in speakers
                     for identity in self._exact_dialogue[key]
                 ):
-                    return True
-        return False
+                    if not adjacent:
+                        return "pending"
+                    pending = True
+                    break
+        return "pending" if pending else None
 
     def match(
         self,
@@ -420,42 +476,54 @@ class MapTextIndex:
         if not self:
             return None
         groups = group_text_lines(line for line in lines if line.text.strip())
+        if not groups:
+            return None
         labels: dict[str, list[TextLine]] = defaultdict(list)
+        actors: dict[TextLine, str] = {}
         for group in groups:
             for line in group.lines:
-                if line.confidence >= minimum_confidence:
-                    key = _speaker_key(line.text)
-                    if key in self._speaker_keys or key in self._title_keys:
-                        labels[key].append(line)
+                key = _speaker_key(line.text)
+                # A faint name separates bubbles but cannot identify a voice.
+                if key in self._speaker_keys:
+                    actors[line] = key
+                if line.confidence >= minimum_confidence and (
+                    key in self._speaker_keys or key in self._title_keys
+                ):
+                    labels[key].append(line)
         speaker_labels = {
             key: boxes for key, boxes in labels.items() if key in self._speaker_keys
         }
-        actors = {line: key for key, boxes in speaker_labels.items() for line in boxes}
-        if current_id and len(groups) > 1:
-            # A detached Continue control is not the final turn. Do not look
-            # past arbitrary blocks, which could be choices or a typing reply.
-            bottom = groups[-1]
-            if bottom.text.strip().casefold() == "continue":
-                bottom = groups[-2]
-            turn = self._narrated_turn(
-                bottom.lines, actors, minimum_confidence, current_id
-            )
+        # A detached Continue is a control. Every other lower paragraph
+        # prevents an older bubble from being spoken or clicked again.
+        transcript = groups
+        if len(groups) > 1 and groups[-1].text.strip().casefold() == "continue":
+            transcript = groups[:-1]
+        ordered = sorted(
+            (line for group in transcript for line in group.lines),
+            key=lambda line: line.box.top,
+        )
+        if actors and len(ordered) > 1 and _continue_icon(ordered[-2], ordered[-1]):
+            ordered.pop()
+        if current_id:
+            turn = self._narrated_turn(ordered, actors, minimum_confidence, current_id)
             if turn:
                 return turn
         if len(actors) >= 2 or (actors and current_id in self._dialogue):
-            ordered = sorted(
-                (line for group in groups for line in group.lines),
-                key=lambda line: line.box.top,
-            )
             turn = self._transcript(ordered, actors, minimum_confidence, current_id)
             if turn or len(actors) >= 2:
-                return turn
+                return turn if turn and ordered[-1] in turn.lines else None
 
+        # A faint name cannot turn its own bubble into an unlabelled quote.
+        faint = [line for line in actors if line.confidence < minimum_confidence]
         found: dict[tuple[str, str], MapMatch] = {}
         for group in groups:
             for start, first in enumerate(group.lines):
                 if first.confidence < minimum_confidence:
                     continue
+                uncertain = any(
+                    _near_label(label, first) or _detached_right_label(label, first)
+                    for label in faint
+                )
                 speakers = {
                     key: nearby
                     for key, boxes in speaker_labels.items()
@@ -495,7 +563,8 @@ class MapTextIndex:
                             current_id if end == len(group.lines) - 1 else None,
                             body if inline else actual,
                         )
-                        if 0 < dialogue_length <= self._maximum_dialogue_key
+                        if not uncertain
+                        and 0 < dialogue_length <= self._maximum_dialogue_key
                         else None
                     )
                     # A named turn can also be quoted inside a newspaper. The
@@ -516,11 +585,20 @@ class MapTextIndex:
                             found[match_key] = match
                     if len(found) > 1:
                         return None
-        return next(iter(found.values()), None)
+        # Check the final line only after rejecting ambiguous alternatives.
+        match = next(iter(found.values()), None)
+        if (
+            match
+            and match.kind == "dialogue"
+            and (actors or current_id in self._dialogue)
+            and ordered[-1] not in match.lines
+        ):
+            return None
+        return match
 
     def _narrated_turn(
         self,
-        bottom: tuple[TextLine, ...],
+        lines: list[TextLine],
         actors: dict[TextLine, str],
         minimum: float,
         current_id: str,
@@ -534,7 +612,19 @@ class MapTextIndex:
             or (following and following.speaker == "narrator")
         ):
             return None
+        start = len(lines) - 1
+        while start and _wrapped(lines[start - 1], lines[start]):
+            start -= 1
+        if (
+            start
+            and lines[start - 1] in actors
+            and _detached_right_label(lines[start - 1], lines[start])
+        ):
+            start -= 1
+        bottom = tuple(lines[start:])
         label = next((line for line in reversed(bottom) if line in actors), None)
+        if label and label.confidence < minimum:
+            return None
         body = bottom[bottom.index(label) + 1 :] if label else bottom
         if not body or any(line.confidence < minimum for line in body):
             return None
@@ -566,6 +656,8 @@ class MapTextIndex:
         for start, end in zip(starts, [*starts[1:], len(lines)], strict=True):
             latest = None
             label = lines[start]
+            if label.confidence < minimum:
+                continue
             body = _bubble_lines(lines[start + 1 : end])
             if not body or any(line.confidence < minimum for line in body):
                 continue
@@ -581,13 +673,10 @@ class MapTextIndex:
             if latest is None:
                 continue
             if not any(_near_label(label, line) for line in body):
-                # A short reply can end before its right-aligned name.
                 # Require the known speaker and current or next scripted turn.
-                a, b = label.box, body[0].box
                 if not (
                     anchor
-                    and a.left >= b.left + b.width
-                    and 0 < b.top - a.top <= 2 * max(a.height, b.height)
+                    and _detached_right_label(label, body[0])
                     and self._dialogue[latest.id]
                     in (self._dialogue.get(anchor), self._following.get(anchor))
                 ):
