@@ -1482,7 +1482,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             for line in (previous, sleepy, mixed)
         }
         library = Mock(runtime_progress=False)
-        library.index.find.side_effect = lambda line_id, *_args, **_kwargs: (
+        library.declared_entry.side_effect = lambda line_id, *_args, **_kwargs: (
             prepared.get(line_id)
         )
         library.has_entry.side_effect = lambda line_id, _digest: line_id in prepared

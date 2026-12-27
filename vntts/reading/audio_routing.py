@@ -309,12 +309,14 @@ class ReadingAudioRouting:
     def has_prepared_content(self, backend: GeneratedAudioFallbackBackend) -> bool:
         """Decide whether live startup can be deferred before the first observation."""
         app = self._app
-        entries = backend.library.index.entries if backend.library is not None else ()
+        entries = (
+            backend.library.iter_entries() if backend.library is not None else iter(())
+        )
         if app.prepared_audio.active:
             # Automatic discovery can span the whole game. Do not scan or decode it.
             # Startup only schedules loading. Playback checks speed per line.
             if not app.settings.force_live_narrator:
-                return bool(entries)
+                return next(entries, None) is not None
             return any(
                 (line := app.dialogue_matcher.line_for_id(entry.line_id)) is not None
                 and not self.has_manual_voice_override(line.speaker)

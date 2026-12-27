@@ -259,7 +259,9 @@ def discover_game_content(
     if isinstance(settings, AppSettings) and settings.story_index:
         candidates.append((settings.story_index, "configured-story-index"))
     candidates.extend((path, "selected-story-index") for path in extra_paths)
-    known_indexes = reverse_catalog.index_paths(get_local_data_directory(), environment)
+    known_indexes = reverse_catalog.index_paths(
+        get_local_data_directory() / "game-content", environment
+    )
     trusted_game_paths = {path.resolve() for path in known_indexes}
     candidates.extend((path, reverse1999.GAME_ID) for path in known_indexes)
 

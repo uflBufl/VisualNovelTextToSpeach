@@ -14,7 +14,8 @@ from vntts.audio.lifecycle import audio_lifecycle_context
 from vntts.audio.observer import observe_playback_start
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
 from vntts.generated_audio import (
-    GeneratedAudioLibrary,
+    GeneratedAudioEntryLike,
+    PlaybackLibrary,
     PreparedGeneratedAudio,
     _narrator_fallback_role,
 )
@@ -65,27 +66,27 @@ class ReadingSpeakerAnnouncements:
         library = routed.library
         if mode == "off" or library is None:
             return False
-        for entry in library.index.entries:
-            fallback_role = None
+
+        def needs_name(entry: GeneratedAudioEntryLike) -> bool:
             if mode == "narrator-fallback-roles":
-                fallback_role = _narrator_fallback_role(entry)
-                if fallback_role is None:
-                    continue
-            # A covered role needs neither an audio read nor another story lookup.
-            speaker = fallback_role or getattr(entry, "document", {}).get("speaker")
-            if (
+                speaker = _narrator_fallback_role(entry)
+                if speaker is None:
+                    return False
+            else:
+                speaker = getattr(entry, "document", {}).get("speaker")
+            return not (
                 isinstance(speaker, str)
-                and isinstance(library, GeneratedAudioLibrary)
                 and library.has_speaker_announcement(
                     entry.line_id, entry.text_sha256, announcement_label(speaker)
                 )
-            ):
-                continue
+            )
+
+        for entry in library.iter_entries(needs_name):
             line = app.dialogue_matcher.line_for_id(entry.line_id)
             if line is None:
                 return True
             if line.has_original_speech or (
-                fallback_role is not None
+                mode == "narrator-fallback-roles"
                 and app.audio_routing.has_manual_voice_override(line.speaker)
             ):
                 continue
@@ -167,7 +168,7 @@ class ReadingSpeakerAnnouncements:
         if not (
             isinstance(dialogue_route, GeneratedAudioRoute)
             and isinstance(backend, GeneratedAudioFallbackBackend)
-            and isinstance(backend.library, GeneratedAudioLibrary)
+            and isinstance(backend.library, PlaybackLibrary)
         ):
             return None
         # The equivalent recording can belong to a different story line.

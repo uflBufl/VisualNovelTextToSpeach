@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 
-from vntts_artifacts.generated_audio import GeneratedAudioIndex, GeneratedAudioRecord
+from vntts_artifacts.generated_audio import GeneratedAudioRecord
 
 from vntts.anecdote_speech import (
     ANECDOTE_SPEECH_FIELD,
@@ -24,12 +25,13 @@ from vntts.generated_audio import (
     GeneratedAudioEntryLike,
     GeneratedAudioLibrary,
     GeneratedAudioReference,
+    PlaybackLibrary,
     PreparedGeneratedAudio,
     entry_has_stale_fish_text,
     recorded_voice_identity,
 )
 from vntts.json_types import has_schema_version
-from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.catalog import DialogueScope, ReadingCatalog
 from vntts.reading.content.dialogue_store import canonical_identity
 from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.sequence.cursor import LiveSequencePlan
@@ -54,18 +56,22 @@ class PreparedAudioSource:
     reference_sources: RecordedReferenceSources | None = None
     context_plan: LiveSequencePlan | None = None
     metadata_paths: tuple[Path, ...] = ()
+    job_game_id: str = ""
+
+    @cached_property
+    def owner(self) -> DialogueScope:
+        return self.game_id or (
+            (self.catalog_story_index or self.story_index).resolve(),
+            self.content_sha256,
+        )
 
     @property
-    def scope(self) -> tuple[str, str]:
-        return self.game_id, self.content_sha256
+    def scope(self) -> tuple[DialogueScope, str]:
+        return self.owner, self.content_sha256
 
 
-class DiscoveredAudioLibrary(GeneratedAudioLibrary):
+class DiscoveredAudioLibrary(PlaybackLibrary):
     """Select compatible archive entries, retaining their own lazy file readers."""
-
-    # A missing archive entry must fall through to live speech, never wait for an
-    # unrelated historical generation job.
-    runtime_progress = False
 
     def __init__(
         self,
@@ -75,6 +81,9 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         catalogs: tuple[ReadingCatalog, ...] = (),
     ) -> None:
         self.sources = sources
+        self._stores = tuple(
+            dict.fromkeys((source.owner, source.store) for source in sources)
+        )
         self.entry_filter = entry_filter
         self.catalogs = catalogs
         self.reference_sources: dict[Path, RecordedReferenceSources] = {}
@@ -101,33 +110,45 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             tuple[str, str], list[tuple[PreparedAudioSource, GeneratedAudioEntryLike]]
         ] = defaultdict(list)
         self._names_by_game: defaultdict[
-            tuple[str, str], list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]]
+            tuple[DialogueScope, str],
+            list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]],
         ] = defaultdict(list)
         self.omission_routes: defaultdict[
             tuple[str, str],
             list[tuple[PreparedAudioSource, AudioEventOmissionDecision]],
         ] = defaultdict(list)
         for source in sources:
-            for entry in source.library.index.entries:
+            for entry in source.library.iter_entries():
                 self.routes[entry.line_id, entry.text_sha256].append((source, entry))
             for label, name in source.library.speaker_announcements.items():
                 if self._matches_recording(name, source, "Narrator"):
-                    self._names_by_game[source.game_id, label].append(
+                    self._names_by_game[source.owner, label].append(
                         (name, source.library)
                     )
             for identity, decision in source.library.audio_event_omissions.items():
                 self.omission_routes[identity].append((source, decision))
         for names in self._names_by_game.values():
             names.sort(key=self._recording_priority)
-        self.index = GeneratedAudioIndex(
-            sources[0].library.manifest_path if sources else Path.cwd(),
-            {},
-            [
-                candidates[0][0]
-                for identity in sorted(self.routes)
-                if (candidates := self._candidates(*identity))
-            ],
-        )
+
+    def declared_entry(
+        self, line_id: str, text_sha256: str
+    ) -> GeneratedAudioEntryLike | None:
+        candidates = self._candidates(line_id, text_sha256)
+        return candidates[0][0] if candidates else None
+
+    def iter_entries(
+        self, include: Callable[[GeneratedAudioEntryLike], bool] | None = None
+    ) -> Iterator[GeneratedAudioEntryLike]:
+        for key, routes in self.routes.items():
+            # Skip whole groups on manifest metadata alone. A losing take
+            # must never cause the winning voice to require a live announcement.
+            if include is not None and not any(include(entry) for _, entry in routes):
+                continue
+            entry = self.declared_entry(*key)
+            if entry is not None and (
+                include is None or len(routes) == 1 or include(entry)
+            ):
+                yield entry
 
     def _candidates(
         self, line_id: str, text_sha256: str
@@ -135,13 +156,13 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         routes = self.routes.get((line_id, text_sha256))
         if not routes:
             return []
-        game_id = routes[0][0].game_id
-        current = self._current_line(game_id, line_id)
+        owner = routes[0][0].owner
+        current = self._current_line(owner, line_id)
         current_identity = canonical_identity(current) if current is not None else None
         candidates = []
         identity = None
         for source, entry in routes:
-            if source.game_id != game_id:
+            if source.owner != owner:
                 return []
             line = source.store.line_for_id(line_id)
             if line is None:
@@ -153,7 +174,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             if identity is None:
                 # This checks all archives for the same dialogue, independent
                 # of the individual recording's voice and model.
-                if self._has_original_speech(game_id, line, current):
+                if self._has_original_speech(source, line, current):
                     return []
                 identity = archived
             elif archived != identity:
@@ -191,36 +212,47 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             str(library.manifest_path),
         )
 
-    def _current_line(self, game_id: str, line_id: str) -> ChapterDialogue | None:
+    def _current_line(
+        self, owner: DialogueScope, line_id: str
+    ) -> ChapterDialogue | None:
         return next(
             (
                 row
                 for catalog in reversed(self.catalogs)
-                if catalog.game_id == game_id
+                if catalog.owner == owner
                 and (row := catalog.store.line_for_id(line_id)) is not None
             ),
             None,
         )
 
     def _has_original_speech(
-        self, game_id: str, line: ChapterDialogue, current: ChapterDialogue | None
+        self,
+        source: PreparedAudioSource,
+        line: ChapterDialogue,
+        current: ChapterDialogue | None,
     ) -> bool:
         # Both recordings and omissions have already matched the catalog row.
         if current is not None and current.has_original_speech:
             return True
         identity = canonical_identity(line)
-        return any(
-            source.game_id == game_id
-            and (row := source.store.line_for_id(line.line_id or "")) is not None
-            and canonical_identity(row) == identity
-            and row.has_original_speech
-            and (
-                current is None
-                or (current.source_audio_id, current.source_audio_status)
-                == (row.source_audio_id, row.source_audio_status)
+        for owner, store in self._stores:
+            if owner != source.owner:
+                continue
+            row = (
+                line if store is source.store else store.line_for_id(line.line_id or "")
             )
-            for source in self.sources
-        )
+            if (
+                row is None
+                or not row.has_original_speech
+                or canonical_identity(row) != identity
+            ):
+                continue
+            if current is None or (
+                current.source_audio_id,
+                current.source_audio_status,
+            ) == (row.source_audio_id, row.source_audio_status):
+                return True
+        return False
 
     def _matches_voice(
         self,
@@ -290,10 +322,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         routes = self.routes.get((line_id, text_sha256))
         if not routes:
             return []
-        return self._names_by_game.get((routes[0][0].game_id, label), [])
-
-    def has_entry(self, line_id: str, text_sha256: str) -> bool:
-        return bool(self._candidates(line_id, text_sha256))
+        return self._names_by_game.get((routes[0][0].owner, label), [])
 
     def has_rendered_audio_events(self, line_id: str, text_sha256: str) -> bool:
         return any(
@@ -323,9 +352,6 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
             if entry is reference.entry
         )
 
-    def find(self, line_id: str, text_sha256: str) -> PreparedGeneratedAudio | None:
-        return self.find_with_preflight(line_id, text_sha256)[0]
-
     def find_with_preflight(
         self, line_id: str, text_sha256: str
     ) -> tuple[PreparedGeneratedAudio | None, str]:
@@ -337,7 +363,7 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         for _entry, library in self._candidates(line_id, text_sha256):
             prepared, state = library.find_with_preflight(line_id, text_sha256)
             if prepared is not None:
-                current = library.index.find(line_id, text_sha256, verify_file=False)
+                current = library.declared_entry(line_id, text_sha256)
                 if (
                     current is not None
                     and current.audio_sha256 == prepared.audio_sha256
@@ -345,15 +371,12 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
                         source.library is library
                         and (line := source.store.line_for_id(line_id)) is not None
                         and self._matches_voice(current, source, line)
-                        for source in self.sources
+                        for source, _ in self.routes[line_id, text_sha256]
                     )
                 ):
                     return prepared, state
                 state = "generated-audio-voice-changed"
         return None, state
-
-    def find_live_fallback(self, line_id: str, text_sha256: str) -> None:
-        return None
 
     def find_audio_event_omission(
         self, line_id: str, text_sha256: str
@@ -365,12 +388,12 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
         if any(identity in source.library.live_fallbacks for source in self.sources):
             return None
         rows = [
-            (source.game_id, line)
-            for source in self.sources
-            if (line := source.store.line_for_id(line_id)) is not None
+            (owner, line)
+            for owner, store in self._stores
+            if (line := store.line_for_id(line_id)) is not None
         ]
         rows.extend(
-            (catalog.game_id, line)
+            (catalog.owner, line)
             for catalog in self.catalogs
             if (line := catalog.store.line_for_id(line_id)) is not None
         )
@@ -386,15 +409,12 @@ class DiscoveredAudioLibrary(GeneratedAudioLibrary):
                 and line.text_sha256 == text_sha256
                 and line.speaker == decision.speaker
                 and not self._has_original_speech(
-                    source.game_id, line, self._current_line(source.game_id, line_id)
+                    source, line, self._current_line(source.owner, line_id)
                 )
             ):
                 plan = plan_inline_audio_events(line.text)
                 if plan.requires_composition and not plan.spoken_text:
                     return decision
-        return None
-
-    def progress_description(self, line_id: str, text_sha256: str) -> None:
         return None
 
 

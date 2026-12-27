@@ -8,10 +8,11 @@ import os
 import sqlite3
 import stat
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager
 from dataclasses import asdict
 from functools import lru_cache
+from itertools import batched, chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import overload
@@ -1069,6 +1070,27 @@ class DialogueCatalog:
             .fetchone()
             is not None
         )
+
+    def contains_texts(self, identities: Iterable[tuple[str, str]]) -> bool:
+        """Probe the line index in bounded batches without hydrating dialogue."""
+        connection = self._connection()
+        try:
+            for batch in batched(identities, 400):
+                values = ",".join("(?,?)" for _ in batch)
+                mismatch = connection.execute(
+                    f"WITH expected(line_id, digest) AS (VALUES {values}) "
+                    "SELECT 1 FROM expected LEFT JOIN dialogue USING(line_id) "
+                    "WHERE json_extract(payload, '$.text_sha256') IS NOT expected.digest "
+                    "OR json_extract(payload, '$.line_id') IS NOT expected.line_id LIMIT 1",
+                    tuple(chain.from_iterable(batch)),
+                ).fetchone()
+                if mismatch:
+                    return False
+        except sqlite3.DatabaseError as error:
+            raise StoryCatalogError(
+                "Unable to check story recording identities"
+            ) from error
+        return True
 
     def line_ids(self, chapter: str | None = None) -> tuple[str, ...]:
         return self._ids() if chapter is None else self._ids("chapter=?", (chapter,))

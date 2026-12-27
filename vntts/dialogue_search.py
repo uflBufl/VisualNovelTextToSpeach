@@ -104,6 +104,14 @@ class DialogueStore:
             if (row := self.line_for_id(line_id)) is not None
         )
 
+    def contains_texts(self, identities: Iterable[tuple[str, str]]) -> bool:
+        """Check that all external recording keys belong to this story."""
+        return all(
+            (line := self.line_for_id(line_id)) is not None
+            and line.text_sha256 == digest
+            for line_id, digest in identities
+        )
+
     def chapter_ids(self) -> tuple[str, ...]:
         raise NotImplementedError
 
@@ -324,6 +332,9 @@ class IndexedDialogueStore(DialogueStore):
 
     def ensure_open(self) -> None:
         self.catalog.ensure_open()
+
+    def contains_texts(self, identities: Iterable[tuple[str, str]]) -> bool:
+        return self.catalog.contains_texts(identities)
 
     @contextmanager
     def query(self, cancelled: Callable[[], bool] | None = None) -> Iterator[None]:

@@ -25,7 +25,7 @@ from vntts.games.reverse1999.source_audio import (
 )
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.reading.content import story_cache, story_source
-from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.catalog import CatalogBindings, ReadingCatalog
 from vntts.reading.content.dialogue_projection import (
     dialogue_from_story_index,
     load_optional_dialogue,
@@ -62,6 +62,7 @@ def _inspect_story_index(
     *,
     provider_id: str,
     game_id: str | None,
+    bindings: CatalogBindings | None = None,
     source_audio_evidence_payload: bytes | None = None,
     catalog_progress: Callable[[int, int], None] | None = None,
 ) -> tuple[GameContent, StoryIndexDocument | None]:
@@ -79,6 +80,8 @@ def _inspect_story_index(
             source_audio_evidence_payload = read_source_audio_evidence_bytes(path)
         evidence_sha256 = hashlib.sha256(source_audio_evidence_payload).hexdigest()
         header = story_source.story_header(path)
+        if bindings is not None and game_id is None:
+            game_id = bindings.game_for(checksum, header)
         selected_snapshot = "selection_origin" in header
         binding = game_id if pack_supplies_audio_policy(header, game_id) else None
         persistent_cache = (
@@ -153,15 +156,18 @@ def load_optional_store(path: str | Path) -> DialogueStore:
 def open_reading_catalog(
     path: PathInput,
     *,
-    provider_id: str = "local-story-index",
     game_id: str | None = None,
+    bindings: CatalogBindings | None = None,
     audio_root: Path | None = None,
 ) -> ReadingCatalog:
     """Admit once, then query the derived index without loading the whole corpus."""
     path = Path(path).expanduser().absolute()
     signature = source_signature(path)
     content, document = _inspect_story_index(
-        path, provider_id=provider_id, game_id=game_id
+        path,
+        provider_id=bindings.provider_id if bindings else "local-story-index",
+        game_id=game_id,
+        bindings=bindings,
     )
     if path.stat().st_size >= story_cache.story_catalog_minimum_bytes:
         evidence_sha256 = hashlib.sha256(
@@ -179,6 +185,7 @@ def open_reading_catalog(
             ContentRevision.from_catalog(owner),
             IndexedDialogueStore(owner, game_id=content.game_id),
             audio_root,
+            bindings=bindings,
         )
     payload = story_source.verified_payload(path, content.story_index_sha256)
     assert document is not None
@@ -196,6 +203,7 @@ def open_reading_catalog(
         ContentRevision.capture(path, payload, document, signature=signature),
         store,
         audio_root,
+        bindings=bindings,
     )
 
 

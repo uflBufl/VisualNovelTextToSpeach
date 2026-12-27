@@ -11,6 +11,7 @@ from functools import cached_property, lru_cache
 from vntts.bounded_cache import BoundedCache
 from vntts.dialogue_search import DialogueOrigin, DialogueStore
 from vntts.games.reverse1999.map_chapters import superseded_note
+from vntts.reading.content.catalog import DialogueScope
 from vntts.reading.dialogue import (
     ChapterDialogue,
     StoryMatchingCancelled,
@@ -37,7 +38,7 @@ class _ResolvedChapter:
 class PreparedDialogueStore(DialogueStore):
     def __init__(
         self,
-        sources: tuple[tuple[str, DialogueStore], ...],
+        sources: tuple[tuple[DialogueScope, DialogueStore], ...],
         catalogs: tuple[DialogueStore, ...],
     ) -> None:
         self.sources = sources
@@ -46,7 +47,8 @@ class PreparedDialogueStore(DialogueStore):
         )
         self._origins = {store: store.origin for store in self.stores}
         for game, store in sources:
-            self._origins[store] = store.origin.bound_to(game)
+            if isinstance(game, str):
+                self._origins[store] = store.origin.bound_to(game)
         self._catalogs = tuple((self._origins[store], store) for store in catalogs)
         self._cached_line = lru_cache(maxsize=512)(self._resolve_line)
         self._chapters: BoundedCache[str, _ResolvedChapter] = BoundedCache(2)

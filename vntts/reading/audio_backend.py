@@ -20,9 +20,9 @@ from vntts.audio.playback import (
 )
 from vntts.bounded_cache import BoundedCache
 from vntts.generated_audio import (
-    GeneratedAudioLibrary,
     GeneratedAudioReference,
     LiveFallbackDecision,
+    PlaybackLibrary,
     PreparedGeneratedAudio,
     entry_has_stale_fish_text,
     entry_renders_audio_events,
@@ -119,7 +119,7 @@ class GeneratedAudioFallbackBackend:
     def __init__(
         self,
         live_backend: SpeechBackend | None,
-        library: GeneratedAudioLibrary | None,
+        library: PlaybackLibrary | None,
         line_resolver: _LineResolver,
         *,
         volume: object = 1.0,
@@ -171,11 +171,11 @@ class GeneratedAudioFallbackBackend:
         self.set_speed(speed, delegate=False)
 
     @property
-    def library(self) -> GeneratedAudioLibrary | None:
+    def library(self) -> PlaybackLibrary | None:
         return self._library
 
     @library.setter
-    def library(self, library: GeneratedAudioLibrary | None) -> None:
+    def library(self, library: PlaybackLibrary | None) -> None:
         # A published catalog starts a new set of reservations, even if it
         # reuses the same story index or library instance.
         self.generated_reservations: BoundedCache[
@@ -303,11 +303,11 @@ class GeneratedAudioFallbackBackend:
         return key
 
     def declares_generated_audio(self, line: ChapterDialogue) -> bool:
-        """Check manifest eligibility without file I/O under the story cursor lock."""
+        """Check admitted metadata without polling manifests or opening audio."""
         key = self._generated_identity(line)
         if key is None or self.library is None:
             return False
-        entry = self.library.index.find(*key, verify_file=False)
+        entry = self.library.declared_entry(*key)
         return (
             entry is not None
             and not entry_has_stale_fish_text(entry, line.text)

@@ -17,7 +17,7 @@ from vntts.reading.matching.matcher import DialogueMatcher
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
-    from vntts.generated_audio import GeneratedAudioLibrary
+    from vntts.generated_audio import PlaybackLibrary
     from vntts.settings import AppSettings
     from vntts.speech.contracts import SpeechBackend
     from vntts.voices import CharacterVoiceRegistry
@@ -28,7 +28,7 @@ class PreparedAudioSelection:
     inventory: PreparedAudioSnapshot
     snapshot: PreparedAudioSnapshot
     voices: CurrentVoiceSnapshot
-    library: GeneratedAudioLibrary | None
+    library: PlaybackLibrary | None
     discovered_matcher: DialogueMatcher | None
 
 
@@ -137,7 +137,7 @@ class PreparedAudioSession:
         return current.snapshot if current is not None else None
 
     @property
-    def library(self) -> GeneratedAudioLibrary | None:
+    def library(self) -> PlaybackLibrary | None:
         current = self.current
         return current.library if current is not None else None
 

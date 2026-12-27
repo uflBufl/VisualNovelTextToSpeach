@@ -6,7 +6,8 @@ import hashlib
 import io
 import logging
 import wave
-from collections.abc import Callable
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -264,7 +265,84 @@ def speaker_recordings(
     }
 
 
-class GeneratedAudioLibrary:
+class PlaybackLibrary(ABC):
+    """What Reading can ask of either a single manifest or a scoped archive."""
+
+    runtime_progress = False
+
+    @abstractmethod
+    def declared_entry(
+        self, line_id: str, text_sha256: str
+    ) -> GeneratedAudioEntryLike | None:
+        """Return the preferred admitted declaration without polling or decoding."""
+
+    @abstractmethod
+    def iter_entries(
+        self, include: Callable[[GeneratedAudioEntryLike], bool] | None = None
+    ) -> Iterator[GeneratedAudioEntryLike]:
+        """Yield preferred declarations that pass a metadata-only predicate."""
+
+    def has_entry(self, line_id: str, text_sha256: str) -> bool:
+        return self.declared_entry(line_id, text_sha256) is not None
+
+    @abstractmethod
+    def has_rendered_audio_events(self, line_id: str, text_sha256: str) -> bool: ...
+
+    @abstractmethod
+    def reserve(
+        self, line_id: str, text_sha256: str
+    ) -> GeneratedAudioReference | None: ...
+
+    @abstractmethod
+    def find_with_preflight(
+        self, line_id: str, text_sha256: str
+    ) -> tuple[PreparedGeneratedAudio | None, str]: ...
+
+    @abstractmethod
+    def find_audio_event_omission(
+        self, line_id: str, text_sha256: str
+    ) -> AudioEventOmissionDecision | None: ...
+
+    # Only an active generation job can request waiting or an authorized fallback.
+    def find_live_fallback(
+        self, line_id: str, text_sha256: str
+    ) -> LiveFallbackDecision | None:
+        return None
+
+    def progress_description(self, line_id: str, text_sha256: str) -> str | None:
+        return None
+
+    @abstractmethod
+    def _speaker_recordings(
+        self, line_id: str, text_sha256: str, label: str
+    ) -> list[tuple[GeneratedAudioEntryLike, GeneratedAudioLibrary]]: ...
+
+    def find(self, line_id: str, text_sha256: str) -> PreparedGeneratedAudio | None:
+        prepared, _state = self.find_with_preflight(line_id, text_sha256)
+        return prepared
+
+    def has_speaker_announcement(
+        self, line_id: str, text_sha256: str, label: str
+    ) -> bool:
+        return bool(self._speaker_recordings(line_id, text_sha256, label))
+
+    def find_speaker_announcement(
+        self, line_id: str, text_sha256: str, label: str
+    ) -> PreparedGeneratedAudio | None:
+        for entry, library in self._speaker_recordings(line_id, text_sha256, label):
+            prepared, _ = _prepare_generated_audio(
+                entry,
+                library.manifest_path.parent,
+                cache=library.cache,
+                warn=library._warn_once,
+                verify_digest=True,
+            )
+            if prepared is not None:
+                return prepared
+        return None
+
+
+class GeneratedAudioLibrary(PlaybackLibrary):
     def __init__(
         self,
         index: GeneratedAudioSource | Path,
@@ -378,27 +456,32 @@ class GeneratedAudioLibrary:
                 warn(f"Generated audio disabled: {error}")
             return None
 
+    def iter_entries(
+        self, include: Callable[[GeneratedAudioEntryLike], bool] | None = None
+    ) -> Iterator[GeneratedAudioEntryLike]:
+        for entry in self.index.entries:
+            if include is None or include(entry):
+                yield entry
+
     def has_entry(self, line_id: str, text_sha256: str) -> bool:
         """Check manifest membership without admitting the audio file for playback."""
         self._reload_if_changed()
         with self.reload_lock:
-            return self._entry(line_id, text_sha256) is not None
+            return self.declared_entry(line_id, text_sha256) is not None
 
     def has_rendered_audio_events(self, line_id: str, text_sha256: str) -> bool:
         """Distinguish cue-inclusive Fish recordings from older speech projections."""
         self._reload_if_changed()
         with self.reload_lock:
-            entry = self._entry(line_id, text_sha256)
+            entry = self.declared_entry(line_id, text_sha256)
         return entry_renders_audio_events(entry)
 
-    def _entry(self, line_id: str, text_sha256: str) -> GeneratedAudioEntryLike | None:
+    def declared_entry(
+        self, line_id: str, text_sha256: str
+    ) -> GeneratedAudioEntryLike | None:
         if not isinstance(line_id, str) or not isinstance(text_sha256, str):
             return None
         return self._entries_by_identity.get((line_id.strip(), text_sha256.strip()))
-
-    def find(self, line_id: str, text_sha256: str) -> PreparedGeneratedAudio | None:
-        prepared, _state = self.find_with_preflight(line_id, text_sha256)
-        return prepared
 
     def _speaker_recordings(
         self, line_id: str, text_sha256: str, label: str
@@ -406,36 +489,16 @@ class GeneratedAudioLibrary:
         self._reload_if_changed()
         with self.reload_lock:
             entry = self.speaker_announcements.get(label)
-            if entry is None or self._entry(line_id, text_sha256) is None:
+            if entry is None or self.declared_entry(line_id, text_sha256) is None:
                 return []
             return [(entry, self)]
-
-    def has_speaker_announcement(
-        self, line_id: str, text_sha256: str, label: str
-    ) -> bool:
-        return bool(self._speaker_recordings(line_id, text_sha256, label))
-
-    def find_speaker_announcement(
-        self, line_id: str, text_sha256: str, label: str
-    ) -> PreparedGeneratedAudio | None:
-        for entry, library in self._speaker_recordings(line_id, text_sha256, label):
-            prepared, _ = _prepare_generated_audio(
-                entry,
-                library.manifest_path.parent,
-                cache=library.cache,
-                warn=library._warn_once,
-                verify_digest=True,
-            )
-            if prepared is not None:
-                return prepared
-        return None
 
     def find_with_preflight(
         self, line_id: str, text_sha256: str
     ) -> tuple[PreparedGeneratedAudio | None, str]:
         self._reload_if_changed()
         with self.reload_lock:
-            entry = self._entry(line_id, text_sha256)
+            entry = self.declared_entry(line_id, text_sha256)
         if entry is None:
             return None, "generated-audio-entry-not-found"
         return _prepare_generated_audio(
@@ -445,7 +508,7 @@ class GeneratedAudioLibrary:
     def reserve(self, line_id: str, text_sha256: str) -> GeneratedAudioReference | None:
         self._reload_if_changed()
         with self.reload_lock:
-            entry = self._entry(line_id, text_sha256)
+            entry = self.declared_entry(line_id, text_sha256)
         return (
             GeneratedAudioReference(entry, self.manifest_path.parent)
             if entry is not None

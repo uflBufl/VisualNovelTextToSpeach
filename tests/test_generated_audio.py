@@ -429,7 +429,7 @@ class GeneratedAudioTest(unittest.TestCase):
                 "generated-audio-skipped-nondefault-speed", route.trace.fallback_reason
             )
         library.find_with_preflight.assert_not_called()
-        library.index.find.assert_not_called()
+        library.declared_entry.assert_not_called()
 
     def test_native_partial_cue_probes_agree_with_playback_route(self):
         for text, renders_events, uses_generated in (
@@ -473,11 +473,11 @@ class GeneratedAudioTest(unittest.TestCase):
                         else "short-trailing-ellipsis-v1",
                     }
                 )
-                library.index.find.return_value = entry
+                library.declared_entry.return_value = entry
                 library.reserve.return_value = SimpleNamespace(entry=entry)
                 self.assertEqual(backend.declares_generated_audio(line), uses_generated)
-                library.index.find.assert_called_once_with(
-                    line.line_id, line.text_sha256, verify_file=False
+                library.declared_entry.assert_called_once_with(
+                    line.line_id, line.text_sha256
                 )
                 self.assertEqual(
                     backend.reserve_equivalent_audio("Ada", [line]) is not None,

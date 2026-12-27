@@ -18,16 +18,16 @@ def adapter_game_id(game: str | None, provider_id: str | None) -> str | None:
     return None
 
 
-def index_paths(data_root: Path, environment: Mapping[str, str]) -> tuple[Path, Path]:
+def index_paths(
+    catalog_root: Path, environment: Mapping[str, str]
+) -> tuple[Path, Path]:
     configured_extractor_root = environment.get("R1999_EXTRACTOR_DATA")
     extractor_root: Path = (
         Path(configured_extractor_root).expanduser()
         if configured_extractor_root
         else Path(user_data_path("Reverse1999Extractor", appauthor=False))
     )
-    installed_story = (
-        data_root / "game-content" / GAME_ID / GAME_ID / "story-index.jsonl"
-    )
+    installed_story = catalog_root / GAME_ID / GAME_ID / "story-index.jsonl"
     extractor_story = extractor_root / GAME_ID / "story-index.jsonl"
     return installed_story, extractor_story
 

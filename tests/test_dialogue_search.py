@@ -123,6 +123,24 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         with self.assertRaises(StoryCatalogError):
             list(store.untimed_original_ids("chapter"))
 
+    def test_recording_keys_match_in_batches_without_hydrating_dialogue(self):
+        rows = [record(f"line-{index}", f"Dialogue {index}") for index in range(405)]
+        keys = [(row["line_id"], row["text_sha256"]) for row in rows]
+        indexed = self.catalog(rows).store
+        memory = MemoryDialogueStore(indexed.lines_for_ids([key for key, _ in keys]))
+        with patch.object(indexed.catalog, "dialogues", side_effect=AssertionError):
+            indexed._rows.clear()
+            for store in (indexed, memory):
+                with self.subTest(store=type(store).__name__):
+                    self.assertTrue(store.contains_texts(iter(keys)))
+                    self.assertTrue(store.contains_texts([]))
+                    self.assertFalse(
+                        store.contains_texts([*keys, ("missing", keys[0][1])])
+                    )
+                    self.assertFalse(
+                        store.contains_texts([*keys, (keys[0][0], keys[1][1])])
+                    )
+
     def assert_same_resolution(self, matcher, speaker, text, **options):
         indexed = matcher.matching_snapshot()
         exhaustive = matcher.matching_snapshot()

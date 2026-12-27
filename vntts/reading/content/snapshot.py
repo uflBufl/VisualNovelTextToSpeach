@@ -14,7 +14,7 @@ from vntts.bounded_cache import BoundedCache
 from vntts.current_voice import CurrentVoiceSnapshot
 from vntts.dialogue_search import DialogueStore
 from vntts.generated_audio import GeneratedAudioEntryLike
-from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.catalog import DialogueScope, ReadingCatalog
 from vntts.reading.content.dialogue_store import (
     PreparedDialogueStore,
     canonical_identity,
@@ -138,12 +138,9 @@ class PreparedAudioSnapshot:
         )
 
     @cached_property
-    def dialogue_scope(self) -> frozenset[str | tuple[Path, str]]:
+    def dialogue_scope(self) -> frozenset[DialogueScope]:
         """Only carry a reading position across the same game or local revision."""
-        return frozenset(source.game_id for source in self.sources) | frozenset(
-            catalog.game_id or (catalog.story_index, catalog.revision.source_sha256)
-            for catalog in self.catalogs
-        )
+        return frozenset(entry.owner for entry in self._entries)
 
     def scoped(
         self, *, game_id: str | None = None, content_sha256: str | None = None
@@ -180,50 +177,51 @@ class PreparedAudioSnapshot:
 
     def for_settings(self, settings: AppSettings) -> PreparedAudioSnapshot:
         """Bind the current capture to one known game without guessing from OCR."""
+        selected: tuple[PreparedAudioSource | ReadingCatalog, ...]
         if settings.game_pack:
             path = Path(settings.game_pack).expanduser().resolve()
-            games = {
-                entry.game_id
+            selected = tuple(
+                entry
                 for entry in self._entries
                 if entry.pack_manifest is not None
                 and entry.pack_manifest.resolve() == path
-            }
-        elif settings.story_index:
-            path = Path(settings.story_index).expanduser().resolve()
-            matching = tuple(
-                catalog
-                for catalog in self.catalogs
-                if catalog.story_index.resolve() == path
             )
-            games = {
-                source.game_id
-                for source in self.sources
-                if source.story_index.resolve() == path
-                or (
-                    source.catalog_story_index is not None
-                    and source.catalog_story_index.resolve() == path
-                )
-            }
-            if len(matching) == 1 and not matching[0].game_id:
-                # A local story without an identity owns just this file.
-                return replace(self, sources=(), catalogs=matching)
-            games.update(catalog.game_id for catalog in matching)
+        elif settings.story_index:
+            # Only admitted files can select an owner. A historical reference
+            # to this path can describe a missing or completely different story.
+            path = Path(settings.story_index).expanduser().resolve()
+            selected = tuple(
+                entry for entry in self._entries if entry.story_index.resolve() == path
+            )
         else:
             title = name_key(settings.game_window_title or "")
-            games = {
-                entry.game_id
+            selected = tuple(
+                entry
                 for entry in self._entries
-                if entry.game_id and matches_title(entry.game_name, title)
-            }
-        if len(games) == 1:
-            return self.scoped(game_id=next(iter(games)))
-        return PreparedAudioSnapshot((), self.watched_paths)
+                if (entry.game_id or isinstance(entry, PreparedAudioSource))
+                and matches_title(entry.game_name, title)
+            )
+        owners = {entry.owner for entry in selected}
+        if len(owners) != 1:
+            return PreparedAudioSnapshot((), self.watched_paths)
+        owner = owners.pop()
+        sources = tuple(source for source in self.sources if source.owner == owner)
+        catalogs = tuple(catalog for catalog in self.catalogs if catalog.owner == owner)
+        if len(catalogs) > 1 and (settings.game_pack or settings.story_index):
+            # The last catalog owns shared IDs in both dialogue and audio lookup.
+            preferred = {entry.story_index.resolve() for entry in selected}
+            catalogs = tuple(
+                sorted(catalogs, key=lambda row: row.story_index.resolve() in preferred)
+            )
+        if sources == self.sources and catalogs == self.catalogs:
+            return self
+        return replace(self, sources=sources, catalogs=catalogs)
 
     @cached_property
     def store(self) -> PreparedDialogueStore:
         return PreparedDialogueStore(
             tuple(
-                dict.fromkeys((source.game_id, source.store) for source in self.sources)
+                dict.fromkeys((source.owner, source.store) for source in self.sources)
             ),
             tuple(dict.fromkeys(catalog.store for catalog in self.catalogs)),
         )

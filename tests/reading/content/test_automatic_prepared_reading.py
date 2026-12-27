@@ -191,6 +191,47 @@ class AutomaticPreparedReadingTests(unittest.TestCase):
             check.assert_called_once()
             self.assertEqual(self.voices.matches.call_count, 2)
 
+    def test_setup_checks_only_the_recordings_needed_for_startup_and_playback(self):
+        source = self.snapshot.sources[0]
+        entry = source.library.index.entries[0]
+        line = source.store.line_for_id(self.line_id)
+        ids = ("incompatible", "ready", "later")
+        lines = [replace(line, line_id=key) for key in ids]
+        store = MemoryDialogueStore(lines)
+        lookups = self.enterContext(
+            patch.object(store, "line_for_id", wraps=store.line_for_id)
+        )
+        self.voices.matches.reset_mock()
+        self.voices.matches.side_effect = lambda take, **_: (
+            take.line_id != "incompatible"
+        )
+        self.replace_archive_recordings(
+            *(replace(entry, line_id=key) for key in ids),
+            store=store,
+        )
+        self.voices.matches.assert_not_called()
+        lookups.assert_not_called()
+        self.controller.settings = self.controller.settings.updated(
+            speaker_announcement_mode="narrator-fallback-roles"
+        )
+        self.assertTrue(
+            self.controller.audio_routing.has_prepared_content(self.backend)
+        )
+        self.assertFalse(
+            self.controller.speaker_announcements.needs_live_engine(self.backend)
+        )
+        self.assertEqual(
+            [call.args[0].line_id for call in self.voices.matches.call_args_list],
+            ["incompatible", "ready"],
+        )
+        self.assertEqual(
+            [call.args[0] for call in lookups.call_args_list], ["incompatible", "ready"]
+        )
+        self.voices.matches.reset_mock()
+        self.assertTrue(self.backend.declares_generated_audio(lines[2]))
+        self.voices.matches.assert_called_once()
+        self.assertEqual(self.voices.matches.call_args.args[0].line_id, "later")
+
     def test_backend_reconfiguration_reuses_inventory_and_unchanged_routes(self):
         inventory = self.controller.prepared_audio.current.inventory
         library = self.controller.prepared_audio.library

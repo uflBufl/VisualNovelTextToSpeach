@@ -21,6 +21,17 @@ from vntts.settings import AppSettings
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
+def startup_library(*entries):
+    library = Mock(
+        spec=GeneratedAudioLibrary, index=SimpleNamespace(entries=list(entries))
+    )
+    library.iter_entries.side_effect = lambda include=None: (
+        GeneratedAudioLibrary.iter_entries(library, include)
+    )
+    library.has_speaker_announcement.return_value = False
+    return library
+
+
 class ReadingSpeechStartupTest(unittest.TestCase):
     @pocket_model_readiness(False)
     def test_controller_disables_implicit_model_downloads_only_when_requested_by_gui(
@@ -145,7 +156,7 @@ class ReadingSpeechStartupTest(unittest.TestCase):
 
     def test_automatic_start_uses_prepared_metadata_without_reading_recordings(self):
         routed = Mock(spec=GeneratedAudioFallbackBackend)
-        routed.library = SimpleNamespace(index=SimpleNamespace(entries=[object()]))
+        routed.library = startup_library(object())
         routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
             "Recording read"
         )
@@ -171,9 +182,7 @@ class ReadingSpeechStartupTest(unittest.TestCase):
 
     def test_prepared_start_respects_narrator_override_without_reading_audio(self):
         routed = Mock(spec=GeneratedAudioFallbackBackend)
-        routed.library = SimpleNamespace(
-            index=SimpleNamespace(entries=[SimpleNamespace(line_id="narrator")])
-        )
+        routed.library = startup_library(SimpleNamespace(line_id="narrator"))
         routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
             "Recording read"
         )
@@ -253,15 +262,7 @@ class ReadingSpeechStartupTest(unittest.TestCase):
         backend = Mock(deferred_startup=True)
         routed = Mock(spec=GeneratedAudioFallbackBackend)
         routed.live_backend = backend
-        routed.library = (
-            None
-            if source_only
-            else Mock(
-                spec=GeneratedAudioLibrary, index=SimpleNamespace(entries=[entry])
-            )
-        )
-        if routed.library is not None:
-            routed.library.has_speaker_announcement.return_value = False
+        routed.library = None if source_only else startup_library(entry)
         routed.reserve_generated_line_for_early_playback.side_effect = AssertionError(
             "Recording read"
         )

@@ -53,6 +53,7 @@ class SourceLoader:
         path: Path,
         *,
         game: str = "",
+        fallback_name: str | None = None,
         content_hash: str = "",
         catalog_story_index: Path | None = None,
         explicit: bool = False,
@@ -69,14 +70,20 @@ class SourceLoader:
         if (
             old is not None
             and old.catalog_story_index == catalog_story_index
-            and (not game or game == old.game_id)
+            and game == old.job_game_id
             and (not content_hash or content_hash == old.content_sha256)
             and self.cache.reusable(old.metadata_paths, old.store)
         ):
             self.sources[old.library.manifest_path] = old
             self.cache.admit(*old.metadata_paths)
             return
-        pack = read_pack(path, expected_game=game, explicit=explicit, warn=self.warn)
+        pack = read_pack(
+            path,
+            expected_game=game,
+            explicit=explicit,
+            warn=self.warn,
+            fallback_name=fallback_name,
+        )
         if pack is None:
             return
         if pack.generated_manifest is None:
@@ -87,8 +94,10 @@ class SourceLoader:
             root = self._catalog_root
             catalog = story_index.open_reading_catalog(
                 pack.story_index,
-                game_id=pack.game_id,
-                audio_root=root / pack.game_id if root is not None else None,
+                game_id=pack.game_id or None,
+                audio_root=root / pack.game_id
+                if root is not None and pack.game_id
+                else None,
             )
             if catalog.revision.source_sha256 != pack.story_sha256:
                 raise ValueError("Prepared story checksum changed")
@@ -96,10 +105,18 @@ class SourceLoader:
                 replace(catalog, pack_manifest=path, metadata_paths=paths)
             )
             return
+        # A selected pack may share a generated component with a different
+        # manifest. The selected story and voice bindings take precedence.
+        if prior := self.sources.get(pack.generated_manifest):
+            if not explicit or (
+                prior.pack_manifest and prior.pack_manifest.resolve() == path.resolve()
+            ):
+                return
         self.add_source(
             pack.story_index,
             pack.generated_manifest,
-            game=pack.game_id,
+            game=game,
+            pack_game=pack.game_id,
             content_hash=content_hash,
             story_hash=pack.story_sha256,
             pack_manifest=path,
@@ -116,6 +133,7 @@ class SourceLoader:
         manifest: Path,
         *,
         game: str = "",
+        pack_game: str | None = None,
         content_hash: str = "",
         story_hash: str | None = None,
         queue_hash: str | None = None,
@@ -137,15 +155,14 @@ class SourceLoader:
         )
         if manifest.suffix == ".sqlite3":
             require_registered_output(manifest.parent)
-        if manifest in self.sources:
-            return
         old = self._prior_sources.get(manifest.resolve())
         # Progress can change while its story remains reusable.
         same_story = (
             old is not None
             and old.story_index == story
             and old.pack_manifest == pack_manifest
-            and (not game or old.game_id == game)
+            and old.job_game_id == game
+            and (pack_game is None or old.game_id == pack_game)
             and (not content_hash or old.content_sha256 == content_hash)
             and (story_hash is None or old.story_sha256 == story_hash)
         )
@@ -176,7 +193,7 @@ class SourceLoader:
             game_name = old.game_name
             voice_roles = old.voice_roles
         else:
-            catalog = cache.admit_story(story, game, story_hash)
+            catalog = cache.admit_story(story, pack_game or game, story_hash)
             actual_hash = catalog.revision.source_sha256
             canonical_game = catalog.game_id
             game_name = catalog.game_name
@@ -215,10 +232,8 @@ class SourceLoader:
             and library.index.metadata.get("source_queue_sha256") != queue_hash
         ):
             raise ValueError("Prepared progress queue identity changed")
-        if any(
-            (line := store.line_for_id(entry.line_id)) is None
-            or line.text_sha256 != entry.text_sha256
-            for entry in library.index.entries
+        if not store.contains_texts(
+            (entry.line_id, entry.text_sha256) for entry in library.iter_entries()
         ):
             raise ValueError("Prepared audio does not belong to its story")
         context_plan = None
@@ -234,7 +249,8 @@ class SourceLoader:
             except (OSError, ValueError, LiveSequencePlanError) as error:
                 self.warn(f"Prepared dialogue context ignored: {error}")
         self.sources[manifest] = PreparedAudioSource(
-            game_id=canonical_game or game or game_name,
+            game_id=canonical_game,
+            job_game_id=game,
             content_sha256=content_hash or str(actual_hash),
             story_index=story,
             store=store,

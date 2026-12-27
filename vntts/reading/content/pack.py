@@ -16,6 +16,7 @@ from vntts_artifacts.game_pack import (
 from vntts import path_safety
 from vntts.document_identity import is_lowercase_sha256
 from vntts.path_safety import contained_path, safe_relative_path
+from vntts.reading.content.story_source import story_header
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,12 @@ def _bound_component(root: Path, binding: object) -> tuple[Path, str]:
 
 
 def read_pack(
-    path: Path, *, expected_game: str, explicit: bool, warn: Callable[[str], object]
+    path: Path,
+    *,
+    expected_game: str,
+    explicit: bool,
+    warn: Callable[[str], object],
+    fallback_name: str | None = None,
 ) -> PackFiles | None:
     document = _document(path)
     version = document.get("schema_version")
@@ -82,6 +88,16 @@ def read_pack(
     if not explicit and "generated_audio" not in components:
         return None
     story, story_hash = _bound_component(path.parent, components.get("story_index"))
+    if not expected_game and (
+        "vntts.self-service" in document or pack_game == fallback_name
+    ):
+        # Stories publishes a display name as the portable ID for anonymous
+        # jobs. This also applies to exported packs outside the job archive.
+        header = story_header(story)
+        if "game_id" not in header and pack_game == (
+            header.get("game") or fallback_name
+        ):
+            pack_game = ""
     voices, voice_hash = _bound_component(path.parent, components.get("voice_manifest"))
     manifest = None
     sequence_path = None

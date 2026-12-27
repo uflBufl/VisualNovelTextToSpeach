@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -11,15 +12,17 @@ from pathlib import Path
 from vntts_artifacts.generated_audio import GeneratedAudioManifestError
 from vntts_artifacts.story_index import StoryIndexError
 
+from vntts.application_directories import get_local_data_directory
 from vntts.document_identity import is_lowercase_sha256
-from vntts.games.reverse1999.source_audio import pack_supplies_audio_policy
+from vntts.games import reverse1999
+from vntts.games.reverse1999 import catalog as reverse_catalog
 from vntts.generation_database import state_path as generation_state_path
 from vntts.path_safety import open_regular_text
 from vntts.prepared_audio import PregenerationSetupError
 from vntts.prepared_audio.catalog import PreparationCatalogError
 from vntts.prepared_audio.store import PreparedAudioStore
 from vntts.reading.content import story_index as stories
-from vntts.reading.content.catalog import ReadingCatalog
+from vntts.reading.content.catalog import CatalogBindings, DialogueScope, ReadingCatalog
 from vntts.reading.content.discovery_cache import DiscoveryCache
 from vntts.reading.content.recordings import PreparedAudioSource
 from vntts.reading.content.snapshot import (
@@ -28,7 +31,12 @@ from vntts.reading.content.snapshot import (
     name_key,
 )
 from vntts.reading.content.source_loader import SourceLoader
-from vntts.reading.content.story_source import story_header
+
+
+def _component_path(raw: str | Path) -> Path:
+    # Normalize directory aliases without following a link in the file itself.
+    path = Path(raw).expanduser()
+    return path.parent.resolve() / path.name
 
 
 def discover_prepared_audio(
@@ -54,12 +62,13 @@ def discover_prepared_audio(
     if store is not None:
         with _report_invalid(warn):
             _discover_archive(store, loader)
-    if game_pack:
+    pack = _component_path(game_pack) if game_pack else None
+    if pack is not None:
         with _report_invalid(warn):
-            loader.add_pack(Path(game_pack).expanduser().absolute(), explicit=True)
-    configured = Path(story_index).expanduser().absolute() if story_index else None
+            loader.add_pack(pack, explicit=True)
+    configured = _component_path(story_index) if story_index else None
     if configured is not None and generated_audio_manifest:
-        manifest = Path(generated_audio_manifest).expanduser().absolute()
+        manifest = _component_path(generated_audio_manifest)
         if manifest not in loader.sources:
             with _report_invalid(warn):
                 loader.add_source(configured, manifest)
@@ -69,7 +78,7 @@ def discover_prepared_audio(
         loader,
         previous,
         configured=configured,
-        standalone=configured is not None and not game_pack,
+        pack=pack,
         title=game_window_title if not (game_pack or story_index) else None,
     )
     return PreparedAudioSnapshot(
@@ -98,11 +107,7 @@ def _report_invalid(warn: Callable[[str], object]) -> Iterator[None]:
 
 
 def _job_story_index(job: Mapping[str, object]) -> Path:
-    return (
-        Path(str(job["source_story_index"] or job["story_index"]))
-        .expanduser()
-        .absolute()
-    )
+    return _component_path(str(job["source_story_index"] or job["story_index"]))
 
 
 def _discover_archive(store: PreparedAudioStore, loader: SourceLoader) -> None:
@@ -123,6 +128,7 @@ def _discover_archive(store: PreparedAudioStore, loader: SourceLoader) -> None:
                 loader.add_pack(
                     path,
                     game=str(job["game_id"] or ""),
+                    fallback_name=str(job.get("game") or ""),
                     content_hash=str(job["catalog_story_index_sha256"]),
                     catalog_story_index=_job_story_index(job),
                 )
@@ -149,11 +155,13 @@ def _discover_archive(store: PreparedAudioStore, loader: SourceLoader) -> None:
         ):
             continue
         expected_game = str(input_job["game_id"] or "")
+        catalog_story_index = _job_story_index(input_job)
         if not expected_game:
             games = {
                 source.game_id
                 for source in loader.sources.values()
-                if source.content_sha256 == input_job["catalog_story_index_sha256"]
+                if source.catalog_story_index == catalog_story_index
+                and source.content_sha256 == input_job["catalog_story_index_sha256"]
             }
             if len(games) == 1:
                 expected_game = next(iter(games))
@@ -171,21 +179,31 @@ def _discover_archive(store: PreparedAudioStore, loader: SourceLoader) -> None:
                     if metadata.get("fish_context_plan_sha256") is not None
                     else None
                 ),
-                catalog_story_index=_job_story_index(input_job),
+                catalog_story_index=catalog_story_index,
                 voice_manifest=directory / "voice-manifest.json",
                 voice_manifest_sha256=str(metadata.get("voice_manifest_sha256")),
             )
 
 
-def _catalog_games(sources: Collection[PreparedAudioSource]) -> dict[Path, str]:
-    """Prefer a direct binding over a reference to the source catalog."""
-    games: dict[Path, str] = {}
+def _catalog_owners(
+    sources: Collection[PreparedAudioSource],
+) -> dict[Path, dict[str, DialogueScope | None]]:
+    """A job refers to one source revision, never to future files at its path."""
+    owners: dict[Path, dict[str, DialogueScope | None]] = {}
+    direct: dict[Path, dict[str, DialogueScope | None]] = {}
     for source in sources:
-        games.setdefault(source.story_index, source.game_id)
-    for source in sources:
-        if source.catalog_story_index is not None:
-            games.setdefault(source.catalog_story_index, source.game_id)
-    return games
+        for bindings, path, digest in (
+            (direct, source.story_index, source.story_sha256),
+            (owners, source.catalog_story_index, source.content_sha256),
+        ):
+            if path is None or digest is None:
+                continue
+            revisions = bindings.setdefault(path, {})
+            if revisions.setdefault(digest, source.owner) != source.owner:
+                revisions[digest] = None
+    for path, revisions in direct.items():
+        owners.setdefault(path, {}).update(revisions)
+    return owners
 
 
 def _catalog_matches_title(path: Path, title_key: str) -> bool:
@@ -205,7 +223,7 @@ def _discover_catalogs(
     previous: PreparedAudioSnapshot,
     *,
     configured: Path | None,
-    standalone: bool,
+    pack: Path | None,
     title: str | None,
 ) -> tuple[ReadingCatalog, ...]:
     cache = loader.cache
@@ -221,40 +239,55 @@ def _discover_catalogs(
                 cache.watch_directory(directory)
                 index = directory / "story-index.jsonl"
                 if index.is_file():
-                    paths.add(index)
+                    paths.add(_component_path(index))
     if configured is not None:
         paths.add(configured)
+    if pack is not None and paths:
+        # A selected pack has priority over other catalogs of the same game.
+        paths.update(
+            source.story_index
+            for source in sources
+            if source.pack_manifest and source.pack_manifest.resolve() == pack
+        )
 
     catalogs = list(loader.pack_catalogs)
+    if not paths:
+        return tuple(catalogs)
     bound_paths = {catalog.story_index.resolve() for catalog in catalogs}
     prior_catalogs = {
         catalog.story_index: catalog
         for catalog in previous.catalogs
         if catalog.pack_manifest is None
     }
-    games = _catalog_games(sources)
-    prior_games = _catalog_games(previous.sources)
+    owners = _catalog_owners(sources)
     direct_stories = {source.story_index for source in sources}
+    installed = {
+        index.resolve()
+        for index in reverse_catalog.index_paths(
+            root or get_local_data_directory() / "game-content", os.environ
+        )
+    }
     window = name_key(title) if title else None
     for path in sorted(paths):
         path = path.absolute()
         with _report_invalid(loader.warn):
-            # Pack components are canonical even when settings use a directory alias.
-            canonical = path.resolve() if path == configured or bound_paths else path
-            if canonical in bound_paths:
+            if path in bound_paths:
                 continue
             old = prior_catalogs.get(path)
             cache.admit(
                 path, path.with_name("source-audio-semantic-evidence.json"), path.parent
             )
-            game = games.get(canonical) or games.get(path)
-            is_standalone = standalone and path == configured
+            bindings = CatalogBindings(
+                provider_id=reverse1999.GAME_ID
+                if path in installed
+                else "local-story-index",
+                standalone=pack is None and path == configured,
+                revisions=owners.get(path, {}),
+            )
             match_title = window if path not in direct_stories else None
             if (
                 old is not None
-                and is_standalone == old.standalone
-                and game == (prior_games.get(canonical) or prior_games.get(path))
-                and (old.game_id or path == configured)
+                and bindings == old.bindings
                 and cache.reusable_story(path, old.store)
             ):
                 if match_title is None or matches_title(old.game_name, match_title):
@@ -264,24 +297,13 @@ def _discover_catalogs(
                 path, match_title
             ):
                 continue
-            # A historical job naming this file does not bind a standalone
-            # selection to its pack's original-speech policy.
-            if (
-                is_standalone
-                and game is not None
-                and pack_supplies_audio_policy(story_header(path), game)
-            ):
-                game = None
-            catalog = stories.open_reading_catalog(
-                path, provider_id=path.parent.parent.name, game_id=game
-            )
-            if catalog.game_id or path == configured:
+            catalog = stories.open_reading_catalog(path, bindings=bindings)
+            owner = bindings.revisions.get(catalog.revision.source_sha256)
+            if catalog.game_id or path == configured or isinstance(owner, tuple):
                 audio_root = (
                     root / catalog.game_id
                     if root is not None and catalog.game_id
                     else None
                 )
-                catalogs.append(
-                    replace(catalog, audio_root=audio_root, standalone=is_standalone)
-                )
+                catalogs.append(replace(catalog, audio_root=audio_root))
     return tuple(catalogs)

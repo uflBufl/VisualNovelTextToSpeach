@@ -6139,7 +6139,7 @@ class MainTest(unittest.TestCase):
         backend = GeneratedAudioFallbackBackend(
             Mock(), Mock(), controller.dialogue_matcher, audio_output=Mock()
         )
-        backend.library.index.find.return_value = None
+        backend.library.declared_entry.return_value = None
         controller.speech_backend = backend
         controller.live_reader = Mock(
             active_generation=1,
