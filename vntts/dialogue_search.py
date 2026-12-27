@@ -81,6 +81,11 @@ class DialogueStore:
         """Return dialogue ordered by story_position, preserving ties."""
         raise NotImplementedError
 
+    def chapter_story_title(self, chapter: str) -> str | None:
+        """Return the title shared by every resolved row in the chapter."""
+        titles = {row.story_title for row in self.chapter_rows(chapter)}
+        return next(iter(titles)) if len(titles) == 1 else None
+
     @cached_property
     def _normalized_cache(self) -> BoundedCache[ChapterDialogue, str]:
         return BoundedCache(512)
@@ -328,6 +333,9 @@ class IndexedDialogueStore(DialogueStore):
             )
             self._chapters.put(chapter, rows)
         return rows
+
+    def chapter_story_title(self, chapter: str) -> str | None:
+        return self.catalog.chapter_story_title(chapter)
 
     def speakers(self) -> Mapping[str, str]:
         self.catalog.ensure_open()

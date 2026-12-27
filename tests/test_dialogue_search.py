@@ -2,6 +2,7 @@
 
 import hashlib
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -127,6 +128,57 @@ class IndexedDialogueSearchTests(unittest.TestCase):
         matcher.store.catalog.close()
         with self.assertRaisesRegex(StoryCatalogError, "closed"):
             matcher.line_for_id(rows[0].line_id)
+
+    def test_silent_story_title_uses_cached_sql_without_loading_dialogue(self):
+        matcher = self.matcher(
+            [
+                record("first", "Hello."),
+                record("second", "Goodbye."),
+                record("titled", "Greetings.", chapter="mixed"),
+                {
+                    **record("untitled", "Farewell.", chapter="mixed"),
+                    "collection_id": None,
+                },
+            ]
+        )
+        catalog = matcher.store.catalog
+        with (
+            patch.object(
+                catalog, "dialogues", side_effect=AssertionError("dialogue loaded")
+            ),
+            patch.object(
+                catalog, "chapter_story_title", wraps=catalog.chapter_story_title
+            ) as read,
+        ):
+            for chapter, title in (
+                ("chapter", "Synthetic Story"),
+                ("mixed", None),
+                ("missing", None),
+            ):
+                with self.subTest(chapter=chapter):
+                    read.reset_mock()
+                    self.assertEqual(matcher.story_title_for(chapter), title)
+                    self.assertEqual(matcher.story_title_for(chapter), title)
+                    read.assert_called_once_with(chapter)
+
+        self.assertEqual(
+            matcher.story_title_for("chapter", "unknown"), "Synthetic Story"
+        )
+        self.assertIsNone(matcher.story_title_for("chapter", "untitled"))
+        catalog.close()
+        with self.assertRaisesRegex(StoryCatalogError, "closed"):
+            matcher.story_title_for("chapter")
+
+    def test_merged_story_title_keeps_current_catalog_precedence(self):
+        indexed = self.matcher([record("first", "Hello.")]).store
+        row = indexed.line_for_id("first")
+        archive = MemoryDialogueStore((replace(row, story_title="Archived Story"),))
+        store = PreparedDialogueStore((("game", archive),), (indexed,))
+        matcher = DialogueMatcher(store)
+        with patch.object(store, "chapter_rows", wraps=store.chapter_rows) as read:
+            self.assertEqual(matcher.story_title_for("chapter"), "Synthetic Story")
+            self.assertEqual(matcher.story_title_for("chapter"), "Synthetic Story")
+            read.assert_called_once_with("chapter")
 
     def test_merged_chapter_reuses_rows_until_catalog_closes(self):
         indexed = self.matcher([record("a", "Hello."), record("b", "Goodbye.")]).store

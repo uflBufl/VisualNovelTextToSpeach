@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext
 from copy import copy
 from difflib import SequenceMatcher
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 from weakref import finalize
@@ -70,6 +70,9 @@ class DialogueMatcher:
         self.last_resolution_diagnostics: ResolutionDiagnostics = {}
         self._matching_shapes: BoundedCache[ChapterDialogue, MatchingText] = (
             BoundedCache(512)
+        )
+        self._cached_chapter_story_title = lru_cache(maxsize=32)(
+            self.store.chapter_story_title
         )
         self.speaker_names = self.store.speakers()
         self.current_match: ChapterMatch | None = None
@@ -180,13 +183,10 @@ class DialogueMatcher:
         return self.store.line_for_id(str(line_id))
 
     def story_title_for(self, chapter: str, line_id: object = None) -> str | None:
-        line = self.line_for_id(line_id)
-        if line is not None:
+        if line_id is not None and (line := self.line_for_id(line_id)) is not None:
             return line.story_title
-        # Silent events have no line ID. Only an unambiguous chapter identifies
-        # their story; a chapter may contain several distinct collections.
-        titles = {row.story_title for row in self.chapter_rows(chapter)}
-        return next(iter(titles)) if len(titles) == 1 else None
+        self.store.ensure_open()
+        return self._cached_chapter_story_title(chapter)
 
     def select_line_id(self, line_id: object) -> ChapterDialogue | None:
         """Select one checksum-bound canonical line without text re-resolution."""

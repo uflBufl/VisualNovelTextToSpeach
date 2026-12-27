@@ -3195,7 +3195,7 @@ class MainTest(unittest.TestCase):
     def test_sequence_unavailable_reason_is_cached_for_off_mode_status(self):
         reason = SequenceUnavailableReason.NOT_READY
         with patch(
-            "vntts.reading.sequence.navigation.load_sequence_unavailable_reason",
+            "vntts.reading.sequence.reporting.load_sequence_unavailable_reason",
             return_value=reason,
         ) as load_reason:
             controller = AppController(
@@ -3240,7 +3240,7 @@ class MainTest(unittest.TestCase):
                     SequenceUnavailableReason.NOT_READY.value,
                 )
                 with patch(
-                    "vntts.reading.sequence.navigation.load_sequence_unavailable_reason",
+                    "vntts.reading.sequence.reporting.load_sequence_unavailable_reason",
                     return_value=None,
                 ):
                     controller.apply_settings(controller.settings.updated(**changes))
@@ -3259,7 +3259,7 @@ class MainTest(unittest.TestCase):
             with (
                 self.subTest(settings=settings),
                 patch(
-                    "vntts.reading.sequence.navigation.load_sequence_unavailable_reason",
+                    "vntts.reading.sequence.reporting.load_sequence_unavailable_reason",
                     return_value=None,
                 ) as load_reason,
             ):

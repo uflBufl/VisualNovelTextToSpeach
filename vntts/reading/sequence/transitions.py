@@ -200,7 +200,7 @@ class SequenceTransitions:
             )
             if line is None:
                 cursor.desynchronize("canonical-line-integrity-failed")
-                nav.publish_status()
+                nav.status.publish()
                 return False
             app.dialogue_matcher.select_line(line)
             lease.owner = app.recognition.observation_owner()
@@ -443,7 +443,7 @@ class SequenceTransitions:
                 reason=snapshot.reason,
                 match_result=match_result,
             )
-            self._nav.publish_status()
+            self._nav.status.publish()
             lease.owner = app.recognition.observation_owner()
             return snapshot, line, match_result
 
@@ -682,7 +682,7 @@ class SequenceTransitions:
             match_result=match_result,
             **diagnostics,
         )
-        self._nav.publish_status()
+        self._nav.status.publish()
         return True
 
     def stable_frame_owner(self) -> str | None:

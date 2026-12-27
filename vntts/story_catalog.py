@@ -1050,6 +1050,18 @@ class DialogueCatalog:
             is not None
         )
 
+    def chapter_story_title(self, chapter: str) -> str | None:
+        rows = (
+            self._connection()
+            .execute(
+                "SELECT DISTINCT json_extract(payload, '$.story_title') "
+                "FROM dialogue WHERE chapter=? LIMIT 2",
+                (chapter,),
+            )
+            .fetchall()
+        )
+        return rows[0][0] if len(rows) == 1 else None
+
     def line_exists(self, line_id: str) -> bool:
         return (
             self._connection()

@@ -74,14 +74,14 @@ class ReadingAudioDiagnostics:
         source = self.describe_source(prepared)
         if cancelled():
             return None
-        app.diagnostics.record_route(source, trace)
+        app.diagnostics.record_route(source, trace, chunk=chunk)
         try:
             app.route_trace_handler(trace)
         except Exception as error:
             app.error_handler(error)
         self._record_pipeline_route(chunk, trace)
         if not chunk.screen_page:
-            app.navigation.publish_status()
+            app.navigation.status.publish()
         return source
 
     def describe_source(self, prepared: object) -> str:

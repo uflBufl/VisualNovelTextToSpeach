@@ -75,6 +75,7 @@ from vntts.reading.status import (
     RuntimeControlState,
     reading_status,
 )
+from vntts.reading.ui.sequence import sequence_controls
 from vntts.release_backends import SPEECH_MODEL_LABELS
 from vntts.role_portrait import SpeakerPortrait, role_portrait
 from vntts.section_button import FlatButton, SectionButton
@@ -1428,21 +1429,18 @@ class ControlDashboard(QMainWindow):
         )
 
     def set_sequence_status(self, status: LiveSequenceStatus) -> None:
-        sequence_audio = is_live_sequence_audio_mode(status.mode)
-        self._sequence_controls_available = (
-            sequence_audio and status.state != "unavailable"
-        )
-        self.story_actions.setVisible(self._ready and self._sequence_controls_available)
+        controls = sequence_controls(status)
+        self._sequence_controls_available = controls.available
+        self.story_actions.setVisible(self._ready and controls.available)
         self.sequence_resync_button.setEnabled(
-            self._runtime.can_navigate_sequence and self._sequence_controls_available
+            self._runtime.can_navigate_sequence and controls.available
         )
-        self._sequence_issue = status.recovery_required or bool(
-            status.reason
-            and status.guidance
-            and (not sequence_audio or status.state == "unavailable")
-        )
+        self._sequence_issue = bool(controls.notice)
         self._update_reading_issue()
-        if not sequence_audio:
+        self.sequence_notice.setText(controls.notice)
+        self.sequence_notice.setVisible(self._sequence_issue)
+        self._sequence_expected_candidate_count = controls.expected_count
+        if not controls.audio:
             for label in (
                 "Cursor state",
                 "Event / line",
@@ -1452,9 +1450,6 @@ class ControlDashboard(QMainWindow):
                 "OCR activity",
             ):
                 self._report.pop(label, None)
-            self.sequence_notice.setText(status.guidance if status.reason else "")
-            self.sequence_notice.setVisible(bool(status.reason and status.guidance))
-            self._sequence_expected_candidate_count = 0
             self.sequence_expected_button.setEnabled(False)
             self.sequence_expected_button.hide()
             self.story_title.setText("No story position yet")
@@ -1494,26 +1489,8 @@ class ControlDashboard(QMainWindow):
         self._report["Expected audio"] = status.expected_audio_route
         self._report["Actual audio"] = status.actual_audio_route
         self._report["OCR activity"] = status.ocr_activity
-        guidance = status.guidance
-        recovery = status.recovery_required
-        self.sequence_notice.setText(
-            guidance
-            or (
-                "Story position needs attention. Set the visible story line."
-                if recovery
-                else ""
-            )
-        )
-        self.sequence_notice.setVisible(
-            recovery or bool(state == "unavailable" and reason and guidance)
-        )
-        candidate_count = (
-            status.expected_candidate_count if self._sequence_controls_available else 0
-        )
-        self._sequence_expected_candidate_count = candidate_count
-        self.sequence_expected_button.setVisible(
-            candidate_count > 0 and self._sequence_controls_available
-        )
+        candidate_count = controls.expected_count
+        self.sequence_expected_button.setVisible(candidate_count > 0)
         self.sequence_expected_button.setEnabled(
             candidate_count > 0 and self._runtime.can_navigate_sequence
         )
@@ -1531,9 +1508,9 @@ class ControlDashboard(QMainWindow):
             "two consecutive dialogue boxes look identical"
         )
         self.sequence_resync_button.setStyleSheet(
-            "font-weight: 700;" if recovery else ""
+            "font-weight: 700;" if status.recovery_required else ""
         )
-        self.sequence_resync_button.setToolTip(guidance)
+        self.sequence_resync_button.setToolTip(status.guidance)
 
     def _place_status(self, index: int) -> None:
         reading = index == 2
@@ -2280,10 +2257,8 @@ class CompactController(QWidget):
         self.setTabOrder(self.action_reason, self.sequence_expected_button)
 
     def set_sequence_status(self, status: LiveSequenceStatus) -> None:
-        manual = (
-            is_live_sequence_audio_mode(status.mode) and status.state != "unavailable"
-        )
-        count = status.expected_candidate_count if manual else 0
+        controls = sequence_controls(status)
+        count = controls.expected_count
         self._sequence_expected_candidate_count = count
         self.sequence_expected_button.setVisible(count > 0)
         self.sequence_expected_button.setText(
@@ -2294,15 +2269,7 @@ class CompactController(QWidget):
             if count == 1
             else "Choose the indexed line currently on screen."
         )
-        self._sequence_notice = (
-            "Choose the line on screen."
-            if manual and status.recovery_required and count
-            else "Open Reading to find the current line."
-            if manual and status.recovery_required
-            else status.guidance
-            if status.reason and status.guidance
-            else ""
-        )
+        self._sequence_notice = controls.compact_hint
         self._update_notice()
         self._update_sequence_action()
 

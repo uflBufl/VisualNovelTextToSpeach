@@ -18,16 +18,10 @@ from vntts.reading.sequence.contracts import (
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     StoryCursor,
-    StoryCursorState,
 )
 from vntts.reading.sequence.playback import SequencePlayback
 from vntts.reading.sequence.recovery import SequenceRecovery
-from vntts.reading.sequence.status import (
-    LiveSequenceStatus,
-    SequenceUnavailableReason,
-    load_sequence_unavailable_reason,
-    sequence_unavailable_notice,
-)
+from vntts.reading.sequence.reporting import SequenceStatusReporter
 from vntts.reading.sequence.transitions import SequenceTransitions
 from vntts.settings import is_live_sequence_audio_mode
 
@@ -45,8 +39,6 @@ class ReadingNavigation:
 
     def __init__(self, app: AppController) -> None:
         self._app = app
-        self.unavailable_reason: SequenceUnavailableReason | None = None
-        self._unavailable_context: tuple[object, ...] | None = None
         self.prefetch_lock = Lock()
         self.prefetch_keys: set[tuple[object, ...]] = set()
         self.terminal_routes: dict[SequenceEventLease, str] = {}
@@ -63,6 +55,7 @@ class ReadingNavigation:
         self.prefix_confirmation_event_id: str | None = None
         self.continuation_owner: tuple[object, object] | None = None
         self.continuation_line_ids: dict[str, tuple[str, ...]] = {}
+        self.status = SequenceStatusReporter(self, app)
         self.recovery = SequenceRecovery(self, app)
         self.transitions = SequenceTransitions(self, app)
         self.playback = SequencePlayback(self, app)
@@ -139,13 +132,30 @@ class ReadingNavigation:
             return None
         return cursor
 
+    def route_owner_locked(
+        self, chunk: SpeechChunk | None
+    ) -> SequenceEventLease | None:
+        cursor = self.cursor
+        if cursor is None or cursor.current_event_id is None:
+            return None
+        lease = SequenceEventLease.from_chunk(chunk) if chunk is not None else None
+        if lease is None:
+            return SequenceEventLease(cursor.current_event_id, cursor.occurrence_id)
+        # Reloading a plan can reuse both the event and the occurrence number.
+        if (
+            self.cursor_for_lease_locked(lease) is None
+            or self.admitted_chunk_locked(lease) is not chunk
+        ):
+            return None
+        return lease
+
     def seal_route_locked(
         self, cursor: SequenceCursor, lease: SequenceEventLease, route: str
     ) -> bool:
         existing = self.terminal_routes.setdefault(lease, route)
         if existing != route:
             cursor.desynchronize("conflicting-terminal-audio-route")
-            self.publish_status()
+            self.status.publish()
             return False
         return True
 
@@ -165,7 +175,7 @@ class ReadingNavigation:
                 self.explicit_anchor_pending = False
             elif not preserve_position:
                 cursor.reset("live-session-started")
-            self.publish_status()
+            self.status.publish()
 
     def anchor_locked(
         self,
@@ -200,7 +210,9 @@ class ReadingNavigation:
 
     def load_plan(self) -> bool:
         with self.lock:
-            return self._load_plan_locked()
+            loaded = self._load_plan_locked()
+            self.status.publish()
+            return loaded
 
     def _load_plan_locked(self) -> bool:
         app = self._app
@@ -209,22 +221,8 @@ class ReadingNavigation:
         self.continuation_line_ids.clear()
         self.plan = None
         self.cursor = None
-        reason_context = (
-            app.settings.active_profile_id,
-            app.settings.game_pack,
-            app.settings.story_index,
-            app.settings.live_sequence_plan,
-            app.settings.generated_audio_manifest,
-            app.settings.read_screen_pages,
-        )
-        if reason_context != self._unavailable_context:
-            self.unavailable_reason = (
-                load_sequence_unavailable_reason(app.settings.game_pack)
-                if not app.settings.read_screen_pages
-                and not app.settings.live_sequence_plan
-                else None
-            )
-            self._unavailable_context = reason_context
+        app.diagnostics.clear_sequence_route()
+        self.status.refresh_context_locked()
         self.explicit_anchor_pending = False
         with self.prefetch_lock:
             self.prefetch_keys.clear()
@@ -232,26 +230,22 @@ class ReadingNavigation:
         self._clear_admission_locked()
         self.advance_leases.clear()
         if app.settings.read_screen_pages or app.settings.live_sequence_mode == "off":
-            self.publish_status()
             return False
         if (
             app.settings.live_sequence_mode == "audio-auto"
             and not app.settings.live_sequence_plan
             and not app.settings.story_index
         ):
-            self.publish_status()
             return False
         if not app.settings.live_sequence_plan:
             app.status_handler(
                 "Sequence-first rollout disabled: configure a live sequence plan"
             )
-            self.publish_status()
             return False
         if not app.settings.story_index:
             app.status_handler(
                 "Sequence-first rollout disabled: configure its story index"
             )
-            self.publish_status()
             return False
         try:
             plan = app.live_sequence_plan_factory(
@@ -270,7 +264,6 @@ class ReadingNavigation:
                 app.settings.story_index,
             )
             app.status_handler(f"Sequence-first rollout disabled: {error}")
-            self.publish_status()
             return False
         self.plan = plan
         self.cursor = cursor
@@ -278,7 +271,6 @@ class ReadingNavigation:
             f"Sequence-first {app.settings.live_sequence_mode} ready: "
             f"{len(plan.events)} planned events"
         )
-        self.publish_status()
         return True
 
     def audio_active(self) -> bool:
@@ -287,174 +279,3 @@ class ReadingNavigation:
             self.cursor is not None
             and is_live_sequence_audio_mode(app.settings.live_sequence_mode)
         )
-
-    def status(self) -> LiveSequenceStatus:
-        with self.lock:
-            return self._status_locked()
-
-    def try_status(self) -> LiveSequenceStatus | None:
-        """Skip a UI poll while a worker owns the cursor or loads a plan."""
-        if not self.lock.acquire(blocking=False):
-            return None
-        try:
-            return self._status_locked()
-        finally:
-            self.lock.release()
-
-    def set_unavailable_reason(self, reason: SequenceUnavailableReason | None) -> None:
-        app = self._app
-        with self.lock:
-            self.unavailable_reason = (
-                reason if not app.settings.live_sequence_plan else None
-            )
-            self.publish_status()
-
-    def _ocr_activity(self, state: StoryCursorState) -> str:
-        app = self._app
-        recognized_frames = 0
-        live_reader = getattr(app, "live_reader", None)
-        if live_reader is not None:
-            recognized_frames = live_reader.pipeline.snapshot().recognized_frames
-        if state in {
-            StoryCursorState.UNSYNCHRONIZED,
-            StoryCursorState.ANCHORING,
-        }:
-            ocr_activity = (
-                f"Full OCR anchoring; {recognized_frames} frame(s) recognized"
-            )
-        elif state in {
-            StoryCursorState.DESYNCHRONIZED,
-            StoryCursorState.MANUAL,
-        }:
-            ocr_activity = (
-                f"Recovery OCR available; {recognized_frames} frame(s) recognized"
-            )
-        else:
-            ocr_activity = f"OCR observing visible dialogue; {recognized_frames} frame(s) recognized"
-        return ocr_activity
-
-    def _status_locked(self) -> LiveSequenceStatus:
-        app = self._app
-        cursor = self.cursor
-        mode = app.settings.live_sequence_mode
-        if cursor is None:
-            reason = self.unavailable_reason
-            notice = sequence_unavailable_notice(reason)
-            return LiveSequenceStatus(
-                mode,
-                "off" if mode == "off" else "unavailable",
-                reason=reason.value if reason is not None else None,
-                guidance=(
-                    notice
-                    if notice
-                    else "Sequence-first routing is off."
-                    if mode == "off"
-                    else "Configure a valid story index and live sequence plan."
-                ),
-            )
-        snapshot = cursor.snapshot()
-        event = cursor.current_event
-        line = (
-            None
-            if event is None or event.line_id is None
-            else app.dialogue_matcher.line_for_id(event.line_id)
-        )
-        recovery_required = False
-        if snapshot.state == StoryCursorState.UNSYNCHRONIZED:
-            guidance = (
-                "Waiting for one exact OCR anchor. You can set the visible story "
-                "position manually."
-            )
-        elif snapshot.state == StoryCursorState.PLAYING:
-            guidance = (
-                "Canonical audio is playing; watching for the next visible dialogue."
-            )
-        elif snapshot.reason == "audio-output-changed":
-            guidance = "Audio output changed during this line. Continue manually in the game when ready."
-        elif snapshot.reason == "playback-failed":
-            recovery_required = True
-            guidance = (
-                "Playback failed. Replay or set the visible story position before "
-                "continuing."
-            )
-        elif snapshot.state == StoryCursorState.DESYNCHRONIZED:
-            recovery_required = True
-            guidance = "Story position lost. Choose the line shown in the game."
-        elif snapshot.state == StoryCursorState.MANUAL:
-            guidance = (
-                "Make the in-game decision. Reading resumes automatically when the "
-                "next dialogue appears."
-            )
-        elif (
-            snapshot.state == StoryCursorState.WAITING_TRANSITION
-            and cursor.deterministic_manual_successor() is not None
-        ):
-            guidance = (
-                "The next planned event is a choice or manual boundary. Make the "
-                "in-game decision; reading resumes when the next dialogue appears."
-            )
-        elif event is not None and not event.successors:
-            guidance = "This is a terminal sequence event; no successor is expected."
-        elif cursor.can_confirm_visual_transition:
-            candidate = cursor.deterministic_visual_successor()
-            if candidate is None:
-                recovery_required = True
-                guidance = (
-                    "Make your choice in the game, then select the line on screen."
-                )
-            else:
-                guidance = "Watching for the next recognized dialogue."
-        else:
-            guidance = "Waiting for canonical playback to complete."
-        expected_audio_route = app.audio_routing.expected_route(event, line)
-        trace = getattr(app, "last_audio_route_trace", None)
-        actual_audio_route = "-"
-        if (
-            trace is not None
-            and snapshot.current_line_id is not None
-            and trace.line_id == snapshot.current_line_id
-        ):
-            actual_audio_route = trace.effective_source
-            if trace.fallback_reason:
-                actual_audio_route += f" ({trace.fallback_reason})"
-        indexed_event_id = self.recovery.indexed_event_id_locked()
-        if indexed_event_id is not None:
-            recovery_required = True
-            guidance = (
-                "The visible line is indexed outside the expected story path. "
-                "Read indexed current line uses the configured audio priority; "
-                "then continue manually in the game, or set story position."
-            )
-        return LiveSequenceStatus(
-            mode,
-            snapshot.state.value,
-            chapter=event.chapter if event is not None else None,
-            sequence=event.sequence if event is not None else None,
-            event_id=snapshot.current_event_id,
-            line_id=snapshot.current_line_id,
-            speaker=line.speaker if line is not None else None,
-            text=line.text if line is not None else None,
-            reason=snapshot.reason,
-            next_event_count=len(snapshot.expected_successor_ids),
-            recovery_required=recovery_required,
-            guidance=guidance,
-            expected_audio_route=expected_audio_route,
-            actual_audio_route=actual_audio_route,
-            ocr_activity=self._ocr_activity(snapshot.state),
-            expected_candidate_count=len(self.recovery.expected_events_locked()),
-            indexed_current_event_id=indexed_event_id,
-            story_title=(
-                app.dialogue_matcher.story_title_for(event.chapter, event.line_id)
-                if event is not None
-                else None
-            ),
-        )
-
-    def publish_status(self) -> LiveSequenceStatus:
-        app = self._app
-        status = self.status()
-        try:
-            app.sequence_status_handler(status)
-        except Exception as error:
-            app.error_handler(error)
-        return status

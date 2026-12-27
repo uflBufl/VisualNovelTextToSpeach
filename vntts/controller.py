@@ -727,15 +727,15 @@ class AppController:
         return UncertainFrameRecorder(self.settings.ocr_diagnostics_directory)
 
     def get_live_sequence_status(self) -> LiveSequenceStatus:
-        return self.navigation.status()
+        return self.navigation.status.current()
 
     def poll_live_sequence_status(self) -> LiveSequenceStatus | None:
-        return self.navigation.try_status()
+        return self.navigation.status.poll()
 
     def set_sequence_unavailable_reason(
         self, reason: SequenceUnavailableReason | None
     ) -> None:
-        self.navigation.set_unavailable_reason(reason)
+        self.navigation.status.set_unavailable_reason(reason)
 
     def live_sequence_anchor_options(self) -> tuple[tuple[str, str], ...]:
         return self.navigation.recovery.anchor_options()

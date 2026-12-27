@@ -127,7 +127,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                     return_value=(None, None)
                 )
                 controller.audio_diagnostics._record_pipeline_route = Mock()
-                controller.navigation.publish_status = Mock()
+                controller.navigation.status.publish = Mock()
                 controller.diagnostics.refresh = Mock()
                 chunk = SpeechChunk(
                     1, "Ada", "Hello.", first_observed_at=10.0, explicit_replay=replay
@@ -257,7 +257,7 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.audio_diagnostics.build_trace = Mock(return_value=trace())
                 controller.route_trace_handler = Mock()
                 controller.audio_diagnostics._record_pipeline_route = Mock()
-                controller.navigation.publish_status = Mock()
+                controller.navigation.status.publish = Mock()
                 controller.diagnostics.refresh = Mock()
                 self.assertIs(
                     controller.audio_routing.prepare_chunk(active_chunk), route

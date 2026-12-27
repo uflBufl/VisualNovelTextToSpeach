@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from vntts.audio.playback import PlaybackOutcome
 from vntts.diagnostics import DiagnosticSnapshot
+from vntts.reading.sequence.contracts import sequence_read
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from vntts.reading.audio_routes import AudioRouteTrace
     from vntts.reading.live import LiveDialogReader
     from vntts.reading.pipeline.timing import LivePipelineMetrics
+    from vntts.reading.sequence.contracts import SequenceEventLease
     from vntts.reading.tracking import SpeechChunk
 
 
@@ -52,6 +54,7 @@ class ReadingDiagnostics:
         self._interval_ms = interval_seconds * 1000
         self._source = "Not selected"
         self._trace: AudioRouteTrace | None = None
+        self._visible_route: tuple[SequenceEventLease, AudioRouteTrace] | None = None
 
     def latest(self) -> DiagnosticSnapshot | None:
         with self._lock:
@@ -77,10 +80,37 @@ class ReadingDiagnostics:
         with self._lock:
             return self._trace
 
-    def record_route(self, source: str, trace: AudioRouteTrace | None) -> None:
+    def record_route(
+        self,
+        source: str,
+        trace: AudioRouteTrace | None,
+        *,
+        chunk: SpeechChunk | None = None,
+    ) -> None:
+        # The diagnostic log follows the audio queue, which can finish preparing
+        # older speech after the visible story has moved on.
+        if trace is None or not trace.line_id:
+            with self._lock:
+                self._source, self._trace = source, trace
+                if chunk is None:
+                    self._visible_route = None
+            return
+        nav = self._app.navigation
+        with nav.lock, self._lock:
+            self._source, self._trace = source, trace
+            owner = nav.route_owner_locked(chunk)
+            if owner is not None:
+                self._visible_route = owner, trace
+
+    def sequence_route(
+        self, *, blocking: bool
+    ) -> tuple[SequenceEventLease, AudioRouteTrace] | None:
+        with sequence_read(self._lock, blocking=blocking):
+            return self._visible_route
+
+    def clear_sequence_route(self) -> None:
         with self._lock:
-            self._source = source
-            self._trace = trace
+            self._visible_route = None
 
     def clear(self) -> None:
         with self._lock:
@@ -88,6 +118,7 @@ class ReadingDiagnostics:
             self._capture = object()
             self._source = "Not selected"
             self._trace = None
+            self._visible_route = None
 
     def update_capture(self, focused: bool, interval_seconds: float) -> bool:
         """Return the previous focus so the controller can handle transitions."""

@@ -22,7 +22,7 @@ class LiveSessionCommandsTest(unittest.TestCase):
         reader.workers.capture_executor.submit.return_value = Future()
         controller.navigation.cursor = Mock()
         controller.speech_backend = Mock()
-        with patch.object(controller.navigation, "publish_status"):
+        with patch.object(controller.navigation.status, "publish"):
             self.assertTrue(controller.resume_paused_live())
 
         self.assertTrue(reader.paused)

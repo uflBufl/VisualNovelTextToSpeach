@@ -93,11 +93,9 @@ class SequencePlayback:
             return accepted
 
     def reject_chunk(self, chunk: SpeechChunk) -> None:
-        if chunk.sequence_event_id is None or chunk.sequence_occurrence_id is None:
+        lease = SequenceEventLease.from_chunk(chunk)
+        if lease is None:
             return
-        lease = SequenceEventLease(
-            chunk.sequence_event_id, chunk.sequence_occurrence_id
-        )
         with self._nav.lock:
             if (
                 self._nav.admitted_chunk_locked(lease) is chunk
@@ -118,14 +116,7 @@ class SequencePlayback:
                 app.settings.live_sequence_mode
             ):
                 return None
-            admitted_lease = (
-                SequenceEventLease(
-                    chunk.sequence_event_id, chunk.sequence_occurrence_id
-                )
-                if chunk.sequence_event_id is not None
-                and chunk.sequence_occurrence_id is not None
-                else None
-            )
+            admitted_lease = SequenceEventLease.from_chunk(chunk)
             if admitted_lease is not None:
                 if (
                     self._nav.admitted_chunk_locked(admitted_lease) is not chunk
@@ -162,7 +153,7 @@ class SequencePlayback:
             candidate = cursor.deterministic_upcoming_visible_event()
             if candidate is not None and candidate.is_speech and candidate.line_id:
                 successor = self._nav.canonical_line_locked(candidate.event_id)
-            self._nav.publish_status()
+            self._nav.status.publish()
         self.schedule_prefetch(lease, successor)
         return lease
 
@@ -321,23 +312,17 @@ class SequencePlayback:
                 if successful
                 else "failed",
             )
-            self._nav.publish_status()
+            self._nav.status.publish()
             return successful
 
     def visible_occurrence_current(
         self, reader: LiveDialogReader, chunk: SpeechChunk
     ) -> bool:
-        if chunk.sequence_event_id is None or chunk.sequence_occurrence_id is None:
+        lease = SequenceEventLease.from_chunk(chunk)
+        if lease is None:
             return reader.active_generation == chunk.generation
         with self._nav.lock:
-            return (
-                self._nav.cursor_for_lease_locked(
-                    SequenceEventLease(
-                        chunk.sequence_event_id, chunk.sequence_occurrence_id
-                    )
-                )
-                is not None
-            )
+            return self._nav.cursor_for_lease_locked(lease) is not None
 
     def suppressed(
         self,

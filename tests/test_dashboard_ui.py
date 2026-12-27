@@ -2742,6 +2742,47 @@ class ControlDashboardTest(unittest.TestCase):
         self.assertEqual(requested, ["read"])
         controller.deleteLater()
 
+    def test_sequence_recovery_guidance_survives_available_candidates_on_both_surfaces(
+        self,
+    ):
+        dashboard = ControlDashboard(AppSettings(live_sequence_mode="audio-manual"))
+        compact = CompactController(platform="win32")
+        for surface in (dashboard, compact):
+            surface.set_ready(True)
+            self.addCleanup(surface.deleteLater)
+        for reason, indexed, guidance in (
+            ("playback-failed", None, "Replay the visible line."),
+            (
+                "candidate-miss",
+                "outside",
+                "Read the indexed line and continue manually.",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                status = LiveSequenceStatus(
+                    "audio-manual",
+                    "locked",
+                    reason=reason,
+                    recovery_required=True,
+                    guidance=guidance,
+                    indexed_current_event_id=indexed,
+                    expected_candidate_count=1,
+                )
+                for surface in (dashboard, compact):
+                    surface.set_sequence_status(status)
+                    self.assertFalse(surface.sequence_expected_button.isHidden())
+                self.assertEqual(dashboard.sequence_notice.text(), guidance)
+                self.assertEqual(compact.action_reason.toPlainText(), guidance)
+        for surface in (dashboard, compact):
+            surface.set_sequence_status(
+                LiveSequenceStatus(
+                    "audio-manual", "unavailable", expected_candidate_count=1
+                )
+            )
+            self.assertTrue(surface.sequence_expected_button.isHidden())
+        self.assertTrue(dashboard.sequence_notice.isHidden())
+        self.assertTrue(compact.action_reason.isHidden())
+
     def test_compact_sequence_candidate_and_recovery_actions_are_contextual(self):
         controller = CompactController(platform="win32")
         controller.set_ready(True)

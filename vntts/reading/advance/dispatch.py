@@ -188,7 +188,7 @@ class AdvanceDispatch:
                 snapshot = cursor.dispatch_advance()
             except StoryCursorError:
                 cursor.desynchronize("advance-dispatched-without-cursor-transition")
-                self._nav.publish_status()
+                self._nav.status.publish()
                 return AutoAdvanceAttempt(False, "cursor-dispatch-failed")
             self._nav.prefix_dispatch_lease = lease
             context = (
@@ -210,7 +210,7 @@ class AdvanceDispatch:
                 dispatch_id=advanced.dispatch_id,
                 **context,
             )
-            self._nav.publish_status()
+            self._nav.status.publish()
             successor = cursor.deterministic_visual_successor()
             if (
                 event.is_speech

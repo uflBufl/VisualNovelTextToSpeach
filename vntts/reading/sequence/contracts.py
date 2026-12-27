@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from threading import Lock, RLock
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from vntts.reading.sequence.cursor import (
     LiveSequenceEvent,
     StoryCursorSnapshot,
     StoryCursorState,
 )
+
+if TYPE_CHECKING:
+    from vntts.reading.tracking import SpeechChunk
 
 
 class SequenceChapter(Protocol):
@@ -64,3 +69,23 @@ class SequenceCursor(Protocol):
 class SequenceEventLease:
     event_id: str
     occurrence_id: int
+
+    @classmethod
+    def from_chunk(cls, chunk: SpeechChunk) -> SequenceEventLease | None:
+        if chunk.sequence_event_id is None or chunk.sequence_occurrence_id is None:
+            return None
+        return cls(chunk.sequence_event_id, chunk.sequence_occurrence_id)
+
+
+class SequenceBusy(Exception):
+    """The UI must defer this poll instead of acting on an incomplete snapshot."""
+
+
+@contextmanager
+def sequence_read(lock: Lock | RLock, *, blocking: bool) -> Iterator[None]:
+    if not lock.acquire(blocking=blocking):
+        raise SequenceBusy
+    try:
+        yield
+    finally:
+        lock.release()

@@ -11,7 +11,8 @@ from PySide6.QtWidgets import QApplication
 from vntts.action_icons import set_action_icon
 from vntts.audio.system import system_output_available
 from vntts.reading.status import RuntimeControlState
-from vntts.settings import is_live_sequence_audio_mode
+from vntts.reading.ui.sequence import sequence_controls
+from vntts.settings import live_sequence_modes
 from vntts.speech.presentation import narrator_voice_label
 from vntts.voice_library import VoiceLibrary
 
@@ -178,22 +179,15 @@ class ReadingControls(QObject):
         )
 
     def set_sequence_status(self, status: LiveSequenceStatus) -> None:
-        if getattr(status, "mode", None) not in {
-            "off",
-            "shadow",
-            "audio-manual",
-            "audio-auto",
-        }:
+        if getattr(status, "mode", None) not in live_sequence_modes:
             return
         tray = self.tray
         tray.dashboard.set_sequence_status(status)
         tray.compact_controller.set_sequence_status(status)
-        manual = (
-            is_live_sequence_audio_mode(status.mode) and status.state != "unavailable"
-        )
-        tray.sequence_resync_action.setVisible(manual)
-        tray.sequence_expected_action.setVisible(manual)
-        count = status.expected_candidate_count if manual else 0
+        controls = sequence_controls(status)
+        tray.sequence_resync_action.setVisible(controls.available)
+        tray.sequence_expected_action.setVisible(controls.available)
+        count = controls.expected_count
         self._expected_count = count
         self._update_sequence_actions()
         tray.sequence_expected_action.setText(

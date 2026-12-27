@@ -238,8 +238,8 @@ class StoryCursor:
         )
 
     def deterministic_manual_successor(self) -> LiveSequenceEvent | None:
-        """Return the unique upcoming manual boundary, if it precedes dialogue."""
-        if self.state != StoryCursorState.WAITING_TRANSITION:
+        """Return the unique manual boundary after playback or an automatic advance."""
+        if not self.can_confirm_visual_transition:
             return None
         current = self._require_current()
         visited: set[str] = {current.event_id}

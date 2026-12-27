@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 from vntts.reading.frames import FrameContext, FrameSnapshot
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.sequence.contracts import sequence_read
 from vntts.reading.sequence.cursor import LiveSequenceEvent, StoryCursorState
 
 if TYPE_CHECKING:
@@ -103,14 +104,14 @@ class SequenceRecovery:
             return
         self._indexed = _IndexedLine(event, line, observation, captured)
 
-    def _current_locked(self) -> _IndexedLine | None:
+    def _current_locked(self, *, blocking: bool = True) -> _IndexedLine | None:
         app = self._app
         offer, reader = self._indexed, app.live_reader
         if offer is None or reader is None or reader.emergency_stopped is True:
             return None
         if isinstance(reader, LiveDialogReader):
             captured = offer.captured
-            with reader.state_lock:
+            with sequence_read(reader.state_lock, blocking=blocking):
                 if app.recognition.lease_locked(offer.observation).stale:
                     return None
                 context = FrameContext.capture_locked(reader)
@@ -123,7 +124,7 @@ class SequenceRecovery:
                 ):
                     return None
                 # Equivalence runs outside the reader lock and can run callbacks.
-                with reader.state_lock:
+                with sequence_read(reader.state_lock, blocking=blocking):
                     if (
                         not context.is_current_locked(reader)
                         or self._indexed is not offer
@@ -134,8 +135,8 @@ class SequenceRecovery:
             return None
         return offer
 
-    def indexed_event_id_locked(self) -> str | None:
-        offer = self._current_locked()
+    def indexed_event_id_locked(self, *, blocking: bool) -> str | None:
+        offer = self._current_locked(blocking=blocking)
         return offer.event.event_id if offer else None
 
     def _preview(self, event: LiveSequenceEvent) -> str:
@@ -273,7 +274,7 @@ class SequenceRecovery:
                 )
                 if delivery.cancelled():
                     return False
-            nav.publish_status()
+            nav.status.publish()
         if delivery.cancelled():
             return False
         app.status_handler(_message(action, event, outcome))
