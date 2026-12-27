@@ -47,7 +47,7 @@ def inspect_story_index(
     game_id: str | None = None,
     catalog_progress: Callable[[int, int], None] | None = None,
 ) -> GameContent:
-    content, _ = _inspect_story_index(
+    content, _, _ = _inspect_story_index(
         path,
         provider_id=provider_id,
         source_audio_evidence_payload=source_audio_evidence_payload,
@@ -65,7 +65,7 @@ def _inspect_story_index(
     bindings: CatalogBindings | None = None,
     source_audio_evidence_payload: bytes | None = None,
     catalog_progress: Callable[[int, int], None] | None = None,
-) -> tuple[GameContent, StoryIndexDocument | None]:
+) -> tuple[GameContent, StoryIndexDocument | None, story_cache.IndexedStory | None]:
     """Return the admitted parse for immediate reuse, or None on a catalog hit."""
     started = perf_counter()
     cpu_started = process_time()
@@ -84,21 +84,23 @@ def _inspect_story_index(
             game_id = bindings.game_for(checksum, header)
         selected_snapshot = "selection_origin" in header
         binding = game_id if pack_supplies_audio_policy(header, game_id) else None
-        persistent_cache = (
-            size >= story_cache.story_catalog_minimum_bytes and not selected_snapshot
+        index = (
+            story_cache.IndexedStory.from_header(
+                checksum, evidence_sha256, header, binding
+            )
+            if size >= story_cache.story_catalog_minimum_bytes
+            else None
         )
         content = (
-            story_cache.load_story_catalog(
-                path, checksum, provider_id, evidence_sha256, binding
-            )
-            if persistent_cache
+            story_cache.load_story_catalog(path, index, provider_id)
+            if index is not None and not selected_snapshot
             else None
         )
         cache_state = "disk" if content is not None else "miss"
         document = None
         if content is None:
             document, cache_state = story_source.read_for_inspection(
-                path, checksum, selected=selected_snapshot, indexed=persistent_cache
+                path, checksum, selected=selected_snapshot, indexed=index is not None
             )
             content = content_from_document(
                 document,
@@ -107,9 +109,9 @@ def _inspect_story_index(
                 evidence_payload=source_audio_evidence_payload,
                 binding=binding,
             )
-            if persistent_cache:
+            if index is not None and not selected_snapshot:
                 story_cache.save_story_catalog(
-                    content, evidence_sha256, document, progress=catalog_progress
+                    content, index, document, progress=catalog_progress
                 )
         content = with_game_id(
             content, reverse_catalog.adapter_game_id(content.game, provider_id)
@@ -138,7 +140,7 @@ def _inspect_story_index(
         "complete",
         **details,
     )
-    return content, document
+    return content, document, index
 
 
 def load_optional_store(path: str | Path) -> DialogueStore:
@@ -163,19 +165,15 @@ def open_reading_catalog(
     """Admit once, then query the derived index without loading the whole corpus."""
     path = Path(path).expanduser().absolute()
     signature = source_signature(path)
-    content, document = _inspect_story_index(
+    content, document, index = _inspect_story_index(
         path,
         provider_id=bindings.provider_id if bindings else "local-story-index",
         game_id=game_id,
         bindings=bindings,
     )
-    if path.stat().st_size >= story_cache.story_catalog_minimum_bytes:
-        evidence_sha256 = hashlib.sha256(
-            read_source_audio_evidence_bytes(path)
-        ).hexdigest()
-        owner = story_cache.open_indexed_dialogue(
-            path, content, evidence_sha256, document
-        )
+    if index is not None:
+        # DialogueCatalog verifies the sidecar against the admitted evidence digest.
+        owner = story_cache.open_indexed_dialogue(path, index, content, document)
         if owner.signature != signature:
             owner.close()
             raise StoryContentChanged("Story content changed during reading admission")
@@ -219,16 +217,19 @@ def load_verified_story_records(
     selected = tuple(line_ids)
     if len(set(selected)) != len(selected):
         raise StoryContentChanged("Selected dialogue contains duplicate identities")
-    if (
-        path.stat().st_size < story_cache.story_catalog_minimum_bytes
-        or story_source.has_selection_origin(path)
-    ):
+    if path.stat().st_size < story_cache.story_catalog_minimum_bytes:
+        return story_source.load_verified_story_index_document(path, expected_sha256)
+    header = story_source.story_header(path)
+    if "selection_origin" in header:
         return story_source.load_verified_story_index_document(path, expected_sha256)
 
     evidence = read_source_audio_evidence_bytes(path)
     evidence_sha256 = hashlib.sha256(evidence).hexdigest()
+    index = story_cache.IndexedStory.from_header(
+        expected_sha256, evidence_sha256, header
+    )
     try:
-        locations = story_cache.record_locations(
+        locations = index.catalog.record_locations(
             expected_sha256, evidence_sha256, selected
         )
         if locations is not None:
@@ -255,6 +256,6 @@ def load_verified_story_records(
         evidence_payload=evidence,
         binding=None,
     )
-    story_cache.save_story_catalog(content, evidence_sha256, document)
+    story_cache.save_story_catalog(content, index, document)
     story_source.assert_story_records_current(path, expected_sha256, evidence_sha256)
     return document

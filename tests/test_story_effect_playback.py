@@ -19,6 +19,7 @@ from vntts.pregeneration.jobs.setup import PregenerationJobStore
 from vntts.pregeneration.jobs.voices import VoicePlanStore
 from vntts.reading.audio_routes import PreparedSourceAudioPassThrough
 from vntts.reading.audio_timing import game_audio_timing
+from vntts.reading.content import story_cache
 from vntts.reading.content.original_speech import SOURCE_AUDIO_COMPLETION_MARGIN_SECONDS
 from vntts.reading.content.story_index import inspect_story_index, open_reading_catalog
 from vntts.settings import AppSettings
@@ -174,6 +175,35 @@ class StoryEffectPlaybackTests(unittest.TestCase):
                 inspect_story_index(self.story.path).selections[0].generation_lines,
                 3 - int(installed),
             )
+
+    def test_only_a_bound_pack_uses_effects_for_an_unlabelled_story(self):
+        header = {**self.story.metadata, "game": "Synthetic"}
+        path = self.root / "generic.jsonl"
+        write_story_index_document(
+            path, header, [row.to_record() for row in self.story.records]
+        )
+        with (
+            patch.object(story_cache, "story_catalog_minimum_bytes", 1),
+            patch.object(
+                story_cache,
+                "story_effect_revision",
+                side_effect=("installed", "removed"),
+            ) as revision,
+        ):
+            for binding, available in (
+                (None, False),
+                ("reverse1999", True),
+                ("reverse1999", False),
+                (None, False),
+            ):
+                self.effect.return_value = (
+                    StoryEffect("500724", 2.8) if available else None
+                )
+                catalog = open_reading_catalog(path, game_id=binding)
+                with catalog.store.catalog:
+                    line = catalog.store.line_for_id(self.story.records[0].line_id)
+                    self.assertEqual(line.has_full_source_audio, available)
+            self.assertEqual(revision.call_count, 2)
 
     def test_no_decoder_keeps_existing_speech_without_provisioning(self):
         self.decoder.return_value = None

@@ -320,17 +320,20 @@ def _remember_receipt(
 
 
 def _catalog_source_receipt(
-    source_sha256: str, evidence_sha256: str | None
+    source: Path, source_sha256: str, evidence_sha256: str | None
 ) -> _SourceReceipt | None:
     from vntts.reading.content.story_cache import (
         story_catalog_path,
         story_catalog_schema_version,
     )
+    from vntts.reading.content.story_source import story_header
     from vntts.story_catalog import StoryCatalog
 
     evidence_key = evidence_sha256 or hashlib.sha256(b"").hexdigest()
-    catalog = StoryCatalog(story_catalog_path(source_sha256, evidence_key))
     try:
+        catalog = StoryCatalog(
+            story_catalog_path(source_sha256, evidence_key, story_header(source))
+        )
         membership = catalog.load_source_membership(
             source_sha256, evidence_key, story_catalog_schema_version
         )
@@ -526,7 +529,7 @@ def validate_selected_story_origin(document: StoryIndexDocument) -> None:
         )
         receipt = cached
         if receipt is None and not legacy_map_sections:
-            receipt = _catalog_source_receipt(expected_sha256, evidence_sha256)
+            receipt = _catalog_source_receipt(source, expected_sha256, evidence_sha256)
         if receipt is not None and receipt.indexed:
             try:
                 _validate_records(document, origin, receipt)

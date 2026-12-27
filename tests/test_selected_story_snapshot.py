@@ -308,23 +308,45 @@ class SelectedStorySnapshotTest(unittest.TestCase):
             self.assertEqual(strict.call_count, 3)
 
     def test_cold_selection_reuses_source_catalog_and_checks_current_bytes(self):
-        from vntts.reading.content.story_index import inspect_story_index
+        from vntts.reading.content.story_index import (
+            inspect_story_index,
+            load_verified_story_records,
+            open_reading_catalog,
+        )
 
         selected = self.create()
-        catalog = self.root / "story-catalog.sqlite3"
         with (
             patch("vntts.reading.content.story_cache.story_catalog_minimum_bytes", 0),
             patch(
-                "vntts.reading.content.story_cache.story_catalog_path",
-                return_value=catalog,
+                "vntts.reading.content.story_cache.get_local_data_directory",
+                return_value=self.root,
+            ),
+            patch(
+                "vntts.reading.content.story_cache.story_effect_revision",
+                side_effect=AssertionError("Generic stories do not use game effects"),
             ),
         ):
             inspect_story_index(self.source)
             _source_receipts.clear()
-            with patch(
-                "vntts.selected_story_snapshot._admit_source",
-                side_effect=AssertionError("The complete source is already indexed"),
+            with (
+                patch(
+                    "vntts.reading.content.story_source.read_for_inspection",
+                    side_effect=AssertionError("Reparsed an indexed story"),
+                ),
+                patch(
+                    "vntts.selected_story_snapshot._admit_source",
+                    side_effect=AssertionError(
+                        "The complete source is already indexed"
+                    ),
+                ),
             ):
+                catalog = open_reading_catalog(self.source)
+                with catalog.store.catalog:
+                    self.assertEqual(
+                        catalog.store.line_for_id("one").text, "Exact text one."
+                    )
+                rows = load_verified_story_records(self.source, self.checksum, ("two",))
+                self.assertEqual(tuple(row.line_id for row in rows.records), ("two",))
                 self.assertEqual(self.load(selected).records[0].text, "Exact text one.")
                 _source_receipts.clear()
                 self.source.write_bytes(self.source.read_bytes() + b"\n")

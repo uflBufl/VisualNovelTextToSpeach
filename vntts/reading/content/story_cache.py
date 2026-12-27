@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from vntts_artifacts.story_index import StoryIndexDocument
@@ -19,12 +19,15 @@ from vntts.document_fields import (
     text_tuple,
 )
 from vntts.games import reverse1999
-from vntts.games.reverse1999.source_audio import story_effect_revision
+from vntts.games.reverse1999.source_audio import (
+    story_effect_revision,
+    uses_source_audio_policy,
+)
 from vntts.reading.content import story_source
 from vntts.reading.content.original_speech import read_source_audio_evidence_bytes
 from vntts.reading.content.story_content import GameContent, selections_from_document
 from vntts.reading.content.story_selections import StorySelection
-from vntts.reading.content.story_source import RowLocation, StoryContentChanged
+from vntts.reading.content.story_source import StoryContentChanged
 from vntts.story_catalog import DialogueCatalog, LazyLineIds, StoryCatalog
 
 # Cached selections now include the first release and its position.
@@ -34,16 +37,21 @@ _SELECTION_FIELDS = frozenset(field.name for field in fields(StorySelection))
 
 
 def story_catalog_path(
-    checksum: str, evidence_sha256: str, binding: str | None = None
+    checksum: str,
+    evidence_sha256: str,
+    header: Mapping[str, object],
+    binding: str | None = None,
 ) -> Path:
-    # SQLite stores original-speech decisions. After removing the provider, a
-    # cache hit must not bypass admission of a source that needs its policy.
     key = f"{checksum}:{evidence_sha256}"
     if binding is not None:
         key += f":pack:{binding}"
+    # Legacy rows can require the extractor even without a game in the header.
+    # Only the effective story policy, however, can project native effects.
     if not reverse1999.extractor_available():
         key += ":text-only"
-    elif effects := story_effect_revision():
+    elif uses_source_audio_policy(header, game_id=binding) and (
+        effects := story_effect_revision()
+    ):
         key += f":effects:{effects}"
     identity = hashlib.sha256(key.encode()).hexdigest()
     return (
@@ -54,16 +62,35 @@ def story_catalog_path(
     )
 
 
+@dataclass(frozen=True)
+class IndexedStory:
+    """Keep admission, writes and playback on the same derived SQLite file."""
+
+    checksum: str
+    evidence_sha256: str
+    catalog: StoryCatalog
+    binding: str | None = None
+
+    @classmethod
+    def from_header(
+        cls,
+        checksum: str,
+        evidence_sha256: str,
+        header: Mapping[str, object],
+        binding: str | None = None,
+    ) -> IndexedStory:
+        path = story_catalog_path(checksum, evidence_sha256, header, binding)
+        return cls(checksum, evidence_sha256, StoryCatalog(path), binding)
+
+
 def open_indexed_dialogue(
     path: Path,
+    index: IndexedStory,
     content: GameContent,
-    evidence_sha256: str,
     document: StoryIndexDocument | None,
 ) -> DialogueCatalog:
-    checksum = content.story_index_sha256
-    catalog = StoryCatalog(
-        story_catalog_path(checksum, evidence_sha256, content.audio_policy_binding)
-    )
+    checksum, evidence_sha256 = index.checksum, index.evidence_sha256
+    catalog = index.catalog
     if (
         content.source_story_index is not None
         and catalog.load(checksum, evidence_sha256, story_catalog_schema_version)
@@ -71,31 +98,24 @@ def open_indexed_dialogue(
     ):
         # A selected snapshot must use its own rows, even when its parent is indexed.
         assert document is not None
-        save_story_catalog(content, evidence_sha256, document)
+        save_story_catalog(content, index, document)
     return catalog.open_dialogue(
         path, checksum, evidence_sha256, cache_version=story_catalog_schema_version
     )
 
 
-def record_locations(
-    checksum: str,
-    evidence_sha256: str,
-    selected: tuple[str, ...],
-) -> tuple[RowLocation, ...] | None:
-    catalog = StoryCatalog(story_catalog_path(checksum, evidence_sha256))
-    return catalog.record_locations(checksum, evidence_sha256, selected)
-
-
 def load_story_catalog(
     path: Path,
-    checksum: str,
+    index: IndexedStory,
     provider_id: str,
-    evidence_sha256: str,
-    binding: str | None = None,
 ) -> GameContent | None:
-    catalog = story_catalog_path(checksum, evidence_sha256, binding)
+    checksum, evidence_sha256, binding = (
+        index.checksum,
+        index.evidence_sha256,
+        index.binding,
+    )
     try:
-        document = StoryCatalog(catalog).load(
+        document = index.catalog.load(
             checksum, evidence_sha256, story_catalog_schema_version
         )
         if document is None:
@@ -146,7 +166,7 @@ def load_story_catalog(
     except OSError, KeyError, TypeError, ValueError:
         logging.getLogger(__name__).warning(
             "Unable to load derived story catalog %s for %s; rebuilding",
-            catalog,
+            index.catalog.path,
             path,
             exc_info=True,
         )
@@ -175,28 +195,25 @@ def _recover_story_catalog_line_ids(
 
 def save_story_catalog(
     content: GameContent,
-    evidence_sha256: str,
+    index: IndexedStory,
     story: StoryIndexDocument | None = None,
     *,
     progress: Callable[[int, int], None] | None = None,
 ) -> None:
     try:
-        catalog = story_catalog_path(
-            content.story_index_sha256, evidence_sha256, content.audio_policy_binding
-        )
-        catalog.parent.mkdir(parents=True, exist_ok=True)
-        StoryCatalog(catalog).save(
+        index.catalog.path.parent.mkdir(parents=True, exist_ok=True)
+        index.catalog.save(
             {
                 "schema_version": story_catalog_schema_version,
-                "source_story_index_sha256": content.story_index_sha256,
-                "source_audio_semantic_evidence_sha256": evidence_sha256,
+                "source_story_index_sha256": index.checksum,
+                "source_audio_semantic_evidence_sha256": index.evidence_sha256,
                 "game": content.game,
                 "game_id": content.game_id,
                 "game_version": content.game_version,
                 "selections": [asdict(value) for value in content.selections],
             },
             story=story,
-            source_semantics_valid=_story_semantics_valid(story, evidence_sha256),
+            source_semantics_valid=_story_semantics_valid(story, index.evidence_sha256),
             progress=progress,
         )
     except OSError, ValueError:
