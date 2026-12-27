@@ -82,7 +82,7 @@ class ReadingFeedbackTest(unittest.TestCase):
         generation = current.active_generation
         current.notices.set_message(generation, "Current line notice")
         lease = SequenceEventLease("current", 1)
-        self.controller.navigation.prefix_dispatch_lease = lease
+        self.controller.navigation.advance.dispatch_lease = lease
         diagnostics = self.controller.diagnostics
         snapshot = diagnostics.publish(DiagnosticSnapshot(image=None), notify=False)
 
@@ -91,7 +91,7 @@ class ReadingFeedbackTest(unittest.TestCase):
 
         self.assertIs(diagnostics.latest(), snapshot)
         self.assertTrue(diagnostics.focused)
-        self.assertIs(self.controller.navigation.prefix_dispatch_lease, lease)
+        self.assertIs(self.controller.navigation.advance.dispatch_lease, lease)
         self.assertEqual(
             current.runtime_control_snapshot()["reading_notice"], "Current line notice"
         )
@@ -112,7 +112,7 @@ class ReadingFeedbackTest(unittest.TestCase):
         current.capture.notify_state(False, 1.6)
         self.assertFalse(diagnostics.focused)
         self.assertEqual(diagnostics.latest().capture_interval_ms, 1600)
-        self.assertIsNone(self.controller.navigation.prefix_dispatch_lease)
+        self.assertIsNone(self.controller.navigation.advance.dispatch_lease)
         self.diagnostic_handler.assert_called_once_with(diagnostics.latest())
         self.status.assert_called_once_with(FOCUS_LOST_WITH_ADVANCE)
         self.errors.assert_not_called()
@@ -127,7 +127,7 @@ class ReadingFeedbackTest(unittest.TestCase):
             self.diagnostic_handler.side_effect = None
             current = self.construct_reader()
             current.capture.notify_state(True, 0.2)
-            self.controller.navigation.prefix_dispatch_lease = lease
+            self.controller.navigation.advance.dispatch_lease = lease
             self.status.reset_mock()
 
         self.diagnostic_handler.side_effect = replace_session
@@ -137,7 +137,7 @@ class ReadingFeedbackTest(unittest.TestCase):
         self.assertIsNot(self.controller.live_reader, retired)
         self.assertTrue(diagnostics.focused)
         self.assertEqual(diagnostics.latest().capture_interval_ms, 200)
-        self.assertIs(self.controller.navigation.prefix_dispatch_lease, lease)
+        self.assertIs(self.controller.navigation.advance.dispatch_lease, lease)
         self.status.assert_not_called()
         self.errors.assert_not_called()
 

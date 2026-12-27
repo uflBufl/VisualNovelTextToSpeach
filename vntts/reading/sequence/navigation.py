@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from threading import Lock, RLock
+from threading import RLock
 from typing import TYPE_CHECKING, TypeGuard
 from weakref import ReferenceType
 
@@ -20,6 +20,7 @@ from vntts.reading.sequence.cursor import (
     StoryCursor,
 )
 from vntts.reading.sequence.playback import SequencePlayback
+from vntts.reading.sequence.prefix import SequencePrefix
 from vntts.reading.sequence.recovery import SequenceRecovery
 from vntts.reading.sequence.reporting import SequenceStatusReporter
 from vntts.reading.sequence.transitions import SequenceTransitions
@@ -39,30 +40,20 @@ class ReadingNavigation:
 
     def __init__(self, app: AppController) -> None:
         self._app = app
-        self.prefetch_lock = Lock()
-        self.prefetch_keys: set[tuple[object, ...]] = set()
         self.terminal_routes: dict[SequenceEventLease, str] = {}
-        self.advance_leases: set[SequenceEventLease] = set()
         # OCR needs the occurrence after playback releases the original chunk.
         self.admissions: dict[str, dict[int, ReferenceType[SpeechChunk]]] = {}
-        self.playback_leases: set[SequenceEventLease] = set()
         self.lock = RLock()
         self.plan: SequencePlan | None = None
         self.cursor: SequenceCursor | None = None
         self.explicit_anchor_pending = False
-        self.last_prefix_gate: tuple[object, ...] | None = None
-        self.prefix_dispatch_lease: SequenceEventLease | None = None
-        self.prefix_confirmation_event_id: str | None = None
         self._line_index: SequenceLineIndex | None = None
         self.status = SequenceStatusReporter(self, app)
         self.recovery = SequenceRecovery(self, app)
+        self.prefix = SequencePrefix(self, app)
         self.transitions = SequenceTransitions(self, app)
         self.playback = SequencePlayback(self, app)
         self.advance = AdvanceDispatch(self, app)
-
-    def revoke_dispatch(self) -> None:
-        with self.lock:
-            self.prefix_dispatch_lease = None
 
     def line_index_locked(self) -> SequenceLineIndex | None:
         if self.plan is None or self._app.settings.live_sequence_mode == "off":
@@ -84,16 +75,15 @@ class ReadingNavigation:
     def stop_session(self) -> None:
         with self.lock:
             self.invalidate_observation_locked()
-            self.prefix_dispatch_lease = None
+            self.advance.revoke()
 
     def _clear_admission_locked(self, *, preserve_position: bool = False) -> None:
         self.admissions.clear()
-        self.playback_leases.clear()
-        self.prefix_dispatch_lease = None
+        self.playback.active.clear()
+        self.advance.revoke()
         if not preserve_position:
             self.recovery.discard_locked()
-            self.prefix_confirmation_event_id = None
-            self.last_prefix_gate = None
+            self.prefix.reset_locked()
 
     def has_admission_locked(self, lease: SequenceEventLease) -> bool:
         occurrences = self.admissions.get(lease.event_id)
@@ -217,11 +207,9 @@ class ReadingNavigation:
         app.diagnostics.clear_sequence_route()
         self.status.refresh_context_locked()
         self.explicit_anchor_pending = False
-        with self.prefetch_lock:
-            self.prefetch_keys.clear()
         self.terminal_routes.clear()
         self._clear_admission_locked()
-        self.advance_leases.clear()
+        self.advance.last_dispatched = None
         if app.settings.read_screen_pages or app.settings.live_sequence_mode == "off":
             return False
         if (

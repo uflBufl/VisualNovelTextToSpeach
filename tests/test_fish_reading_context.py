@@ -59,7 +59,10 @@ class FishReadingContextTests(unittest.TestCase):
             line = matcher.line_for_id("synthetic:chapter-1:3")
             expected = fish_context_instructions(plan, matcher.dialogue)[line.line_id]
             self.assertEqual(
-                controller.audio_routing.prepare_successor(backend, line), "prepared"
+                controller.audio_routing.prepare_successor(
+                    backend, line, cancelled=lambda: False
+                ),
+                "prepared",
             )
             controller.audio_routing.prepare_chunk(
                 SpeechChunk(1, line.speaker, line.text, line_id=line.line_id)

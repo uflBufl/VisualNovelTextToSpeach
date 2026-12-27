@@ -389,9 +389,7 @@ class StoryRecognition:
                 if speaker:
                     speaker = result.character
             confident = confidence >= app.settings.ocr_minimum_confidence
-            transition = app.navigation.transitions.reading_transition_locked(
-                speaker, result.text
-            )
+            transition = app.navigation.prefix.decide_locked(speaker, result.text)
             if transition.kind is TransitionKind.AMBIGUOUS:
                 return StoryOCRResolution(result, "ambiguous-transition")
             confirmation = self._confirmation_locked(
@@ -515,8 +513,7 @@ class StoryRecognition:
             if recover_initial and cursor.state != StoryCursorState.WAITING_TRANSITION:
                 return Confirmation(current=transition.current, recover_initial=True)
             sequence_line = (
-                transition.expected
-                or app.navigation.transitions.dispatched_line_locked()
+                transition.expected or app.navigation.prefix.dispatched_line_locked()
                 if cursor.state == StoryCursorState.WAITING_TRANSITION
                 else transition.current
             )
@@ -687,7 +684,7 @@ class StoryRecognition:
             lease = self.lease_locked(lease)
             if lease.stale:
                 return original
-            if app.navigation.transitions.expected_prefix_line_locked() is not None:
+            if app.navigation.prefix.expected_line_locked() is not None:
                 return original
             owner_matcher = app.dialogue_matcher
             matcher = self.snapshot_locked(lease.request_cancelled)

@@ -32,9 +32,16 @@ class AdvanceDispatch:
     def __init__(self, nav: ReadingNavigation, app: AppController) -> None:
         self._nav = nav
         self._app = app
+        # Revoking input must not permit a second first press on the same visit.
+        self.last_dispatched: SequenceEventLease | None = None
+        self.dispatch_lease: SequenceEventLease | None = None
         self.input: Callable[[InputRequest], AutoAdvanceAttempt] = partial(
             send_input, app
         )
+
+    def revoke(self) -> None:
+        with self._nav.lock:
+            self.dispatch_lease = None
 
     def _enabled(self) -> bool:
         settings = self._app.settings
@@ -138,14 +145,14 @@ class AdvanceDispatch:
             return "event-route-not-terminal"
         if retry:
             if (
-                lease != self._nav.prefix_dispatch_lease
-                or lease not in self._nav.advance_leases
+                lease is not self.dispatch_lease
+                or lease is not self.last_dispatched
                 or cursor.state != StoryCursorState.WAITING_TRANSITION
             ):
                 return "dispatch-lease-not-current"
-        elif lease in self._nav.advance_leases:
+        elif lease == self.last_dispatched:
             return "event-advance-already-dispatched"
-        if self._nav.prefix_confirmation_event_id == cursor.current_event_id:
+        if self._nav.prefix.waiting_locked():
             return "visual-wait"
         return None
 
@@ -161,8 +168,15 @@ class AdvanceDispatch:
             event = cursor.current_event
             if event is None:
                 return AutoAdvanceAttempt(False, "cursor-not-auto-advance-eligible")
-            lease = SequenceEventLease(event.event_id, cursor.occurrence_id)
-            if retry_lease is not None and retry_lease != lease:
+            # A reloaded plan may reuse both IDs. A retry must retain the exact
+            # permission issued for its own press, including during focus checks.
+            lease = retry_lease or SequenceEventLease(
+                event.event_id, cursor.occurrence_id
+            )
+            if (
+                retry_lease is not None
+                and self._nav.cursor_for_lease_locked(lease) is None
+            ):
                 return AutoAdvanceAttempt(False, "dispatch-lease-not-current")
             if reason := self._sequence_refusal(
                 cursor, lease, retry=retry_lease is not None
@@ -183,14 +197,14 @@ class AdvanceDispatch:
             if retry_lease is not None:
                 # This press belongs to the transition already in flight.
                 return attempt
-            self._nav.advance_leases.add(lease)
+            self.last_dispatched = lease
             try:
                 snapshot = cursor.dispatch_advance()
             except StoryCursorError:
                 cursor.desynchronize("advance-dispatched-without-cursor-transition")
                 self._nav.status.publish()
                 return AutoAdvanceAttempt(False, "cursor-dispatch-failed")
-            self._nav.prefix_dispatch_lease = lease
+            self.dispatch_lease = lease
             context = (
                 {"run_id": reader.run_id}
                 if isinstance(reader, LiveDialogReader)

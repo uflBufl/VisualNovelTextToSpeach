@@ -170,7 +170,7 @@ class OCREvidence:
                         return refusal
                 if lease is not None and app.recognition.lease_locked(lease).stale:
                     return "ocr-not-current"
-                transition_owned = app.navigation.transitions.uncertain_locked()
+                transition_owned = app.navigation.prefix.uncertain_locked()
                 if reader is not None and not transition_owned:
                     reader.invalidate_observation()
                     report = reader.pipeline.event_locked(

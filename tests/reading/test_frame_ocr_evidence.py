@@ -269,9 +269,7 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         text = "The prepared story contains this complete sentence."
         line = ChapterDialogue("line", "chapter", 1, "Ada", text, text_sha256(text))
         self.controller.dialogue_matcher = DialogueMatcher((line,))
-        self.controller.navigation.transitions.expected_prefix_line_locked = Mock(
-            return_value=line
-        )
+        self.controller.navigation.prefix.expected_line_locked = Mock(return_value=line)
         before, after = self.frame(), self.frame()
         prefix = "The prepared story"
 

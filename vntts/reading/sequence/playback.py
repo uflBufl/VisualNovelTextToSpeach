@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from threading import Lock
 from time import monotonic
 from typing import TYPE_CHECKING
 from weakref import ref
@@ -15,9 +16,9 @@ from vntts.reading.dialogue import ChapterDialogue
 from vntts.reading.live import LiveDialogReader
 from vntts.reading.sequence.contracts import SequenceEventLease
 from vntts.reading.sequence.cursor import StoryCursorError, StoryCursorState
+from vntts.reading.sequence.prefetch import SuccessorPrefetch
 from vntts.reading.tracking import SpeechChunk
 from vntts.settings import is_live_sequence_audio_mode
-from vntts.speech.contracts import SpeechBackend
 
 if TYPE_CHECKING:
     from vntts.controller import AppController
@@ -36,6 +37,11 @@ class SequencePlayback:
     def __init__(self, nav: ReadingNavigation, app: AppController) -> None:
         self._nav = nav
         self._app = app
+        # Completion must return the actual permission issued by begin(). A
+        # replacement cursor can issue a different one with the same numbers.
+        self.active: dict[int, SequenceEventLease] = {}
+        self._prefetch_lock = Lock()
+        self._prefetch_keys: set[tuple[object, ...]] = set()
 
     def line_id(self, character: str, text: str) -> str | None:
         """Return the exact cursor-owned line identity for a routed observation."""
@@ -99,7 +105,7 @@ class SequencePlayback:
         with self._nav.lock:
             if (
                 self._nav.admitted_chunk_locked(lease) is chunk
-                and lease not in self._nav.playback_leases
+                and lease.occurrence_id not in self.active
                 and lease not in self._nav.terminal_routes
             ):
                 occurrences = self._nav.admissions[lease.event_id]
@@ -121,11 +127,11 @@ class SequencePlayback:
                 if (
                     self._nav.admitted_chunk_locked(admitted_lease) is not chunk
                     or admitted_lease in self._nav.terminal_routes
-                    or admitted_lease in self._nav.playback_leases
+                    or admitted_lease.occurrence_id in self.active
                 ):
                     return None
                 if self._nav.cursor_for_lease_locked(admitted_lease) is None:
-                    self._nav.playback_leases.add(admitted_lease)
+                    self.active[admitted_lease.occurrence_id] = admitted_lease
                     return admitted_lease
             event = cursor.current_event
             if (
@@ -147,13 +153,14 @@ class SequencePlayback:
             try:
                 cursor.begin_playback()
             except StoryCursorError:
-                self._nav.playback_leases.discard(lease)
                 return None
-            self._nav.playback_leases.add(lease)
+            self.active[lease.occurrence_id] = lease
             candidate = cursor.deterministic_upcoming_visible_event()
             if candidate is not None and candidate.is_speech and candidate.line_id:
                 successor = self._nav.canonical_line_locked(candidate.event_id)
             self._nav.status.publish()
+            if self.active.get(lease.occurrence_id) is not lease:
+                return None
         self.schedule_prefetch(lease, successor)
         return lease
 
@@ -161,100 +168,50 @@ class SequencePlayback:
         self, owner_lease: SequenceEventLease, line: ChapterDialogue | None
     ) -> bool:
         app = self._app
-        backend = app.speech_backend
-        executor = app.speech_executor
-        can_generate = live_materializer(backend) is not None
-        can_reserve = bool(
-            isinstance(backend, GeneratedAudioFallbackBackend)
-            and backend.library is not None
-        )
-        if (
-            line is None
-            or executor is None
-            or not isinstance(owner_lease, SequenceEventLease)
-            or not (can_generate or can_reserve)
-            or not line.line_id
-            or not line.text_sha256
-        ):
-            return False
-        key = (id(backend), owner_lease, line.line_id, line.text_sha256)
-        with self._nav.prefetch_lock:
-            if key in self._nav.prefetch_keys:
-                return False
-            self._nav.prefetch_keys.add(key)
-        try:
-            executor.submit(
-                self.prefetch_successor,
-                key,
-                backend,
-                owner_lease,
-                line,
-            )
-        except RuntimeError:
-            with self._nav.prefetch_lock:
-                self._nav.prefetch_keys.discard(key)
-            return False
-        return True
-
-    def prefetch_successor(
-        self,
-        key: tuple[object, ...],
-        backend: SpeechBackend | GeneratedAudioFallbackBackend,
-        owner_lease: SequenceEventLease,
-        line: ChapterDialogue,
-    ) -> str:
-        app = self._app
-        started_at = monotonic()
-        settings = app.settings
         with self._nav.lock:
-            authorized = bool(
-                backend is app.speech_backend
-                and settings is app.settings
-                and self._nav.cursor_for_lease_locked(owner_lease) is not None
-                and app.game_focused
-                and is_live_sequence_audio_mode(app.settings.live_sequence_mode)
-            )
-        if not authorized:
-            outcome = "stale"
-        else:
-            try:
-                outcome = app.audio_routing.prepare_successor(backend, line)
-            except Exception as error:
-                outcome = "failed"
-                app.error_handler(error)
-        with self._nav.lock:
-            if outcome in {"reserved", "prepared"} and (
-                backend is not app.speech_backend
-                or settings is not app.settings
-                or self._nav.cursor_for_lease_locked(owner_lease) is None
-                or not app.game_focused
+            executor = app.speech_executor
+            backend = app.speech_backend
+            cursor = self._nav.cursor_for_lease_locked(owner_lease)
+            if (
+                cursor is None
+                or self.active.get(owner_lease.occurrence_id) is not owner_lease
+                or line is None
+                or not line.line_id
+                or not line.text_sha256
+                or executor is None
+                or backend is None
+                or (
+                    live_materializer(backend) is None
+                    and not (
+                        isinstance(backend, GeneratedAudioFallbackBackend)
+                        and backend.library is not None
+                    )
+                )
             ):
-                outcome = "stale"
-            generation = (
-                app.live_reader.active_generation if app.live_reader is not None else 0
-            )
-            plan = self._nav.plan
-            target = (
-                None
-                if plan is None or line.line_id is None
-                else plan.event_for_line(line.line_id)
-            )
+                return False
+            job = SuccessorPrefetch(cursor, owner_lease, line, backend, app.settings)
+
+        key = job.key
+        with self._prefetch_lock:
+            if key in self._prefetch_keys:
+                return False
+            self._prefetch_keys.add(key)
+
+        def release(_future: object = None) -> None:
+            with self._prefetch_lock:
+                self._prefetch_keys.discard(key)
+
         try:
-            app.pipeline_event_handler(
-                "sequence-successor-prefetch",
-                generation,
-                monotonic(),
-                event_id=owner_lease.event_id,
-                target_event_id=None if target is None else target.event_id,
-                line_id=line.line_id,
-                outcome=outcome,
-                prefetch_ms=round((monotonic() - started_at) * 1000),
-            )
-        except Exception as error:
-            app.error_handler(error)
-        with self._nav.prefetch_lock:
-            self._nav.prefetch_keys.discard(key)
-        return outcome
+            future = executor.submit(job.run, app)
+        except RuntimeError:
+            release()
+            return False
+        except BaseException:
+            release()
+            raise
+        # A cancelled job may never enter the worker.
+        future.add_done_callback(release)
+        return True
 
     def finish(
         self,
@@ -263,15 +220,11 @@ class SequencePlayback:
     ) -> bool:
         app = self._app
         with self._nav.lock:
-            if not isinstance(lease, SequenceEventLease):
+            if lease is None or self.active.get(lease.occurrence_id) is not lease:
                 return False
+            del self.active[lease.occurrence_id]
             cursor = self._nav.cursor_for_lease_locked(lease)
-            admitted_playback = (
-                lease in self._nav.playback_leases
-                and self._nav.has_admission_locked(lease)
-            )
-            self._nav.playback_leases.discard(lease)
-            if not admitted_playback and (
+            if not self._nav.has_admission_locked(lease) and (
                 cursor is None or cursor.state != StoryCursorState.PLAYING
             ):
                 return False
@@ -322,7 +275,7 @@ class SequencePlayback:
         if lease is None:
             return reader.active_generation == chunk.generation
         with self._nav.lock:
-            return self._nav.cursor_for_lease_locked(lease) is not None
+            return self._nav.route_owner_locked(chunk) is not None
 
     def suppressed(
         self,

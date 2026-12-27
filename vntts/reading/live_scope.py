@@ -217,7 +217,7 @@ class _ScopeRequest:
                 if is_empty(text):
                     refusal = "no-dialog-text"
                 else:
-                    expected = app.navigation.transitions.expected_prefix_line_locked()
+                    expected = app.navigation.prefix.expected_line_locked()
                     line_ids = app.recognition.initial_line_ids_locked()
         if refusal is not None:
             self.finish(refusal)

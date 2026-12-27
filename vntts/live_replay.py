@@ -1210,7 +1210,7 @@ class LiveReplayRunner:
             ledger_event = frame_source._event_for_identity(
                 replay_frame.image.info.get("vntts_replay_declared_identity")
             )
-            if controller.navigation.transitions.prefix_recheck_required():
+            if controller.navigation.prefix.recheck_required():
                 # In the game, later typewriter frames arrive independently of
                 # whether they are routed to speech. The deterministic replay
                 # source advances only when a frame is acknowledged, so record

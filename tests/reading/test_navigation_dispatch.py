@@ -136,7 +136,7 @@ class NavigationDispatchTest(unittest.TestCase):
                     self.assertEqual(result.reason, "reading-control-barrier")
                     backend.get_foreground_handle.assert_called_once_with()
                     self.send_key.assert_not_called()
-                    self.assertFalse(controller.navigation.advance_leases)
+                    self.assertIsNone(controller.navigation.advance.last_dispatched)
                     self.assertTrue(controller.navigation.cursor.can_auto_advance)
 
     def test_title_lookup_cannot_authorize_another_window_of_the_same_process(self):
@@ -153,7 +153,7 @@ class NavigationDispatchTest(unittest.TestCase):
         result = controller.navigation.advance.dispatch()
         self.assertIs(target.last_window, replacement)
         self.assertEqual(result.reason, "reading-control-barrier")
-        self.assertFalse(controller.navigation.advance_leases)
+        self.assertIsNone(controller.navigation.advance.last_dispatched)
         self.send_key.assert_not_called()
 
     def test_saved_ordinary_callback_cannot_skip_sequence_or_page_controls(self):
@@ -295,7 +295,7 @@ class NavigationDispatchTest(unittest.TestCase):
                         self.send_key.assert_not_called()
                         self.assertFalse(harness.timer_scheduler.pending("request"))
                         if sequence:
-                            self.assertTrue(controller.navigation.playback_leases)
+                            self.assertTrue(controller.navigation.playback.active)
                             self.assertFalse(controller.navigation.terminal_routes)
                         if stop:
                             self.assertTrue(controller.emergency_stop())
@@ -332,7 +332,7 @@ class NavigationDispatchTest(unittest.TestCase):
                 if stop:
                     self.assertFalse(harness.timer_scheduler.pending("request"))
                     self.assertIsNone(reader.playback.last_completed)
-                    self.assertFalse(controller.navigation.playback_leases)
+                    self.assertFalse(controller.navigation.playback.active)
                     self.assertFalse(controller.navigation.terminal_routes)
                     self.send_key.assert_not_called()
                     continue
@@ -467,7 +467,7 @@ class NavigationDispatchTest(unittest.TestCase):
 
         self.send_key.assert_not_called()
         self.assertEqual(controller.navigation.cursor.snapshot(), original)
-        self.assertFalse(controller.navigation.advance_leases)
+        self.assertIsNone(controller.navigation.advance.last_dispatched)
         self.assertIsNone(reader.advance.failed_generation)
         self.assertIsNone(reader.advance.pending_generation)
 

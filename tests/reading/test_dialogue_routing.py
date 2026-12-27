@@ -191,11 +191,11 @@ class DialogueRoutingTests(unittest.TestCase):
 
         def revoke(event, *_args, **_kwargs):
             if event == "sequence-prefix-gate":
-                nav.revoke_dispatch()
+                nav.advance.revoke()
 
         app.pipeline_event_handler = revoke
         self.assertFalse(app.dialogues.observe(lines[1].speaker, lines[1].text))
-        self.assertIsNone(nav.prefix_dispatch_lease)
+        self.assertIsNone(nav.advance.dispatch_lease)
         self.assertEqual(nav.cursor.snapshot(), origin)
         harness.reader.advance.confirm_pending.assert_not_called()
         app.sequence_status_handler.assert_not_called()

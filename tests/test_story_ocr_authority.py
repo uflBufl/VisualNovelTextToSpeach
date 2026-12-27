@@ -870,7 +870,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         for text in (line.text, line.text.upper()):
             with self.subTest(text=text):
                 controller = self.controller((line,))
-                controller.navigation.transitions.expected_prefix_line_locked = Mock(
+                controller.navigation.prefix.expected_line_locked = Mock(
                     return_value=line
                 )
                 raw = replace(
@@ -908,7 +908,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
         ):
             with self.subTest(rows=rows, confidence=result.dialogue_confidence):
                 controller = self.controller(rows)
-                controller.navigation.transitions.expected_prefix_line_locked = Mock(
+                controller.navigation.prefix.expected_line_locked = Mock(
                     return_value=line
                 )
                 self.assertIs(
@@ -918,9 +918,7 @@ class StoryOCRAuthorityTest(unittest.TestCase):
     def test_owned_symbol_successor_uses_complete_source_match(self):
         line = story_line("...", "Duvalle")
         controller = self.controller((line,))
-        controller.navigation.transitions.expected_prefix_line_locked = Mock(
-            return_value=line
-        )
+        controller.navigation.prefix.expected_line_locked = Mock(return_value=line)
         raw = replace(
             observed(line.text, "Narrator", dialogue_confidence=96),
             confidence=0,

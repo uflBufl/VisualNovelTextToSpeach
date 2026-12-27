@@ -262,7 +262,7 @@ class LiveSessionCommands:
         app.reading_content.cancel_pending()
         if not target.current():
             return False
-        app.navigation.revoke_dispatch()
+        app.navigation.advance.revoke()
         schedule = target.schedule
         cancelled = schedule is not None and schedule.cancel() is True
         if (
@@ -306,7 +306,7 @@ class LiveSessionCommands:
         target.report(message)
 
     def _playback_target(self) -> ReadingCommandTarget:
-        self._app.navigation.revoke_dispatch()
+        self._app.navigation.advance.revoke()
         return ReadingCommandTarget(self._app)
 
     def toggle_speech_pause(self) -> bool:
@@ -379,7 +379,7 @@ class LiveSessionCommands:
 
     def set_auto_advance_enabled(self, enabled: bool) -> bool:
         app = self._app
-        app.navigation.revoke_dispatch()
+        app.navigation.advance.revoke()
         allowed, effective, reason = auto_advance_control_state(
             app.settings.capture_mode,
             app.settings.live_sequence_mode,

@@ -210,7 +210,7 @@ class ReadingFeedback:
             with app.navigation.lock:
                 if not self._current(reader, session_id):
                     return
-                app.navigation.revoke_dispatch()
+                app.navigation.advance.revoke()
         was_focused = app.diagnostics.update_capture(focused, interval_seconds)
         if was_focused == focused or not self._current(reader, session_id):
             return

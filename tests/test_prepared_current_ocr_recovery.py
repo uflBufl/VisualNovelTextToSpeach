@@ -292,9 +292,7 @@ class PreparedCurrentOCRRecoveryTest(unittest.TestCase):
     def test_owned_prefix_does_not_supply_fully_observed_evidence(self):
         fixture = transitions.ControllerTransitionObservationTest()
         controller, lines = fixture.controller((self.text, "Birds fill the garden."))
-        controller.navigation.transitions.expected_prefix_line_locked = Mock(
-            return_value=lines[0]
-        )
+        controller.navigation.prefix.expected_line_locked = Mock(return_value=lines[0])
         raw = OCRResult("Ada", "The supplies are stored", 95, "fixture", 1)
         resolution = controller.recognition.resolve_result(raw)
         self.assertEqual(resolution.ocr_result, raw)

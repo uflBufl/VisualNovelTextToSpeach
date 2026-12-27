@@ -635,11 +635,15 @@ class ReadingAudioRouting:
         self,
         backend: SpeechBackend | GeneratedAudioFallbackBackend,
         line: ChapterDialogue,
+        *,
+        cancelled: Callable[[], bool],
     ) -> str:
         prepared: PreparedPlayback | None
         if isinstance(backend, GeneratedAudioFallbackBackend):
             if backend.reserve_generated_line_for_early_playback(line):
                 return "reserved"
+            if cancelled():
+                return "stale"
             route = backend.prepare_route(line.speaker, line.text, line_id=line.line_id)
             if not isinstance(route, (LiveFallbackRoute, LiveTTSRoute)):
                 return "unavailable"
@@ -654,9 +658,9 @@ class ReadingAudioRouting:
                 prepared = self.prepare_live_dialogue(
                     backend, line.speaker, spoken_text, line.line_id
                 )
-        audio = _materialize_live_audio(
-            prepared, materialize, lambda: not self._app.game_focused
-        )
+        if cancelled():
+            return "stale"
+        audio = _materialize_live_audio(prepared, materialize, cancelled)
         if audio is None:
             return "unavailable"
         return "prepared" if audio.generation_completed else "stale"

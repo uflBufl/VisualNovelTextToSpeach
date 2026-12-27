@@ -186,7 +186,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         reader.speech._insert_locked(chunk)
         reader.playback.current = chunk
         self.assertTrue(reader.toggle_pause())
-        self.assertIn(lease, controller.navigation.playback_leases)
+        self.assertIs(controller.navigation.playback.active[lease.occurrence_id], lease)
         self.assertNotIn(lease, controller.navigation.terminal_routes)
         self.assertEqual(controller.navigation.cursor.snapshot(), visible)
         self.assertFalse(reader.toggle_pause())
@@ -279,7 +279,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertTrue(controller.emergency_stop())
 
                 self.assertFalse(controller.navigation.admissions)
-                self.assertEqual(controller.navigation.playback_leases, set())
+                self.assertFalse(controller.navigation.playback.active)
                 self.assertFalse(reader.runtime_control_snapshot()["queued"])
                 self.assertTrue(controller.read_once())
                 self.assertEqual(len(reader.speech.accepted), 1)
@@ -323,7 +323,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
                 reader.play_prepared.assert_not_called()
                 self.assertFalse(controller.navigation.admissions)
-                self.assertEqual(controller.navigation.playback_leases, set())
+                self.assertFalse(controller.navigation.playback.active)
                 reader.requests.enqueue_line(
                     line.speaker, line.text, line_id=line.line_id
                 )
@@ -359,7 +359,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     harness.speech_executor.run_next().result()
                     harness.playback_executor.run_next().result()
                     self.assertFalse(reader.speech.accepted)
-                    self.assertFalse(controller.navigation.playback_leases)
+                    self.assertFalse(controller.navigation.playback.active)
                     if not clear_during_play:
                         reader.clear_queue()
                     self.assertEqual(
@@ -394,11 +394,12 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         lease.occurrence_id
                     ] = ref(expected)
                 else:
-                    self.assertEqual(controller.navigation.playback.begin(chunk), lease)
+                    issued = controller.navigation.playback.begin(chunk)
+                    self.assertEqual(issued, lease)
                     if owner == "terminal":
                         self.assertTrue(
                             controller.navigation.playback.finish(
-                                lease,
+                                issued,
                                 PlaybackOutcome(
                                     PlaybackStatus.COMPLETED,
                                     1.0,
@@ -461,7 +462,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-5")
         self.assertFalse(controller.navigation.cursor.can_auto_advance)
-        self.assertEqual(controller.navigation.advance_leases, set())
+        self.assertIsNone(controller.navigation.advance.last_dispatched)
 
     def test_exact_fallback_does_not_search_another_chapter(self):
         controller, lines = self.controller()
@@ -563,7 +564,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     controller.navigation.cursor.reason, "observation-chapter-exact"
                 )
                 self.assertFalse(controller.navigation.cursor.can_auto_advance)
-                self.assertEqual(controller.navigation.advance_leases, set())
+                self.assertIsNone(controller.navigation.advance.last_dispatched)
                 controller.navigation.advance.input.assert_not_called()
                 controller.navigation.playback.schedule_prefetch.assert_not_called()
 
@@ -921,7 +922,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertIsNone(original())
         with controller.navigation.lock:
             self.assertEqual(
-                controller.navigation.transitions.admitted_line_locked(), lines[0]
+                controller.navigation.prefix.admitted_line_locked(), lines[0]
             )
         self.assertIsNone(
             controller.navigation.playback.accept_chunk(
@@ -987,7 +988,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
     def expected_prefix_harness(self, texts=None):
         controller, lines, harness = self.sequence_playback_harness(texts)
-        controller.navigation.transitions._declared_generated_line_locked = (
+        controller.navigation.prefix._declared_generated_line_locked = (
             lambda event, **_kwargs: (
                 None
                 if event is None
@@ -1003,7 +1004,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         controller.navigation.cursor.begin_playback()
         controller.navigation.cursor.finish_playback()
         controller.navigation.cursor.dispatch_advance()
-        controller.navigation.prefix_dispatch_lease = SequenceEventLease(
+        controller.navigation.advance.dispatch_lease = SequenceEventLease(
             "event-1", controller.navigation.cursor.occurrence_id
         )
 
@@ -1149,7 +1150,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertTrue(controller.dialogues.observe("Ada", "The door was open! W"))
         controller.audio_routing.reserve_prefix.assert_called_once_with(lines[1])
         self.assertEqual(controller.navigation.cursor.current_event_id, "event-2")
-        self.assertEqual(controller.navigation.prefix_confirmation_event_id, "event-2")
+        self.assertEqual(
+            controller.navigation.prefix.pending,
+            SequenceEventLease("event-2", controller.navigation.cursor.occurrence_id),
+        )
         self.assertFalse(controller.navigation.advance.dispatch())
         controller.navigation.advance.input.assert_not_called()
 
@@ -1165,7 +1169,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 origin = controller.navigation.cursor.snapshot()
                 reserve = controller.audio_routing.reserve_prefix
                 if reason == "dispatch-revoked":
-                    controller.navigation.revoke_dispatch()
+                    controller.navigation.advance.revoke()
                 else:
                     reserve.return_value = False
                 self.assertFalse(
@@ -1201,7 +1205,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
             self.assertTrue(entered.wait(1))
             self.assertTrue(controller.navigation.lock.acquire(timeout=0.5))
             try:
-                controller.navigation.prefix_dispatch_lease = None
+                controller.navigation.advance.revoke()
                 controller.recognition.invalidate()
             finally:
                 controller.navigation.lock.release()
@@ -1211,7 +1215,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(accepted, [False])
         self.assertEqual(controller.navigation.cursor.snapshot(), origin)
-        self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
+        self.assertIsNone(controller.navigation.prefix.pending)
 
     def test_prefix_reservation_cannot_outlive_dispatch_or_frame_ownership(self):
         for revoked, reserved in (
@@ -1226,7 +1230,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 nav = controller.navigation
                 reader = harness.reader
                 origin = nav.cursor.snapshot()
-                dispatch = nav.prefix_dispatch_lease
+                dispatch = nav.advance.dispatch_lease
                 matcher = controller.dialogue_matcher
                 matcher.select_line(lines[0])
                 previous_match = matcher.current_match
@@ -1238,7 +1242,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
                 def reserve_and_revoke(_line):
                     if revoked == "dispatch":
-                        nav.revoke_dispatch()
+                        nav.advance.revoke()
                     else:
                         reader.invalidate_observation()
                     return reserved
@@ -1252,9 +1256,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 )
                 self.assertEqual(nav.cursor.snapshot(), origin)
                 if revoked == "frame":
-                    self.assertEqual(nav.prefix_dispatch_lease, dispatch)
-                self.assertIsNone(nav.prefix_confirmation_event_id)
-                self.assertIsNone(nav.last_prefix_gate)
+                    self.assertEqual(nav.advance.dispatch_lease, dispatch)
+                self.assertIsNone(nav.prefix.pending)
+                self.assertIsNone(nav.prefix.last_gate)
                 self.assertEqual(matcher.current_match, previous_match)
                 self.assertEqual(
                     matcher.last_resolution_diagnostics, previous_diagnostics
@@ -1284,7 +1288,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         app.pipeline_event_handler = publish
         self.assertFalse(app.dialogues.observe(current.speaker, "The door"))
         self.assertEqual(nav.cursor.snapshot(), origin)
-        self.assertIsNone(nav.prefix_confirmation_event_id)
+        self.assertIsNone(nav.prefix.pending)
         self.assertIsNone(backend.generated_reservations.get(key))
         app.sequence_status_handler.assert_not_called()
         app.dialog_handler.assert_not_called()
@@ -1292,7 +1296,9 @@ class ControllerTransitionObservationTest(unittest.TestCase):
         app.pipeline_event_handler = Mock()
         self.assertTrue(app.dialogues.observe(current.speaker, "The door"))
         self.assertEqual(nav.cursor.current_event_id, "event-2")
-        self.assertEqual(nav.prefix_confirmation_event_id, "event-2")
+        self.assertEqual(
+            nav.prefix.pending, SequenceEventLease("event-2", nav.cursor.occurrence_id)
+        )
         self.assertIsNotNone(backend.generated_reservations.get(key))
 
     def test_frame_revoked_during_canonical_lookup_does_not_move_the_cursor(self):
@@ -1442,7 +1448,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
 
     def test_sparse_initial_cannot_recover_after_dispatch_is_revoked(self):
         controller, _, _ = self.expected_prefix_harness(("Continue please.", "I..."))
-        controller.navigation.prefix_dispatch_lease = None
+        controller.navigation.advance.revoke()
         result = OCRResult(
             "Ada", "l...", 94, "ppocrv5-sparse", 2, speaker_confidence=95
         )
@@ -1580,7 +1586,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     if line is previous:
                         weak = OCRResult("Narrator", "zzzzzzz", 10, "fixture", 1)
                         with patch.object(
-                            controller.navigation, "prefix_dispatch_lease", None
+                            controller.navigation.advance, "dispatch_lease", None
                         ):
                             self.assertIs(
                                 controller.recognition.resolve_result(weak).ocr_result,
@@ -1716,7 +1722,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                     )
                     controller.dialogues.observe(speaker, text)
                     self.assertEqual(
-                        controller.navigation.prefix_confirmation_event_id, "event-2"
+                        controller.navigation.prefix.pending,
+                        SequenceEventLease(
+                            "event-2", controller.navigation.cursor.occurrence_id
+                        ),
                     )
                     self.assertFalse(controller.navigation.advance.dispatch())
                 controller.navigation.advance.input.assert_not_called()
@@ -1728,12 +1737,15 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 self.assertEqual(confirmed.line, lines[1])
                 self.assertTrue(confirmed.ocr_result.source_text_confirmed)
                 self.assertEqual(
-                    controller.navigation.prefix_confirmation_event_id, "event-2"
+                    controller.navigation.prefix.pending,
+                    SequenceEventLease(
+                        "event-2", controller.navigation.cursor.occurrence_id
+                    ),
                 )
                 harness.push(
                     "Ada", lines[1].text, background="full", fingerprint="full"
                 )
-                self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
+                self.assertIsNone(controller.navigation.prefix.pending)
                 self.assertEqual(controller.navigation.cursor.occurrence_id, occurrence)
                 harness.timer_scheduler.fire_next("request")
                 harness.push(
@@ -1771,12 +1783,15 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                 )
                 accepted = tuple(harness.reader.speech.accepted)
                 self.assertEqual(
-                    controller.navigation.prefix_confirmation_event_id, "event-2"
+                    controller.navigation.prefix.pending,
+                    SequenceEventLease(
+                        "event-2", controller.navigation.cursor.occurrence_id
+                    ),
                 )
                 harness.push(
                     "Ada", lines[1].text, background="full", fingerprint="full"
                 )
-                self.assertIsNone(controller.navigation.prefix_confirmation_event_id)
+                self.assertIsNone(controller.navigation.prefix.pending)
                 self.assertEqual(tuple(harness.reader.speech.accepted), accepted)
                 full_text = [
                     details
@@ -1845,8 +1860,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             expected=("Ada", lines[1].text),
                         )
                         self.assertEqual(
-                            controller.navigation.prefix_confirmation_event_id,
-                            "event-2",
+                            controller.navigation.prefix.pending,
+                            SequenceEventLease(
+                                "event-2", controller.navigation.cursor.occurrence_id
+                            ),
                         )
                         harness.speech_executor.run_next()
                         worker = Thread(target=harness.playback_executor.run_next)
@@ -1877,8 +1894,10 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                             expected=("Ada", held_text),
                         )
                         self.assertEqual(
-                            controller.navigation.prefix_confirmation_event_id,
-                            "event-2",
+                            controller.navigation.prefix.pending,
+                            SequenceEventLease(
+                                "event-2", controller.navigation.cursor.occurrence_id
+                            ),
                         )
                         self.assertFalse(
                             any(
@@ -1961,7 +1980,7 @@ class ControllerTransitionObservationTest(unittest.TestCase):
                         controller.navigation.advance.input.assert_not_called()
                 self.assertFalse(reader.speech.accepted)
                 self.assertEqual(len(controller.navigation.terminal_routes), 3)
-                self.assertFalse(controller.navigation.playback_leases)
+                self.assertFalse(controller.navigation.playback.active)
                 reader.speech.wait_until_idle(0)
                 self.assertFalse(tuple(reader.speech.waiting_locked()))
                 self.assertIsNone(reader.playback.current)

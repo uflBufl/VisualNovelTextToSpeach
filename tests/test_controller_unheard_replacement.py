@@ -170,8 +170,8 @@ class ControllerUnheardReplacementTest(unittest.TestCase):
                 controller.diagnostics.publish = Mock()
                 controller._resolve_voice_label = Mock(return_value="Story voice")
                 if owned_prefix:
-                    controller.navigation.transitions.expected_prefix_line_locked = (
-                        Mock(return_value=line)
+                    controller.navigation.prefix.expected_line_locked = Mock(
+                        return_value=line
                     )
                 if changed_speaker:
                     controller.recognition.canonical_character = Mock(

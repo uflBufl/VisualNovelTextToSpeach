@@ -57,7 +57,7 @@ class OCRUncertaintyHandoffTest(unittest.TestCase):
 
         def replace_reader():
             self.construct_reader()
-            navigation.prefix_dispatch_lease = lease
+            navigation.advance.dispatch_lease = lease
             return True
 
         reader.capture.focus_probe = Mock(side_effect=replace_reader)
@@ -67,7 +67,7 @@ class OCRUncertaintyHandoffTest(unittest.TestCase):
         reader.capture.focus_probe.assert_called_once_with()
         self.assertIsNot(self.controller.live_reader, reader)
         self.assertEqual(self.controller.observation_serial, serial)
-        self.assertIs(navigation.prefix_dispatch_lease, lease)
+        self.assertIs(navigation.advance.dispatch_lease, lease)
         self.assertFalse(reader.frames.uncertain)
         self.pipeline.assert_not_called()
         self.status.assert_not_called()
