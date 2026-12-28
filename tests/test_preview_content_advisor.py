@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from vntts.advisory_lock import exclusive_advisory_lock
 from vntts.preview_content_advisor import (
-    WHISPER_TINY_EN,
+    PARAKEET_V3,
     PreviewContentAdvisor,
     PreviewContentCheckCancelled,
     PreviewContentCheckError,
@@ -185,8 +185,8 @@ class PreviewContentAdvisorTest(unittest.TestCase):
         self.advisor.check((self.preview,))
         for changed in (
             {"SPEECH_CONTENT_ADVICE_VERSION": 999},
-            {"WHISPER_TINY_EN": replace(WHISPER_TINY_EN, tree_sha256="f" * 64)},
-            {"WHISPER_TINY_EN": replace(WHISPER_TINY_EN, revision="f" * 40)},
+            {"PARAKEET_V3": replace(PARAKEET_V3, tree_sha256="f" * 64)},
+            {"PARAKEET_V3": replace(PARAKEET_V3, revision="f" * 40)},
         ):
             with (
                 self.subTest(changed=changed),

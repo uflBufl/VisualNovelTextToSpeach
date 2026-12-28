@@ -16,7 +16,7 @@ from durable_file import atomic_write_json
 from vntts.application_directories import get_local_data_directory
 from vntts.games.reverse1999 import extractor_available
 from vntts.path_safety import read_regular_text
-from vntts.speech.asr_model import WHISPER_TINY_EN
+from vntts.speech.asr_model import PARAKEET_V3
 from vntts.speech.content_advice import normalize_speech_text, transcript_discrepancy
 
 if TYPE_CHECKING:
@@ -33,7 +33,7 @@ class ReferenceTranscriber:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._whisper: Callable[[bytes], str] | None = None
+        self._parakeet: Callable[[bytes], str] | None = None
 
     def draft(
         self,
@@ -50,7 +50,7 @@ class ReferenceTranscriber:
         self, payload: bytes, cancel_event: Cancellation | None
     ) -> str | None:
         """An optional original-speech check must not block synthesis on ASR failure."""
-        from vntts.speech.whisper import AsrError
+        from vntts.speech.asr import AsrError
 
         try:
             return self._transcribe(lambda: payload, cancel_event or threading.Event())
@@ -65,7 +65,7 @@ class ReferenceTranscriber:
         with self._lock:
             if cancel_event.is_set():
                 return None
-            if self._whisper is None:
+            if self._parakeet is None:
                 from vntts.speech.asr_model import (
                     ManagedAsrModelError,
                     resolve_managed_asr_model,
@@ -75,20 +75,20 @@ class ReferenceTranscriber:
                     model = resolve_managed_asr_model()
                 except ManagedAsrModelError:
                     return None
-                from vntts.speech.whisper import WhisperTranscriber
+                from vntts.speech.parakeet import ParakeetTranscriber
 
-                self._whisper = WhisperTranscriber(model)
+                self._parakeet = ParakeetTranscriber(model)
             if cancel_event.is_set():
                 return None
             reference = read_original()
             if reference is None or cancel_event.is_set():
                 return None
-            return self._whisper(reference)
+            return self._parakeet(reference)
 
 
 def _cache_path(digest: str) -> Path:
     key = hashlib.sha256(
-        f"pcm16-en-v1:{WHISPER_TINY_EN.tree_sha256}:{digest}".encode()
+        f"pcm16-en-v1:{PARAKEET_V3.tree_sha256}:{digest}".encode()
     ).hexdigest()
     return (
         get_local_data_directory()

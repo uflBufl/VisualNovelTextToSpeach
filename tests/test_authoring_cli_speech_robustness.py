@@ -2,7 +2,7 @@ import argparse
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -19,6 +19,51 @@ from vntts.speech.asr_model import ManagedAsrModelError
 
 
 class SpeechRobustnessCliFamilyTest(unittest.TestCase):
+    def test_model_commands_use_parakeet_with_or_without_the_model_option(self):
+        parser = create_parser()
+        with (
+            patch(
+                "vntts.authoring.cli_speech_robustness.install_managed_asr_model"
+            ) as install,
+            patch("vntts.authoring.cli_speech_robustness.managed_asr_status") as status,
+            patch("vntts.authoring.cli_speech_robustness.print_json"),
+        ):
+            for model_option in ([], ["--model", "parakeet"]):
+                with self.subTest(model_option=model_option):
+                    status.reset_mock()
+                    install.reset_mock()
+                    handle(parser.parse_args(["asr-model-status", *model_option]))
+                    status.assert_called_once_with()
+                    install.assert_not_called()
+                    handle(
+                        parser.parse_args(
+                            ["asr-model-install", *model_option, "--source", "snapshot"]
+                        )
+                    )
+                    install.assert_called_once_with(source=Path("snapshot"))
+
+    def test_asr_rejects_removed_model_and_non_cpu_device(self):
+        parser = create_parser()
+        for arguments in (
+            ["asr-model-status", "--model", "whisper"],
+            ["asr-model-install", "--model", "whisper"],
+            [
+                "speech-robustness-asr",
+                "corpus",
+                "--output",
+                "report",
+                "--device",
+                "cuda",
+            ],
+        ):
+            with (
+                self.subTest(arguments=arguments),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as failure,
+            ):
+                parser.parse_args(arguments)
+            self.assertEqual(failure.exception.code, 2)
+
     def test_asr_accepts_offline_corpus_without_an_explicit_model(self):
         parser = create_parser()
         arguments = parser.parse_args(
@@ -160,7 +205,7 @@ class SpeechRobustnessCliFamilyTest(unittest.TestCase):
         status.side_effect = ManagedAsrModelError("checksum changed")
 
         with self.assertRaisesRegex(SpeechRobustnessCommandError, "checksum changed"):
-            handle(argparse.Namespace(command="asr-model-status"))
+            handle(create_parser().parse_args(["asr-model-status"]))
 
 
 if __name__ == "__main__":

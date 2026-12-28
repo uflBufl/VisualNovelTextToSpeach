@@ -20,7 +20,7 @@ from vntts.pregeneration.playback.audition import (
     measure_audition_phase,
 )
 from vntts.speech.asr_model import (
-    WHISPER_TINY_EN,
+    PARAKEET_V3,
     install_managed_asr_model,
     managed_asr_status,
     resolve_managed_asr_model,
@@ -92,10 +92,10 @@ def _raise_if_cancelled(cancel_event: _Cancellation | None) -> None:
         raise PreviewContentCheckCancelled("Preview content check cancelled")
 
 
-def _whisper_transcriber(model_directory: Path) -> Callable[[bytes], str]:
-    from vntts.speech.whisper import WhisperTranscriber
+def _parakeet_transcriber(model_directory: Path) -> Callable[[bytes], str]:
+    from vntts.speech.parakeet import ParakeetTranscriber
 
-    return WhisperTranscriber(model_directory)
+    return ParakeetTranscriber(model_directory)
 
 
 class PreviewContentAdvisor:
@@ -117,7 +117,7 @@ class PreviewContentAdvisor:
             .expanduser()
             .resolve()
         )
-        self._transcriber_factory = transcriber_factory or _whisper_transcriber
+        self._transcriber_factory = transcriber_factory or _parakeet_transcriber
         self._model_resolver = model_resolver or resolve_managed_asr_model
         self._model_installer = model_installer or install_managed_asr_model
         self._model_status = model_status or managed_asr_status
@@ -138,10 +138,10 @@ class PreviewContentAdvisor:
             "schema": "vntts.preview-content-advice",
             "schema_version": 1,
             "advice_version": SPEECH_CONTENT_ADVICE_VERSION,
-            "model_id": WHISPER_TINY_EN.model_id,
-            "repository": WHISPER_TINY_EN.repository,
-            "revision": WHISPER_TINY_EN.revision,
-            "tree_sha256": WHISPER_TINY_EN.tree_sha256,
+            "model_id": PARAKEET_V3.model_id,
+            "repository": PARAKEET_V3.repository,
+            "revision": PARAKEET_V3.revision,
+            "tree_sha256": PARAKEET_V3.tree_sha256,
         }
 
     def _cache_path(self, identity: str) -> Path:

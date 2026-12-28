@@ -6050,7 +6050,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                     )
                     self.assertTrue((output / first["failure_audio"]["path"]).is_file())
 
-    def test_fish_prepares_whisper_only_for_recordings_with_a_speech_check(self):
+    def test_fish_prepares_parakeet_only_for_recordings_with_a_speech_check(self):
         for language, texts, expected in (
             ("en", ["Yes.", "No."], 0),
             ("en", ["Yes."], 0),
@@ -6094,7 +6094,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 self.assertEqual(prepare.call_count, expected)
                 self.assertEqual(check.call_count, expected)
 
-    def test_cancelled_fish_singleton_does_not_start_whisper(self):
+    def test_cancelled_fish_singleton_does_not_start_parakeet(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             queue = write_queue(root / "queue.jsonl", [queue_item()])
@@ -6530,7 +6530,7 @@ class AuthoringBulkGenerationTest(unittest.TestCase):
                 self.assertEqual(check.call_count, 3 + retries)
                 self.assertEqual(set(state["items"]), set(ids[:3]))
 
-    def test_cancelled_deferred_fish_lane_still_requires_whisper_on_resume(self):
+    def test_cancelled_deferred_fish_lane_still_requires_parakeet_on_resume(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             items = [queue_item(str(i)) for i in range(3)]

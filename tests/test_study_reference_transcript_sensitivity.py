@@ -314,7 +314,10 @@ class TranscriptSensitivityTest(unittest.TestCase):
             self.assertEqual(
                 [row["asr_input_sha256"] for row in cache["transcripts"]], seen
             )
-            self.assertEqual(cache["analyzer"]["repository"], "openai/whisper-tiny.en")
+            self.assertEqual(
+                cache["analyzer"]["repository"],
+                "istupakov/parakeet-tdt-0.6b-v3-onnx",
+            )
 
 
 if __name__ == "__main__":

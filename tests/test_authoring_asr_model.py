@@ -1,6 +1,7 @@
 import json
 import shutil
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -9,6 +10,7 @@ from vntts.authoring.bulk_generation import sha256_control_path
 from vntts.authoring.cli import create_parser
 from vntts.directory_publication import AtomicPublicationError
 from vntts.speech.asr_model import (
+    PARAKEET_V3,
     ManagedAsrModel,
     ManagedAsrModelError,
     install_managed_asr_model,
@@ -19,13 +21,14 @@ from vntts.speech.asr_model import (
 
 def _model(source):
     return ManagedAsrModel(
-        model_id="test-whisper",
-        repository="example/test-whisper",
+        model_id="test-asr",
+        repository="example/test-asr",
         revision="a" * 40,
         tree_sha256=sha256_control_path(source),
         files=("config.json", "model.safetensors"),
         snapshot_license="Apache-2.0",
         snapshot_license_url="https://example.invalid/model",
+        upstream_name="Test model",
         upstream_license="MIT",
         upstream_license_url="https://example.invalid/license",
     )
@@ -145,6 +148,30 @@ class ManagedAsrModelTest(unittest.TestCase):
             model = _model(self._source(root))
             with self.assertRaisesRegex(ManagedAsrModelError, "asr-model-install"):
                 resolve_managed_asr_model(model, root=root / "managed")
+
+    def test_parakeet_is_the_default_and_credits_the_upstream_model(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(
+                managed_asr_status(root=root)["model_id"], PARAKEET_V3.model_id
+            )
+            with self.assertRaisesRegex(ManagedAsrModelError, PARAKEET_V3.model_id):
+                resolve_managed_asr_model(root=root)
+            source = root / "snapshot"
+            source.mkdir()
+            for name in PARAKEET_V3.files:
+                (source / name).write_bytes(name.encode())
+            model = replace(PARAKEET_V3, tree_sha256=sha256_control_path(source))
+            status = install_managed_asr_model(model, source=source, root=root)
+            self.assertEqual(status["status"], "installed")
+            self.assertEqual(
+                managed_asr_status(model, root=root)["status"], "installed"
+            )
+            notice = (
+                Path(status["installation"]) / "THIRD_PARTY_NOTICES.txt"
+            ).read_text()
+            self.assertIn("NVIDIA Parakeet", notice)
+            self.assertIn("CC-BY-4.0", notice)
 
     def test_cli_model_path_is_optional_and_offline_is_explicit(self):
         parser = create_parser()

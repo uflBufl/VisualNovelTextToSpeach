@@ -234,7 +234,7 @@ class ChecksumAdmissionTest(unittest.TestCase):
             self.assertEqual(
                 bulk_generation.sha256_control_path(root), expected.hexdigest()
             )
-            self.assertEqual(managed._tree_sha256(root), expected.hexdigest())
+            self.assertEqual(managed.model_tree_sha256(root), expected.hexdigest())
             with (
                 patch.object(bulk_generation, "can_reuse_stat", return_value=True),
                 patch.object(
@@ -372,7 +372,7 @@ class ChecksumAdmissionTest(unittest.TestCase):
                     invoke = partial(managed._verify, root, model)
                     error_type = OSError
                 elif owner == "managed tree":
-                    invoke = partial(managed._tree_sha256, root)
+                    invoke = partial(managed.model_tree_sha256, root)
                     error_type = OSError
                 else:
                     speech_cache._file_content_identity.cache_clear()

@@ -178,16 +178,16 @@ class _IncrementalGenerationProgress:
 
 # Native model loading cannot be interrupted. Serialize it across rapid
 # cancel/restart cycles without making the cancelled session wait for it.
-_whisper_startup = ThreadPoolExecutor(
-    max_workers=1, thread_name_prefix="stories-whisper"
+_fish_asr_startup = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="stories-fish-asr"
 )
 
 
-def _load_whisper() -> Callable[[bytes], str]:
-    from vntts.speech.asr_model import resolve_managed_asr_model
-    from vntts.speech.whisper import WhisperTranscriber
+def _load_fish_asr() -> Callable[[bytes], str]:
+    from vntts.speech.asr_model import PARAKEET_V3, resolve_managed_asr_model
+    from vntts.speech.parakeet import ParakeetTranscriber
 
-    return WhisperTranscriber(resolve_managed_asr_model())
+    return ParakeetTranscriber(resolve_managed_asr_model(PARAKEET_V3))
 
 
 class _GenerationBackendSession:
@@ -200,7 +200,7 @@ class _GenerationBackendSession:
         factory: Callable[..., object],
         handoff: FishWorkerHandoff | None = None,
         *,
-        load_whisper: Callable[[], Callable[[bytes], str]],
+        load_fish_asr: Callable[[], Callable[[bytes], str]],
         single_line_fish: bool,
     ) -> None:
         self.generation_input = generation_input
@@ -218,8 +218,8 @@ class _GenerationBackendSession:
             else RetainedVoiceReferences()
         )
         self._transcribe: Callable[[bytes], str] | None = None
-        self._load_whisper = load_whisper
-        self._loading_whisper: Future[Callable[[bytes], str]] | None = None
+        self._load_fish_asr = load_fish_asr
+        self._loading_fish_asr: Future[Callable[[bytes], str]] | None = None
         self._transcription_unavailable = False
         self.batch_size = 1
         if voice_plan.synthesis_backend == "fish-s2-pro" and not single_line_fish:
@@ -253,21 +253,25 @@ class _GenerationBackendSession:
     def shutdown(self) -> None:
         self.closed = True
         self.fish_prefetch.prepare_transcription = None
-        if self._loading_whisper is not None:
-            self._loading_whisper.cancel()
-            self._loading_whisper = None
+        if self._loading_fish_asr is not None:
+            self._loading_fish_asr.cancel()
+            self._loading_fish_asr = None
         self._transcribe = None
         self.fish_prefetch.ready = None
         self.runtime.shutdown()
 
     def _prepare_transcription(self) -> None:
-        if self._transcribe is None and not self._transcription_unavailable:
+        if (
+            self._transcribe is None
+            and self._loading_fish_asr is None
+            and not self._transcription_unavailable
+        ):
             try:
                 # The loader owns no session state. Only the owner accepts its result.
-                self._loading_whisper = _whisper_startup.submit(self._load_whisper)
+                self._loading_fish_asr = _fish_asr_startup.submit(self._load_fish_asr)
             except RuntimeError as error:
                 logging.getLogger(__name__).info(
-                    "Whisper will load on demand: %s", error
+                    "Fish speech verification will load on demand: %s", error
                 )
 
     def transcribe_fish_batch(
@@ -275,34 +279,36 @@ class _GenerationBackendSession:
     ) -> str | None:
         if self._transcription_unavailable:
             return None
+        from vntts.speech.asr import AsrError
         from vntts.speech.asr_model import ManagedAsrModelError
-        from vntts.speech.whisper import (
-            AsrError,
-            WhisperDecodeLimit,
-        )
 
         try:
-            pending = self._loading_whisper
+            pending = self._loading_fish_asr
             if pending is not None:
                 while not pending.done():
                     if cancel_event is not None and cancel_event.is_set():
                         raise BulkGenerationError("Generation cancelled by user")
                     wait((pending,), timeout=0.05)
-                self._loading_whisper = None
+                self._loading_fish_asr = None
                 self._transcribe = pending.result()
             if cancel_event is not None and cancel_event.is_set():
                 raise BulkGenerationError("Generation cancelled by user")
             if self._transcribe is None:
-                self._transcribe = self._load_whisper()
-            return self._transcribe(wav)
-        except WhisperDecodeLimit as error:
-            # Only this clip failed verification. Keep the model for the next one.
-            raise SpeechCheckIncomplete(str(error)) from error
+                self._transcribe = self._load_fish_asr()
         except (ManagedAsrModelError, AsrError) as error:
             self._transcribe = None
             self._transcription_unavailable = True
             logging.getLogger(__name__).info("Fish speech check unavailable: %s", error)
             return None
+
+        # A failed recording must not disable verification of later recordings.
+        try:
+            text = self._transcribe(wav)
+        except AsrError as error:
+            raise SpeechCheckIncomplete(str(error)) from error
+        if not text:
+            raise SpeechCheckIncomplete("Could not recognize speech in this recording.")
+        return text
 
     def _create_backend(
         self, registry: CharacterVoiceRegistry, **options: object
@@ -412,13 +418,13 @@ class OfflineGenerationWorker:
         popen_factory: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
         backend_factory: Callable[..., object] | None = None,
         retain_isolated_backend: bool = False,
-        load_whisper: Callable[[], Callable[[bytes], str]] | None = None,
+        load_fish_asr: Callable[[], Callable[[bytes], str]] | None = None,
         single_line_fish: bool = False,
     ) -> None:
         if not isinstance(retain_isolated_backend, bool):
             raise TypeError("retain_isolated_backend must be boolean")
         self.retain_isolated_backend = retain_isolated_backend
-        self._load_whisper = load_whisper
+        self._load_fish_asr = load_fish_asr
         self._single_line_fish = single_line_fish
         self._configured_command = tuple(command) if command else None
         self.popen_factory = popen_factory
@@ -500,7 +506,7 @@ class OfflineGenerationWorker:
                     yield session.fish_prefetch
                 else:
                     # Windows x64 routes Fish to GGUF. Its single lane can
-                    # render the next line while Whisper checks this one.
+                    # render the next line while Parakeet checks this one.
                     override = os.getenv(FISH_SCALAR_PREFETCH)
                     overlap = is_windows_x64() if override is None else override == "1"
                     # Record the effective mode even when no pair was eligible.
@@ -539,7 +545,7 @@ class OfflineGenerationWorker:
                 voice_plan,
                 self.backend_factory,
                 handoff,
-                load_whisper=self._load_whisper or _load_whisper,
+                load_fish_asr=self._load_fish_asr or _load_fish_asr,
                 single_line_fish=self._single_line_fish,
             )
             self._backend_session = session

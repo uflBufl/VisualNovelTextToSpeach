@@ -316,7 +316,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                             wraps=generation_manifest.sha256_file,
                         ) as reads,
                         patch(
-                            "vntts.pregeneration.jobs.generation._load_whisper",
+                            "vntts.pregeneration.jobs.generation._load_fish_asr",
                             return_value=lambda _: "Exact text",
                         ),
                         worker.generation_session(source, plan),
@@ -437,7 +437,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                         side_effect=AssertionError("reparsed queue"),
                     ),
                     patch(
-                        "vntts.pregeneration.jobs.generation._load_whisper",
+                        "vntts.pregeneration.jobs.generation._load_fish_asr",
                         return_value=lambda _: "Exact text",
                     ),
                     patch.object(
@@ -776,7 +776,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                         return_value=1,
                     ),
                     patch(
-                        "vntts.pregeneration.jobs.generation._load_whisper",
+                        "vntts.pregeneration.jobs.generation._load_fish_asr",
                         return_value=check,
                     ),
                 ):
@@ -826,7 +826,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 return_value=1,
             ),
             patch(
-                "vntts.pregeneration.jobs.generation._load_whisper",
+                "vntts.pregeneration.jobs.generation._load_fish_asr",
                 return_value=lambda _: "Exact text",
             ),
         ):
@@ -870,11 +870,43 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                     self.assertEqual(self.worker.generation_batch_size, capacity)
                 self.assertEqual(self.worker.generation_batch_size, 1)
 
-    def test_whisper_loop_blocks_only_the_unverified_fish_recording(self):
-        from vntts.speech.whisper import WhisperDecodeLimit
+    def test_fish_session_uses_one_local_parakeet_and_survives_clip_errors(self):
+        from vntts.authoring.generation_failures import SpeechCheckIncomplete
+        from vntts.speech.asr_model import PARAKEET_V3
 
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
-        items = [queue_item("loop"), queue_item("next")]
+        with (
+            patch(
+                "vntts.speech.asr_model.resolve_managed_asr_model",
+                return_value=self.root,
+            ) as resolve,
+            patch("onnx_asr.load_model") as load,
+            self.worker.generation_session(self.generation_input, plan),
+        ):
+            session = self.worker._backend_session
+            load.assert_not_called()
+            recognize = load.return_value.recognize
+            recognize.side_effect = [RuntimeError("bad clip"), "  Ready!  "]
+            with self.assertRaises(SpeechCheckIncomplete):
+                session.transcribe_fish_batch(clean_wav_bytes())
+            text = session.transcribe_fish_batch(
+                clean_wav_bytes(sample_rate=24_000, seconds=1)
+            )
+            self.assertEqual(text, "Ready!")
+            resolve.assert_called_once_with(PARAKEET_V3)
+            load.assert_called_once()
+            options = load.call_args.kwargs
+            self.assertEqual(options["path"], self.root)
+            self.assertEqual(options["providers"], ["CPUExecutionProvider"])
+            self.assertEqual(options["quantization"], "int8")
+            self.assertEqual(recognize.call_args.kwargs["sample_rate"], 16_000)
+            samples = recognize.call_args.args[0]
+            self.assertEqual(samples.shape, (16_000,))
+            self.assertEqual(samples.dtype, np.float32)
+
+    def test_empty_transcript_blocks_only_the_unverified_fish_recording(self):
+        plan = replace(self.plan, synthesis_backend="fish-s2-pro")
+        items = [queue_item("empty"), queue_item("next")]
         queue = write_queue(self.root / "isolated-queue.jsonl", items)
         renderer = SyntheticRenderer(diagnostics_backend="fish-s2-pro")
         renderer.name = "fish-s2-pro"
@@ -885,7 +917,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         def verify(wav):
             checks.append(get_ident())
             if len(checks) == 1:
-                raise WhisperDecodeLimit("incomplete")
+                return ""
             return items[1]["text"]
 
         def load():
@@ -901,7 +933,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         renderer.render_batch = batch
         with (
             patch(
-                "vntts.pregeneration.jobs.generation._load_whisper", side_effect=load
+                "vntts.pregeneration.jobs.generation._load_fish_asr", side_effect=load
             ) as loader,
             self.worker.generation_session(self.generation_input, plan),
         ):
@@ -928,7 +960,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
             self.assertNotIn("speech_content", first["failure"])
             self.assertEqual(second["status"], "approved")
 
-    def test_cancel_during_whisper_startup_discards_the_late_result(self):
+    def test_cancel_during_fish_asr_startup_discards_the_late_result(self):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         started, release = Event(), Event()
         abandoned = Mock()
@@ -940,14 +972,14 @@ class OfflineGenerationSessionTest(unittest.TestCase):
             return abandoned
 
         with patch(
-            "vntts.pregeneration.jobs.generation._load_whisper", side_effect=load
+            "vntts.pregeneration.jobs.generation._load_fish_asr", side_effect=load
         ):
             try:
                 with self.worker.generation_session(self.generation_input, plan):
                     session = self.worker._backend_session
                     session.fish_prefetch.prepare_transcription()
                     self.assertTrue(started.wait(5))
-                    pending = session._loading_whisper
+                    pending = session._loading_fish_asr
                     cancel = Mock()
                     cancel.is_set.side_effect = [False, True]
                     with self.assertRaisesRegex(BulkGenerationError, "cancelled"):
@@ -958,10 +990,10 @@ class OfflineGenerationSessionTest(unittest.TestCase):
                 release.set()
             self.assertIs(pending.result(timeout=5), abandoned)
             self.assertIsNone(session._transcribe)
-            self.assertIsNone(session._loading_whisper)
+            self.assertIsNone(session._loading_fish_asr)
         with (
             patch(
-                "vntts.pregeneration.jobs.generation._load_whisper",
+                "vntts.pregeneration.jobs.generation._load_fish_asr",
                 return_value=replacement,
             ),
             self.worker.generation_session(self.generation_input, plan),
@@ -971,7 +1003,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
             self.assertEqual(fresh.transcribe_fish_batch(b"wav"), "New result")
         abandoned.assert_not_called()
 
-    def test_unavailable_whisper_is_reported_once_and_keeps_optional_check_behavior(
+    def test_unavailable_fish_asr_is_reported_once_and_keeps_optional_check_behavior(
         self,
     ):
         from vntts.speech.asr_model import ManagedAsrModelError
@@ -979,7 +1011,7 @@ class OfflineGenerationSessionTest(unittest.TestCase):
         plan = replace(self.plan, synthesis_backend="fish-s2-pro")
         with (
             patch(
-                "vntts.pregeneration.jobs.generation._load_whisper",
+                "vntts.pregeneration.jobs.generation._load_fish_asr",
                 side_effect=ManagedAsrModelError("missing"),
             ) as load,
             self.worker.generation_session(self.generation_input, plan),

@@ -197,7 +197,7 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                     self.assertEqual(generation_database.read_state(state)["items"], {})
                 self.assertEqual(list(output.rglob("*.wav")), [])
 
-    def test_new_fish_job_starts_whisper_before_worker_and_skips_finished_resume(self):
+    def test_new_fish_job_starts_parakeet_before_worker_and_skips_finished_resume(self):
         for names in (("one",), ("one", "two")):
             with self.subTest(names=names):
                 self._check_fish_startup(names)
@@ -259,11 +259,11 @@ class AuthoringGenerationVoiceInputTest(unittest.TestCase):
                         batch_render=True,
                         transcribe_fish_batch=check,
                         fish_prefetch=FishBatchPrefetch(
-                            prepare_transcription=lambda: events.append("whisper")
+                            prepare_transcription=lambda: events.append("parakeet")
                         ),
                     )
                     parse.assert_called_once()
-            self.assertEqual(events, ["whisper", "fish", "fish"])
+            self.assertEqual(events, ["parakeet", "fish", "fish"])
             self.assertEqual(check.call_count, len(items))
 
     def test_backend_startup_cannot_change_the_manifest_or_redirect_fallback(self):

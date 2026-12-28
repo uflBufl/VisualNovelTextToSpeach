@@ -16,13 +16,14 @@ import sys
 import time
 from types import SimpleNamespace
 
-from r1999extractor import source_audio_semantics as semantics
+from vntts.games.reverse1999 import source_transcription as semantics
+from vntts.speech import parakeet
 from r1999extractor.source_audio_progress import report_source_audio_progress
 from vntts.source_audio_worker import main
 
 class Transcriber:
-    def __init__(self, path, *, device):
-        self.content = path.read_text()
+    def __init__(self, path):
+        self.content = (path / "weights").read_text()
 
     def __call__(self, _payload):
         return self.content
@@ -36,7 +37,7 @@ def publish(story, _bank, _evidence, output, _model, *, transcriber, progress, *
     report_source_audio_progress(progress, "semantics", 1, 1)
     return SimpleNamespace(metadata={})
 
-semantics.WhisperTranscriber = Transcriber
+parakeet.ParakeetTranscriber = Transcriber
 semantics.publish_source_audio_semantic_evidence = publish
 raise SystemExit(main())
 """
@@ -48,7 +49,8 @@ class SourceAudioSemanticWorkerTest(unittest.TestCase):
         self.addCleanup(root.cleanup)
         self.root = Path(root.name)
         self.model = self.root / "model"
-        self.model.write_text("first model")
+        self.model.mkdir()
+        (self.model / "weights").write_text("first model")
         self.processes = []
 
         def start(*args, **kwargs):
@@ -86,7 +88,7 @@ class SourceAudioSemanticWorkerTest(unittest.TestCase):
         self.assertIsNotNone(load_ms)
         self.assertEqual(self.run_request("second"), ("reused", None))
         self.assertEqual((self.root / "output").read_text(), "first model")
-        self.model.write_text("replacement model")
+        (self.model / "weights").write_text("replacement model")
         self.assertEqual(self.run_request("changed")[0], "loaded")
         self.assertEqual((self.root / "output").read_text(), "replacement model")
         ((process, scratch),) = self.processes

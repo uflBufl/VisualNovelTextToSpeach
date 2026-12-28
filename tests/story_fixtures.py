@@ -87,11 +87,11 @@ def semantic_evidence_document(
         "locale": "en",
         "source_story_index_sha256": source_story_index_sha256,
         "model": {
-            "kind": "whisper",
+            "kind": "parakeet",
             "snapshot": snapshot,
             "sha256": model_sha256,
             "device": "cpu",
-            "decoding": "deterministic_greedy_default",
+            "decoding": "tdt_greedy",
             **({"preprocessing": preprocessing} if preprocessing is not None else {}),
             **(
                 {"comparison": SOURCE_AUDIO_COMPARISON}

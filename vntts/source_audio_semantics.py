@@ -66,6 +66,7 @@ class SourceAudioSemanticEvidenceEntry(TypedDict):
         "exact-normalized-asr-transcript",
         "matched-normalized-asr-transcript",
         "asr-transcript-mismatch",
+        "asr-no-transcript",
     ]
     method: Literal[
         "local-asr-exact-normalized-transcript", "local-asr-bounded-transcript-v1"
@@ -209,7 +210,8 @@ def load_source_audio_semantic_evidence(
 
 def semantic_preprocessing_is_current(evidence: SourceAudioSemanticEvidence) -> bool:
     return (
-        evidence["model"].get("preprocessing") == SEMANTIC_EVIDENCE_PREPROCESSING
+        evidence["model"].get("kind") == "parakeet"
+        and evidence["model"].get("preprocessing") == SEMANTIC_EVIDENCE_PREPROCESSING
         and evidence["model"].get("comparison") == SOURCE_AUDIO_COMPARISON
         and all(
             entry["method"] == BOUNDED_SEMANTIC_EVIDENCE_METHOD
@@ -380,11 +382,11 @@ def validate_source_audio_semantic_evidence(
     entries = document.get("entries")
     if not isinstance(locale, str) or not locale.strip():
         raise SourceAudioSemanticEvidenceError("Semantic evidence locale is invalid")
-    if (
-        not _is_json_document(model)
-        or model.get("kind") != "whisper"
-        or model.get("decoding") != "deterministic_greedy_default"
-    ):
+    # Published packs retain their original evidence and must stay readable.
+    if not _is_json_document(model) or (
+        model.get("kind"),
+        model.get("decoding"),
+    ) not in (("parakeet", "tdt_greedy"), ("whisper", "deterministic_greedy_default")):
         raise SourceAudioSemanticEvidenceError("Semantic evidence model is invalid")
     model_sha256 = _require_sha256(model.get("sha256"), "semantic evidence model")
     _require_sha256(
@@ -395,7 +397,9 @@ def validate_source_audio_semantic_evidence(
         raise SourceAudioSemanticEvidenceError("Semantic evidence entries are empty")
     keys = []
     for raw_entry in entries:
-        entry = _validate_semantic_evidence_entry(raw_entry, locale, model_sha256)
+        entry = _validate_semantic_evidence_entry(
+            raw_entry, locale, model_sha256, parakeet=model["kind"] == "parakeet"
+        )
         if (
             entry["method"] == BOUNDED_SEMANTIC_EVIDENCE_METHOD
             and model.get("comparison") != SOURCE_AUDIO_COMPARISON
@@ -428,7 +432,7 @@ def validate_source_audio_semantic_evidence(
 
 
 def _validate_semantic_evidence_entry(
-    entry: object, locale: str, model_sha256: str
+    entry: object, locale: str, model_sha256: str, *, parakeet: bool
 ) -> SourceAudioSemanticEvidenceEntry:
     if not _is_json_document(entry) or entry.get("locale") != locale:
         raise SourceAudioSemanticEvidenceError("Semantic evidence entry locale changed")
@@ -441,7 +445,16 @@ def _validate_semantic_evidence_entry(
     if entry.get("model_sha256") != model_sha256:
         raise SourceAudioSemanticEvidenceError("Semantic entry model binding changed")
     observed = entry.get("observed_transcript")
-    if not isinstance(observed, str) or not normalize_semantic_text(observed):
+    no_transcript = (
+        parakeet
+        and observed == ""
+        and entry.get("method") == BOUNDED_SEMANTIC_EVIDENCE_METHOD
+        and entry.get("verdict") == "partial"
+        and entry.get("reason") == "asr-no-transcript"
+    )
+    if not isinstance(observed, str) or (
+        not no_transcript and not normalize_semantic_text(observed)
+    ):
         raise SourceAudioSemanticEvidenceError("Semantic transcript is empty")
     observed_sha256 = semantic_text_sha256(observed)
     if entry.get("normalized_observed_text_sha256") != observed_sha256:
@@ -457,6 +470,8 @@ def _validate_semantic_evidence_entry(
             else "exact-normalized-asr-transcript"
         )
         if verdict == "full"
+        else "asr-no-transcript"
+        if no_transcript
         else "asr-transcript-mismatch"
     )
     if verdict not in ("full", "partial") or entry.get("reason") != expected_reason:

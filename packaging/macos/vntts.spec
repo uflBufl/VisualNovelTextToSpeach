@@ -71,7 +71,6 @@ binaries = [
     (str(espeak_executable), "espeak-ng"),
 ]
 hidden_imports = collect_submodules("transformers.models.gpt2")
-hidden_imports += collect_submodules("transformers.models.whisper")
 hidden_imports.extend(["ApplicationServices", "Quartz"])
 
 collect_packaged_dependencies(datas, binaries, hidden_imports)
@@ -100,7 +99,10 @@ analysis = Analysis(
             / "ko_speech_tools_data.py"
         ),
     ],
-    excludes=["IPython", "jupyter", "matplotlib.tests", "pytest"],
+    excludes=[
+        "IPython", "jupyter", "matplotlib.tests", "pytest",
+        "transformers.models.whisper", "r1999extractor.whisper_beam_cache",
+    ],
     noarchive=False,
     optimize=0,
     module_collection_mode={

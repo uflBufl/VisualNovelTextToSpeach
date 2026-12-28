@@ -18,24 +18,27 @@ dependency_collection_spec.loader.exec_module(dependency_collection)
 
 
 class ReleasePackagingTest(unittest.TestCase):
-    def test_reference_runtime_metadata_is_required_in_a_bundle(self):
-        def metadata(distribution):
-            if distribution == "speechbrain":
-                raise RuntimeError("missing runtime metadata")
-            return []
+    def test_runtime_metadata_is_required_in_a_bundle(self):
+        for required in ("onnx-asr", "speechbrain", "praat-parselmouth"):
 
-        with (
-            patch.object(dependency_collection, "collect_data_files", return_value=[]),
-            patch.object(
-                dependency_collection, "collect_all", return_value=([], [], [])
-            ),
-            patch.object(
-                dependency_collection,
-                "copy_metadata",
-                side_effect=metadata,
-            ),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "missing runtime metadata"):
+            def metadata(distribution, required=required):
+                if distribution == required:
+                    raise RuntimeError("missing runtime metadata")
+                return []
+
+            with (
+                self.subTest(distribution=required),
+                patch.object(
+                    dependency_collection, "collect_data_files", return_value=[]
+                ),
+                patch.object(
+                    dependency_collection, "collect_all", return_value=([], [], [])
+                ),
+                patch.object(
+                    dependency_collection, "copy_metadata", side_effect=metadata
+                ),
+                self.assertRaisesRegex(RuntimeError, "missing runtime metadata"),
+            ):
                 dependency_collection.collect_packaged_dependencies([], [], [])
 
     def test_bundled_hub_sign_in_restores_pipes_before_starting_the_worker(self):
@@ -78,11 +81,12 @@ class ReleasePackagingTest(unittest.TestCase):
 
         packages = (
             "r1999extractor TTS coqpit gruut ko_speech_tools trainer rapidocr "
-            "rapidfuzz onnxruntime speechbrain hyperpyyaml parselmouth"
+            "rapidfuzz onnxruntime onnx_asr speechbrain hyperpyyaml parselmouth"
         ).split()
         distributions = (
             "coqui-tts coqpit gruut ko-speech-tools torch torchaudio torchcodec "
-            "trainer transformers reverse1999-extractor speechbrain praat-parselmouth"
+            "trainer transformers reverse1999-extractor onnx-asr speechbrain "
+            "praat-parselmouth"
         ).split()
         app_data = [
             ("vntts/icons/lucide/play.svg", "vntts/icons/lucide"),

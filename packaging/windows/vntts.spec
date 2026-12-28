@@ -73,7 +73,6 @@ binaries.extend(
     (str(library), "tesseract") for library in tesseract_directory.glob("*.dll")
 )
 hidden_imports = collect_submodules("transformers.models.gpt2")
-hidden_imports += collect_submodules("transformers.models.whisper")
 hidden_imports.append("vntts._windows_crash")
 hidden_imports.append("sounddevice")
 
@@ -103,7 +102,10 @@ analysis = Analysis(
             / "ko_speech_tools_data.py"
         ),
     ],
-    excludes=["IPython", "jupyter", "matplotlib.tests", "pytest"],
+    excludes=[
+        "IPython", "jupyter", "matplotlib.tests", "pytest",
+        "transformers.models.whisper", "r1999extractor.whisper_beam_cache",
+    ],
     noarchive=False,
     optimize=0,
     module_collection_mode={

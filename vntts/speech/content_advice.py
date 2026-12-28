@@ -158,7 +158,7 @@ def is_unrelated_speech_transcript(expected_text: str, observed_text: str) -> bo
                 break
             start = end
 
-    # For replacements, split the script only. Whisper can merge sentences.
+    # For replacements, split the script only. ASR can merge sentences.
     sentences = safe_sentence_segments(expected_text)
     if len(sentences) == 1:
         return False

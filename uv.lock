@@ -2755,6 +2755,18 @@ wheels = [
 ]
 
 [[package]]
+name = "onnx-asr"
+version = "0.13.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2a/7e/769b3d2396cf668bd479943234ac967d82b051a8d9ac6ff350c477b971a0/onnx_asr-0.13.0.tar.gz", hash = "sha256:e095c2c4c45ed6f910e50a2d98ee40f2d99a1e7bdeb4a2355e83c14a19083fd1", size = 87076, upload-time = "2026-12-11T05:10:23.712Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b4/80/ae4dee0244d9053631764e3ee52493432c54e181fd37d777951329f39c30/onnx_asr-0.13.0-py3-none-any.whl", hash = "sha256:086b6b8caf6986e23d80a992dec4066e4427df315345a0bb0f342002861141cd", size = 340379, upload-time = "2026-12-11T05:10:21.994Z" },
+]
+
+[[package]]
 name = "onnxruntime"
 version = "1.32.0"
 source = { registry = "https://pypi.org/simple" }
@@ -4737,6 +4749,7 @@ dependencies = [
     { name = "coqui-tts", extra = ["codec"] },
     { name = "durable-file" },
     { name = "numpy" },
+    { name = "onnx-asr" },
     { name = "onnxruntime" },
     { name = "platformdirs" },
     { name = "praat-parselmouth" },
@@ -4795,6 +4808,7 @@ requires-dist = [
     { name = "coqui-tts", extras = ["codec"], specifier = ">=0.29,<0.30" },
     { name = "durable-file", git = "https://github.com/AlexRedby/durable-file.git?rev=555b88979d3790c875871485a8f5d8fb73dd4183" },
     { name = "numpy", specifier = ">=2.5,<3" },
+    { name = "onnx-asr", specifier = "==0.13.0" },
     { name = "onnxruntime", specifier = ">=1.29,<2" },
     { name = "platformdirs", specifier = ">=4.11,<5" },
     { name = "praat-parselmouth", specifier = "==0.4.7" },

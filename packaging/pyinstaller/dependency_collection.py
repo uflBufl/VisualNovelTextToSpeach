@@ -28,6 +28,7 @@ def collect_packaged_dependencies(datas, binaries, hidden_imports):
         "rapidocr",
         "rapidfuzz",
         "onnxruntime",
+        "onnx_asr",
         "speechbrain",
         "hyperpyyaml",
         "parselmouth",
@@ -48,12 +49,13 @@ def collect_packaged_dependencies(datas, binaries, hidden_imports):
         "trainer",
         "transformers",
         "reverse1999-extractor",
+        "onnx-asr",
         "speechbrain",
         "praat-parselmouth",
     ):
         try:
             datas.extend(copy_metadata(distribution))
         except Exception:
-            if distribution in {"speechbrain", "praat-parselmouth"}:
+            if distribution in {"onnx-asr", "speechbrain", "praat-parselmouth"}:
                 raise
             pass

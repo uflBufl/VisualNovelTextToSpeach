@@ -42,7 +42,7 @@ from vntts.generation_profile import (
     read_metrics,
 )
 from vntts.path_safety import copy_regular_file
-from vntts.pregeneration.jobs.generation import OfflineGenerationWorker, _load_whisper
+from vntts.pregeneration.jobs.generation import OfflineGenerationWorker, _load_fish_asr
 from vntts.pregeneration.jobs.queue import PregenerationInput
 from vntts.pregeneration.jobs.recovery import OfflineRecoveryWorker
 from vntts.pregeneration.jobs.voices import VoicePlan
@@ -63,17 +63,17 @@ class _TimedWorker(OfflineGenerationWorker):
             backend_factory=create_backend,
             retain_isolated_backend=True,
             single_line_fish=True,
-            load_whisper=self._verifier,
+            load_fish_asr=self._verifier,
         )
         self.pending = pending
         self.checks: dict[str, deque[str]] = defaultdict(deque)
         self.publications_ns: list[int] = []
 
     def _verifier(self) -> Callable[[bytes], str]:
-        whisper = _load_whisper()
+        transcribe = _load_fish_asr()
 
         def verify(wav: bytes) -> str:
-            text = whisper(wav)
+            text = transcribe(wav)
             self.checks[hashlib.sha256(wav).hexdigest()].append(text)
             return text
 
@@ -322,15 +322,16 @@ def compare(root: Path, output: Path, partial: Path) -> None:
 
 
 def main() -> None:
-    from vntts.speech.asr_model import ManagedAsrModelError, resolve_managed_asr_model
+    from vntts.speech.asr_model import (
+        PARAKEET_V3,
+        ManagedAsrModelError,
+        resolve_managed_asr_model,
+    )
 
     try:
-        resolve_managed_asr_model()
+        resolve_managed_asr_model(PARAKEET_V3)
     except ManagedAsrModelError as error:
-        raise SystemExit(
-            "Install the local English Whisper model before comparing. Run "
-            "uv run --no-sync python -m vntts.authoring.cli asr-model-install"
-        ) from error
+        raise SystemExit(str(error)) from error
     output = Path(sys.argv[1]).resolve()
     with TemporaryDirectory(prefix="stories-") as work:
         compare(Path(work).resolve(), output, Path(sys.argv[2]).resolve())

@@ -1,4 +1,4 @@
-"""Pinned offline Whisper model installation and integrity checks."""
+"""Pinned offline speech recognition models and integrity checks."""
 
 from __future__ import annotations
 
@@ -41,33 +41,28 @@ class ManagedAsrModel:
     snapshot_license_url: str
     upstream_license: str
     upstream_license_url: str
+    upstream_name: str
 
 
 ModelFetcher: TypeAlias = Callable[[ManagedAsrModel, str], PathInput]
 
 
-WHISPER_TINY_EN = ManagedAsrModel(
-    model_id="openai-whisper-tiny.en",
-    repository="openai/whisper-tiny.en",
-    revision="87c7102498dcde7456f24cfd30239ca606ed9063",
-    tree_sha256="d69d7c69a342b4cf4274fe974559249fdb240d14813cd7d03cb9094955a7240b",
+PARAKEET_V3 = ManagedAsrModel(
+    model_id="parakeet-tdt-0.6b-v3-onnx-int8",
+    repository="istupakov/parakeet-tdt-0.6b-v3-onnx",
+    revision="14bad591109f9512ad41f964d38c55b3c5d4a67e",
+    tree_sha256="f77fc382aa2e52eb79cfcf0b5bf913f4d23d8b09aa96b36b17e25a4efcf798f6",
     files=(
-        "added_tokens.json",
         "config.json",
-        "generation_config.json",
-        "merges.txt",
-        "model.safetensors",
-        "normalizer.json",
-        "preprocessor_config.json",
-        "special_tokens_map.json",
-        "tokenizer.json",
-        "tokenizer_config.json",
-        "vocab.json",
+        "decoder_joint-model.int8.onnx",
+        "encoder-model.int8.onnx",
+        "vocab.txt",
     ),
-    snapshot_license="Apache-2.0",
-    snapshot_license_url="https://huggingface.co/openai/whisper-tiny.en",
-    upstream_license="MIT",
-    upstream_license_url="https://github.com/openai/whisper/blob/main/LICENSE",
+    snapshot_license="CC-BY-4.0",
+    snapshot_license_url="https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx",
+    upstream_license="CC-BY-4.0",
+    upstream_license_url="https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3",
+    upstream_name="NVIDIA Parakeet",
 )
 
 
@@ -79,7 +74,7 @@ def managed_asr_root(root: PathInput | None = None) -> Path:
 
 
 def managed_asr_installation(
-    model: ManagedAsrModel = WHISPER_TINY_EN, *, root: PathInput | None = None
+    model: ManagedAsrModel = PARAKEET_V3, *, root: PathInput | None = None
 ) -> Path:
     """Return the immutable installation directory for ``model``."""
     return model_installation(managed_asr_root(root), _files(model))
@@ -111,7 +106,7 @@ def _metadata(model: ManagedAsrModel) -> JsonDocument:
                 "url": model.snapshot_license_url,
             },
             {
-                "scope": "upstream-openai-whisper",
+                "scope": "upstream-" + model.upstream_name.lower().replace(" ", "-"),
                 "spdx": model.upstream_license,
                 "url": model.upstream_license_url,
             },
@@ -124,7 +119,7 @@ def _notice(model: ManagedAsrModel) -> str:
     return (
         f"{model.repository} at revision {model.revision}\n"
         f"Snapshot license: {model.snapshot_license} ({model.snapshot_license_url})\n"
-        f"Upstream OpenAI Whisper license: {model.upstream_license} "
+        f"Upstream {model.upstream_name} license: {model.upstream_license} "
         f"({model.upstream_license_url})\n"
         "This model is an optional offline authoring dependency. Published game "
         "packs and live playback do not download or load it.\n"
@@ -132,7 +127,7 @@ def _notice(model: ManagedAsrModel) -> str:
 
 
 def managed_asr_status(
-    model: ManagedAsrModel = WHISPER_TINY_EN, *, root: PathInput | None = None
+    model: ManagedAsrModel = PARAKEET_V3, *, root: PathInput | None = None
 ) -> ManagedModelStatus:
     """Return a deterministic, read-only status document."""
     installation = managed_asr_installation(model, root=root)
@@ -149,7 +144,7 @@ def managed_asr_status(
 
 
 def resolve_managed_asr_model(
-    model: ManagedAsrModel = WHISPER_TINY_EN, *, root: PathInput | None = None
+    model: ManagedAsrModel = PARAKEET_V3, *, root: PathInput | None = None
 ) -> Path:
     """Resolve an already installed model or fail with actionable guidance."""
     status = managed_asr_status(model, root=root)
@@ -180,7 +175,7 @@ def _download_file(model: ManagedAsrModel, filename: str) -> Path:
 
 
 def install_managed_asr_model(
-    model: ManagedAsrModel = WHISPER_TINY_EN,
+    model: ManagedAsrModel = PARAKEET_V3,
     *,
     root: PathInput | None = None,
     source: PathInput | None = None,
@@ -207,7 +202,7 @@ def install_managed_asr_model(
 __all__ = [
     "MANAGED_ASR_SCHEMA",
     "MANAGED_ASR_VERSION",
-    "WHISPER_TINY_EN",
+    "PARAKEET_V3",
     "ManagedAsrModel",
     "ManagedAsrModelError",
     "install_managed_asr_model",

@@ -197,17 +197,18 @@ def main() -> int:
         return 1
 
     from r1999extractor.source_audio_progress import SourceAudioProgressStream
-    from r1999extractor.source_audio_semantics import (
-        WhisperTranscriber,
-        create_parser,
+    from r1999extractor.source_audio_semantics import create_parser
+
+    from vntts.games.reverse1999.source_transcription import (
         publish_source_audio_semantic_evidence,
-        sha256_control_path,
     )
+    from vntts.speech.managed_model_installation import model_tree_sha256
+    from vntts.speech.parakeet import ParakeetTranscriber
 
     request_path = Path(os.environ["TMPDIR"]) / _REQUEST_FILE
     parser = create_parser()
     transcriber: Callable[[bytes], str] | None = None
-    loaded_identity: tuple[Path, str, str] | None = None
+    loaded_identity: tuple[Path, str] | None = None
 
     for _ in sys.stdin:
         state = "unused"
@@ -218,21 +219,16 @@ def main() -> int:
                 json.loads(request_path.read_text(encoding="utf-8"))
             )
             model_path = options.model.resolve()
+            model_digest = model_tree_sha256(model_path)
 
             def transcribe(payload: bytes) -> str:
                 nonlocal transcriber, loaded_identity, state, load_ms
                 if state == "unused":
-                    identity = (
-                        model_path,
-                        sha256_control_path(model_path),
-                        options.device,
-                    )
+                    identity = (model_path, model_digest)
                     if identity != loaded_identity or transcriber is None:
                         transcriber = None
                         started = monotonic()
-                        transcriber = WhisperTranscriber(
-                            model_path, device=options.device
-                        )
+                        transcriber = ParakeetTranscriber(model_path)
                         loaded_identity = identity
                         load_ms = (monotonic() - started) * 1000
                         state = "loaded"
@@ -249,7 +245,7 @@ def main() -> int:
                 model_path,
                 chapters=options.chapter,
                 decoder=options.decoder,
-                device=options.device,
+                model_digest=model_digest,
                 cache_dir=options.cache_dir,
                 transcriber=transcribe,
                 progress=SourceAudioProgressStream(),

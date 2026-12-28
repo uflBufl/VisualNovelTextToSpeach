@@ -35,7 +35,7 @@ from vntts.authoring.robustness_corpus import (
     load_speech_robustness_corpus,
     publish_speech_robustness_corpus,
 )
-from vntts.speech.whisper import WhisperDecodeLimit, WhisperTranscriber
+from vntts.speech.asr import ASR_SAMPLE_RATE, asr_samples
 
 
 def _pending_workspace(root, *, text=None):
@@ -436,7 +436,7 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
                     edits,
                 )
 
-    def test_whisper_input_rejects_incomplete_pcm_before_resampling(self):
+    def test_asr_input_rejects_incomplete_pcm_before_resampling(self):
         for payload in (
             _wav_bytes([]),
             _wav_bytes([1, 2, 3, 4])[:-2],
@@ -444,7 +444,7 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         ):
             with self.subTest(payload_length=len(payload)):
                 with self.assertRaises(SpeechRobustnessAsrError):
-                    WhisperTranscriber._input(payload)
+                    asr_samples(payload)
 
     def test_asr_resume_preserves_sample_metadata_and_immutable_model(self):
         with TemporaryDirectory() as directory:
@@ -619,7 +619,7 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
             self.assertEqual(report.document["records"][0], saved_records[0])
             self.assertEqual(len(json.loads(progress.read_bytes())["records"]), 2)
 
-    def test_asr_batch_results_match_single_results_and_reject_a_string(self):
+    def test_asr_scores_empty_parakeet_transcript_and_rejects_invalid_text(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             workspace, _state_path, queue_id = _pending_workspace(root / "reviewed")
@@ -629,30 +629,29 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
             model = root / "model"
             model.mkdir()
             (model / "weights.bin").write_bytes(b"model")
-            single = build_speech_robustness_asr_report(
-                corpus, model, transcriber=lambda _: "text"
+            with patch.object(asr_module, "ParakeetTranscriber") as parakeet:
+                parakeet.return_value.return_value = ""
+                report = build_speech_robustness_asr_report(corpus, model)
+
+            parakeet.assert_called_once_with(model.resolve())
+            parakeet.return_value.assert_called_once()
+            (record,) = report.document["records"]
+            self.assertEqual(record["observed_text"], "")
+            self.assertEqual(record["comparison"]["word_error_rate"], 1)
+            self.assertEqual(
+                record["comparison"]["deletions"],
+                record["comparison"]["expected_word_count"],
             )
-
-            class Batch:
-                def __init__(self, result):
-                    self.result = result
-
-                def __call__(self, payload):
-                    raise AssertionError("batch fallback")
-
-                def transcribe_many(self, payloads):
-                    return self.result
-
-            batch = build_speech_robustness_asr_report(
-                corpus, model, transcriber=Batch(["text"])
-            )
-            self.assertEqual(batch.document, single.document)
-            for result in ("x", None, [], [1]):
-                with self.subTest(result=result):
-                    with self.assertRaisesRegex(SpeechRobustnessAsrError, "batch text"):
-                        build_speech_robustness_asr_report(
-                            corpus, model, transcriber=Batch(result)
-                        )
+            self.assertEqual(report.document["asr"]["kind"], "parakeet")
+            self.assertEqual(report.document["asr"]["device"], "cpu")
+            for result in (None, [], ["text"]):
+                with (
+                    self.subTest(result=result),
+                    self.assertRaisesRegex(SpeechRobustnessAsrError, "invalid text"),
+                ):
+                    build_speech_robustness_asr_report(
+                        corpus, model, transcriber=lambda _: result
+                    )
 
     def test_audio_reports_reuse_one_decode_and_preserve_metrics(self):
         from dataclasses import asdict
@@ -824,41 +823,15 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
         self.assertEqual(json.loads(published.getvalue())["sample_count"], 1)
         self.assertEqual(json.loads(checked.getvalue())["sample_count"], 1)
 
-    def test_whisper_bounds_each_clip_and_never_returns_partial_text(self):
-        transcriber = object.__new__(WhisperTranscriber)
-
-        def decode(audio, *, return_timestamps, generate_kwargs):
-            self.assertTrue(return_timestamps)
-            (guard,) = generate_kwargs["stopping_criteria"]
-            for _ in range(60):
-                if guard(None, None):
-                    return {"text": "incomplete"}
-            return {"text": "finished"}
-
-        transcriber._pipeline = decode
-        short = _wav_bytes(np.ones(16_000))
-        long = _wav_bytes(np.ones(16_000 * 8))
-        with self.assertRaises(WhisperDecodeLimit) as failure:
-            transcriber(short)
-        self.assertEqual(
-            str(failure.exception), "Could not finish checking this recording."
-        )
-        with self.assertRaises(WhisperDecodeLimit):
-            transcriber.transcribe_many([long, short])
-        self.assertEqual(transcriber.transcribe_many([long, long]), ["finished"] * 2)
-
-    def test_whisper_input_preserves_duration_and_pitch_at_native_rate(self):
+    def test_asr_input_preserves_duration_and_pitch_at_native_rate(self):
         for rate in (16_000, 24_000, 48_000):
             with self.subTest(rate=rate):
                 samples = 8_000 * np.sin(2 * np.pi * 440 * np.arange(rate) / rate)
-                result = WhisperTranscriber._input(_wav_bytes(samples, rate))
-                self.assertEqual(result["sampling_rate"], 16_000)
-                self.assertEqual(len(result["array"]), 16_000)
-                spectrum = np.abs(np.fft.rfft(result["array"]))
+                result = asr_samples(_wav_bytes(samples, rate))
+                self.assertEqual(len(result), ASR_SAMPLE_RATE)
+                spectrum = np.abs(np.fft.rfft(result))
                 self.assertEqual(int(spectrum.argmax()), 440)
-                self.assertAlmostEqual(
-                    float(np.max(result["array"])), 8_000 / 32768, places=2
-                )
+                self.assertAlmostEqual(float(np.max(result)), 8_000 / 32768, places=2)
 
     def test_asr_report_is_model_and_corpus_bound_and_no_replace(self):
         with TemporaryDirectory() as directory:
@@ -895,22 +868,28 @@ class AuthoringRobustnessCorpusTest(unittest.TestCase):
             )
             self.assertEqual(resumed.document, report.document)
             old_progress = json.loads(progress.read_text(encoding="utf-8"))
-            old_progress["schema_version"] = 1
-            old_progress["progress_id"] = _canonical_sha256(
-                {
-                    key: value
-                    for key, value in old_progress.items()
-                    if key != "progress_id"
-                }
-            )
-            progress.write_text(json.dumps(old_progress), encoding="utf-8")
-            with self.assertRaisesRegex(SpeechRobustnessAsrError, "resampling"):
-                build_speech_robustness_asr_report(
-                    corpus,
-                    model,
-                    progress_path=progress,
-                    transcriber=lambda _payload: self.fail("stale progress resumed"),
+            for version, reason in ((1, "resampling"), (3, "predates Parakeet v3")):
+                old_progress["schema_version"] = version
+                old_progress["progress_id"] = _canonical_sha256(
+                    {
+                        key: value
+                        for key, value in old_progress.items()
+                        if key != "progress_id"
+                    }
                 )
+                progress.write_text(json.dumps(old_progress), encoding="utf-8")
+                with (
+                    self.subTest(version=version),
+                    self.assertRaisesRegex(SpeechRobustnessAsrError, reason),
+                ):
+                    build_speech_robustness_asr_report(
+                        corpus,
+                        model,
+                        progress_path=progress,
+                        transcriber=lambda _payload: self.fail(
+                            "stale progress resumed"
+                        ),
+                    )
             with self.assertRaisesRegex(SpeechRobustnessAsrError, "output exists"):
                 write_speech_robustness_asr_report(report, output)
             with self.assertRaisesRegex(

@@ -57,7 +57,7 @@ def model_installation(root: PathInput, model: ManagedModelFiles) -> Path:
     return Path(root) / model.model_id / model.revision
 
 
-def _tree_sha256(path: Path) -> str:
+def model_tree_sha256(path: Path) -> str:
     digest = hashlib.sha256()
     for candidate in sorted(path.rglob("*"), key=lambda value: value.as_posix()):
         if candidate.is_file():
@@ -78,7 +78,7 @@ def _verify(model_directory: Path, model: ManagedModelFiles) -> VerificationResu
         if actual_files[filename] != expected:
             return f"model file changed: {filename}", None, actual_files
     actual_tree = (
-        _tree_sha256(model_directory) if model.tree_sha256 is not None else None
+        model_tree_sha256(model_directory) if model.tree_sha256 is not None else None
     )
     if model.tree_sha256 is not None and actual_tree != model.tree_sha256:
         return "model tree checksum changed", actual_tree, actual_files

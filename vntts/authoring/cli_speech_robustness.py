@@ -68,17 +68,17 @@ def configure_parsers(
     robustness_check.add_argument("directory", type=Path)
     robustness_asr = subparsers.add_parser(
         "speech-robustness-asr",
-        help="Compare a v2 robustness corpus with managed or explicit local ASR",
+        help="Compare a robustness corpus with local Parakeet v3",
     )
     robustness_asr.add_argument("corpus", type=Path)
     robustness_asr.add_argument(
         "model",
         nargs="?",
         type=Path,
-        help="Optional explicit local model; managed Whisper is used by default",
+        help="Local Parakeet v3 model directory. Defaults to the managed model.",
     )
     robustness_asr.add_argument("--output", type=Path, required=True)
-    robustness_asr.add_argument("--device", default="cpu")
+    robustness_asr.add_argument("--device", default="cpu", choices=("cpu",))
     robustness_asr.add_argument(
         "--offline",
         action="store_true",
@@ -91,17 +91,24 @@ def configure_parsers(
     )
     asr_model_install = subparsers.add_parser(
         "asr-model-install",
-        help="Atomically install and verify the pinned authoring Whisper model",
+        help="Atomically install and verify the pinned Parakeet v3 model",
     )
     asr_model_install.add_argument(
         "--source",
         type=Path,
         help="Import an existing snapshot instead of downloading it",
     )
-    subparsers.add_parser(
+    asr_model_status = subparsers.add_parser(
         "asr-model-status",
-        help="Inspect the pinned authoring Whisper model without downloading it",
+        help="Inspect the pinned Parakeet v3 model without downloading it",
     )
+    for command in (asr_model_install, asr_model_status):
+        command.add_argument(
+            "--model",
+            choices=("parakeet",),
+            default="parakeet",
+            help="Use the pinned Parakeet v3 model",
+        )
 
 
 def handle(arguments: argparse.Namespace) -> int:

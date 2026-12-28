@@ -739,7 +739,8 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
 
             renderer.inspect_state = render
             with patch(
-                "vntts.pregeneration.jobs.generation._load_whisper", return_value=verify
+                "vntts.pregeneration.jobs.generation._load_fish_asr",
+                return_value=verify,
             ):
                 result = worker.generate_and_recover(source, plan)
             self.assertEqual(result.generation.generated, len(items))
@@ -789,7 +790,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                     return_value=6,
                 ),
                 patch(
-                    "vntts.pregeneration.jobs.generation._load_whisper",
+                    "vntts.pregeneration.jobs.generation._load_fish_asr",
                     return_value=lambda _: "Line",
                 ),
             ):
@@ -849,7 +850,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 renderer.render_batch = Mock(side_effect=render_batch)
                 check = Mock(return_value="Exact text")
                 with patch(
-                    "vntts.pregeneration.jobs.generation._load_whisper",
+                    "vntts.pregeneration.jobs.generation._load_fish_asr",
                     return_value=check,
                 ):
                     result = worker.generate_and_recover(source, plan)
@@ -883,7 +884,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
             with (
                 patch("vntts.support.performance_log", log),
                 patch(
-                    "vntts.pregeneration.jobs.generation._load_whisper",
+                    "vntts.pregeneration.jobs.generation._load_fish_asr",
                     return_value=lambda _: items[1]["text"],
                 ),
             ):
@@ -951,7 +952,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                 return next(transcripts)
 
             with patch(
-                "vntts.pregeneration.jobs.generation._load_whisper", return_value=check
+                "vntts.pregeneration.jobs.generation._load_fish_asr", return_value=check
             ):
                 result = worker.generate_and_recover(source, plan)
 
@@ -995,7 +996,7 @@ class OfflineRecoveryWorkerTest(unittest.TestCase):
                     return_value=3,
                 ),
                 patch(
-                    "vntts.pregeneration.jobs.generation._load_whisper",
+                    "vntts.pregeneration.jobs.generation._load_fish_asr",
                     return_value=lambda _: "Exact text",
                 ),
             ):

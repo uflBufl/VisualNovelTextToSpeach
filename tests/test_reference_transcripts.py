@@ -9,9 +9,11 @@ from unittest.mock import Mock, patch
 from tests.pregeneration.job_fixtures import clean_wav_bytes
 from vntts.reference_transcripts import (
     ReferenceTranscriber,
+    _cache_path,
     choose_reference_text,
     resolve_candidate_transcript,
 )
+from vntts.speech.asr_model import PARAKEET_V3
 from vntts.speech.voice_candidate import VoiceCandidate
 from vntts.speech.worker.factories import RetainedWorkerRuntime
 from vntts.speech.worker.protocol import _registry_from_document, _serialize_registry
@@ -45,6 +47,15 @@ class ReferenceTranscriptTest(unittest.TestCase):
         )
         self.asr = Mock(spec=ReferenceTranscriber)
         self.asr.recognize.return_value = "Stop the train!"
+
+    def test_cache_identity_changes_with_model(self):
+        digest = hashlib.sha256(self.audio).hexdigest()
+        current = _cache_path(digest)
+        with patch(
+            "vntts.reference_transcripts.PARAKEET_V3",
+            replace(PARAKEET_V3, tree_sha256="f" * 64),
+        ):
+            self.assertNotEqual(_cache_path(digest), current)
 
     def test_subtitle_priority_and_truncated_dialogue(self):
         for subtitle, heard in (
@@ -193,21 +204,21 @@ class ReferenceTranscriptTest(unittest.TestCase):
             )
         with (
             patch("vntts.speech.asr_model.resolve_managed_asr_model"),
-            patch("vntts.speech.whisper.WhisperTranscriber") as whisper,
+            patch("vntts.speech.parakeet.ParakeetTranscriber") as parakeet,
         ):
-            whisper.return_value.return_value = "Stop the train!"
+            parakeet.return_value.return_value = "Stop the train!"
             live = registry_with_voice_library(
                 CharacterVoiceRegistry(), library, backend="fish-s2-pro"
             )
             _serialize_registry(live)
-            whisper.assert_not_called()
+            parakeet.assert_not_called()
             for role in ("Guest", "Host", "Guest"):
                 restored = _registry_from_document(_serialize_registry(live, (role,)))
                 self.assertEqual(
                     restored.resolve(role).reference_transcript, "Stop the train!"
                 )
-            whisper.assert_called_once()
-            self.assertEqual(whisper.return_value.call_count, 2)
+            parakeet.assert_called_once()
+            self.assertEqual(parakeet.return_value.call_count, 2)
 
     def test_worker_recognizes_the_selected_recording_even_with_a_shared_name(self):
         def pending(seconds):

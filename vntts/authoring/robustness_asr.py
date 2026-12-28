@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
-from typing import Literal, Protocol, TypeAlias, TypedDict, runtime_checkable
+from typing import Literal, Protocol, TypeAlias, TypedDict
 
 from durable_file import atomic_write_json
 
@@ -28,11 +28,12 @@ from vntts.authoring.robustness_corpus import (
 from vntts.json_types import decode_json, has_schema_version
 from vntts.json_types import is_json_object as _is_json_document
 from vntts.path_safety import no_replace_destination, read_regular_text
-from vntts.speech.whisper import AsrError as SpeechRobustnessAsrError
-from vntts.speech.whisper import WhisperTranscriber
+from vntts.speech.asr import AsrError as SpeechRobustnessAsrError
+from vntts.speech.parakeet import ParakeetTranscriber
 
 SPEECH_ROBUSTNESS_ASR_SCHEMA = "vntts.speech-robustness-asr-report"
 SPEECH_ROBUSTNESS_ASR_VERSION = 3
+_ASR_PROGRESS_VERSION = 4
 
 _DIGIT_WORDS = dict(
     zip(
@@ -87,11 +88,6 @@ class _RobustnessSample(TypedDict):
 
 class _Transcriber(Protocol):
     def __call__(self, payload: bytes) -> str: ...
-
-
-@runtime_checkable
-class _BatchTranscriber(Protocol):
-    def transcribe_many(self, payloads: Sequence[bytes]) -> Sequence[str]: ...
 
 
 _RateMetric: TypeAlias = Literal[
@@ -363,7 +359,7 @@ def _progress_document(
 ) -> JsonDocument:
     body: JsonDocument = {
         "schema": "vntts.speech-robustness-asr-progress",
-        "schema_version": SPEECH_ROBUSTNESS_ASR_VERSION,
+        "schema_version": _ASR_PROGRESS_VERSION,
         "corpus_id": corpus_id,
         "model_sha256": model_sha256,
         "device": device,
@@ -398,6 +394,10 @@ def _load_progress(
             "ASR progress predates numeric transcript normalization; "
             "rerun with a new progress file"
         )
+    if _is_json_document(document) and document.get("schema_version") == 3:
+        raise SpeechRobustnessAsrError(
+            "ASR progress predates Parakeet v3; rerun with a new progress file"
+        )
     expected = {
         "schema",
         "schema_version",
@@ -411,7 +411,7 @@ def _load_progress(
         not _is_json_document(document)
         or set(document) != expected
         or document.get("schema") != "vntts.speech-robustness-asr-progress"
-        or not has_schema_version(document, SPEECH_ROBUSTNESS_ASR_VERSION)
+        or not has_schema_version(document, _ASR_PROGRESS_VERSION)
         or document.get("corpus_id") != corpus_id
         or document.get("model_sha256") != model_sha256
         or document.get("device") != device
@@ -441,55 +441,37 @@ def _load_progress(
     return records
 
 
-def _transcribe_batch(
+def _transcribe_sample(
     corpus_directory: Path,
-    batch: Sequence[_RobustnessSample],
-    transcribe: _Transcriber | None,
-) -> list[_AsrRecord]:
-    payloads: list[bytes] = []
-    for sample in batch:
-        try:
-            audio = capture_authority_file(
-                corpus_directory / sample["audio"],
-                "robustness ASR audio",
-                root=corpus_directory,
-            )
-        except AuthoringAuthorityError as error:
-            raise SpeechRobustnessAsrError(str(error)) from error
-        if audio.sha256 != sample["audio_sha256"]:
-            raise SpeechRobustnessAsrError(
-                "Robustness ASR audio changed after corpus validation"
-            )
-        payloads.append(audio.payload)
-    if isinstance(transcribe, _BatchTranscriber):
-        observed_texts = transcribe.transcribe_many(payloads)
-    elif transcribe is not None:
-        observed_texts = [transcribe(payloads[0])]
-    else:
-        raise SpeechRobustnessAsrError("ASR transcriber is unavailable")
-    if (
-        not isinstance(observed_texts, Sequence)
-        or isinstance(observed_texts, (str, bytes))
-        or len(observed_texts) != len(batch)
-        or not all(isinstance(value, str) for value in observed_texts)
-    ):
-        raise SpeechRobustnessAsrError("ASR transcriber returned invalid batch text")
-    records: list[_AsrRecord] = []
-    for sample, observed in zip(batch, observed_texts, strict=True):
-        records.append(
-            {
-                "workspace_id": sample["workspace_id"],
-                "queue_id": sample["queue_id"],
-                "audio_sha256": sample["audio_sha256"],
-                "text_sha256": sample["text_sha256"],
-                "human_label": sample["human_label"],
-                "provider": str(sample["synthesis"].get("provider") or "unknown"),
-                "expected_text": sample["text"],
-                "observed_text": observed,
-                "comparison": compare_speech_transcript(sample["text"], observed),
-            }
+    sample: _RobustnessSample,
+    transcribe: _Transcriber,
+) -> _AsrRecord:
+    try:
+        audio = capture_authority_file(
+            corpus_directory / sample["audio"],
+            "robustness ASR audio",
+            root=corpus_directory,
         )
-    return records
+    except AuthoringAuthorityError as error:
+        raise SpeechRobustnessAsrError(str(error)) from error
+    if audio.sha256 != sample["audio_sha256"]:
+        raise SpeechRobustnessAsrError(
+            "Robustness ASR audio changed after corpus validation"
+        )
+    observed = transcribe(audio.payload)
+    if not isinstance(observed, str):
+        raise SpeechRobustnessAsrError("ASR transcriber returned invalid text")
+    return {
+        "workspace_id": sample["workspace_id"],
+        "queue_id": sample["queue_id"],
+        "audio_sha256": sample["audio_sha256"],
+        "text_sha256": sample["text_sha256"],
+        "human_label": sample["human_label"],
+        "provider": str(sample["synthesis"].get("provider") or "unknown"),
+        "expected_text": sample["text"],
+        "observed_text": observed,
+        "comparison": compare_speech_transcript(sample["text"], observed),
+    }
 
 
 @publication_errors(SpeechRobustnessAsrError)
@@ -501,7 +483,9 @@ def build_speech_robustness_asr_report(
     transcriber: _Transcriber | None = None,
     progress_path: str | Path | None = None,
 ) -> SpeechRobustnessAsrReport:
-    """Transcribe a v2 corpus and compare exact requested/observed words."""
+    """Compare a v2+ corpus's exact requested words with Parakeet transcripts."""
+    if device != "cpu":
+        raise SpeechRobustnessAsrError("Local Parakeet ASR requires the CPU device")
     try:
         corpus = load_speech_robustness_corpus(corpus_directory)
     except SpeechRobustnessCorpusError as error:
@@ -534,20 +518,19 @@ def build_speech_robustness_asr_report(
         samples=samples,
     )
     remaining = samples[len(records) :]
-    transcribe = transcriber
-    if remaining and transcribe is None:
-        transcribe = WhisperTranscriber(model, device=device)
-    batch_size = 8 if isinstance(transcribe, _BatchTranscriber) else 1
-    for offset in range(0, len(remaining), batch_size):
-        batch = remaining[offset : offset + batch_size]
-        records.extend(_transcribe_batch(corpus.directory, batch, transcribe))
-        if progress is not None:
-            progress.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_json(
-                progress,
-                _progress_document(corpus.corpus_id, model_sha256, device, records),
-                sort_keys=True,
-            )
+    if remaining:
+        transcribe = (
+            transcriber if transcriber is not None else ParakeetTranscriber(model)
+        )
+        for sample in remaining:
+            records.append(_transcribe_sample(corpus.directory, sample, transcribe))
+            if progress is not None:
+                progress.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(
+                    progress,
+                    _progress_document(corpus.corpus_id, model_sha256, device, records),
+                    sort_keys=True,
+                )
     try:
         if sha256_control_path(model) != model_sha256:
             raise SpeechRobustnessAsrError("ASR model changed during evaluation")
@@ -566,10 +549,11 @@ def build_speech_robustness_asr_report(
         "corpus_id": corpus.corpus_id,
         "corpus_schema_version": corpus_schema_version,
         "asr": {
+            "kind": "parakeet",
             "model_directory": model.name,
             "model_sha256": model_sha256,
             "device": device,
-            "decoding": "deterministic_greedy_default",
+            "decoding": "tdt_greedy",
         },
         "policy": {"diagnostic_only": True, "automatic_rejection": False},
         "records": records,

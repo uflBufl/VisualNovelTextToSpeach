@@ -722,7 +722,8 @@ class ApplicationBundleTest(unittest.TestCase):
             self.assertTrue(
                 any(check["name"] == "Tesseract OCR" for check in report["checks"])
             )
-            importer.assert_any_call("r1999extractor.whisper_beam_cache")
+            importer.assert_any_call("onnx_asr")
+            importer.assert_any_call("vntts.games.reverse1999.source_transcription")
 
     def test_ocr_report_fails_when_only_dialogue_is_recognized(self):
         with TemporaryDirectory() as directory:
@@ -757,7 +758,7 @@ class ApplicationBundleTest(unittest.TestCase):
         )
 
     def test_package_self_test_reports_source_asr_import_failure(self):
-        module_name = "r1999extractor.whisper_beam_cache"
+        module_name = "vntts.games.reverse1999.source_transcription"
 
         def importer(name):
             if name == module_name:

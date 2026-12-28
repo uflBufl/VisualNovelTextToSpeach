@@ -52,8 +52,8 @@ class StoriesComparisonTest(unittest.TestCase):
         )
         self.enterContext(patch.object(profile, "ROOT", self.root))
         self.enterContext(patch.object(runner, "create_backend", side_effect=_backend))
-        self.whisper = self.enterContext(
-            patch.object(runner, "_load_whisper", return_value=lambda wav: "Sample")
+        self.transcribe = self.enterContext(
+            patch.object(runner, "_load_fish_asr", return_value=lambda wav: "Sample")
         )
         _write_saved_job(self.jobs, "a" * 24, modified=1_700_000_000, ordinary_count=11)
 
@@ -161,9 +161,9 @@ class StoriesComparisonTest(unittest.TestCase):
                 template.queue_items - 2,
             )
 
-    def test_missing_whisper_stops_before_timed_generation(self):
-        self.whisper.side_effect = ManagedAsrModelError("unavailable")
-        with self.assertRaisesRegex(RuntimeError, "Whisper"):
+    def test_missing_parakeet_stops_before_timed_generation(self):
+        self.transcribe.side_effect = ManagedAsrModelError("unavailable")
+        with self.assertRaisesRegex(RuntimeError, "Parakeet"):
             runner.compare(self.work, self.result, self.partial)
         self.assertFalse(self.result.exists())
         self.assertFalse((self.work / "run-2").exists())

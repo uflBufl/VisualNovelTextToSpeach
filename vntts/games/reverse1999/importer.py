@@ -1310,7 +1310,7 @@ class Reverse1999GameImporter:
             "OMP_NUM_THREADS" not in environment
             and "MKL_NUM_THREADS" not in environment
         ):
-            # Short Whisper cues slow down with oversized CPU thread pools.
+            # Short ASR cues slow down with oversized CPU thread pools.
             threads = str(min(4, os.cpu_count() or 1))
             environment["OMP_NUM_THREADS"] = threads
             environment["MKL_NUM_THREADS"] = threads
@@ -1335,7 +1335,7 @@ class Reverse1999GameImporter:
                 raise GameContentImportError(
                     f"Could not classify original game speech: {error}"
                 ) from error
-            self._record("source-audio-whisper", outcome=state, elapsed_ms=load_ms)
+            self._record("source-audio-parakeet", outcome=state, elapsed_ms=load_ms)
 
     def _run_source_audio_publisher(
         self,
@@ -1424,7 +1424,7 @@ class Reverse1999GameImporter:
             / "reverse1999"
             / "source-audio-semantics"
             / job.job_id
-            / "asr16k-bounded-v1"
+            / "parakeet-v3-16k-bounded-v1"
             / str(SOURCE_AUDIO_COMPLETENESS_POLICY)
         )
 
@@ -1477,7 +1477,7 @@ class Reverse1999GameImporter:
             )
             and (
                 record.document.get("source_audio_completeness_reason")
-                != "asr-transcript-mismatch"
+                not in ("asr-transcript-mismatch", "asr-no-transcript")
                 or record.document.get("source_audio_semantic_evidence_entry_id")
             )
             for record in selected_source_records

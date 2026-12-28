@@ -734,7 +734,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
                         "improve voice cloning", panel.candidate_text.body.text()
                     )
                     self.assertIn("on this device", panel.candidate_text.body.text())
-                    self.assertNotIn("Whisper", panel.candidate_text.body.text())
+                    self.assertNotIn("Parakeet", panel.candidate_text.body.text())
                     panel.add_reference_transcript.click()
                     self.assertFalse(panel.reference_transcript.isHidden())
                     self.assertEqual(panel.reference_transcript.toPlainText(), "")
@@ -782,11 +782,11 @@ class VoiceAuditionPanelTest(unittest.TestCase):
         with (
             TemporaryDirectory() as directory,
             patch("vntts.speech.asr_model.resolve_managed_asr_model") as resolve,
-            patch("vntts.speech.whisper.WhisperTranscriber") as whisper,
+            patch("vntts.speech.parakeet.ParakeetTranscriber") as parakeet,
         ):
             defer = Mock(side_effect=lambda plan, group, *_args, **_kw: (plan, group))
             panel, pool, service = self._draft_panel(Path(directory), deferred=defer)
-            whisper.return_value.return_value = "Draft text."
+            parakeet.return_value.return_value = "Draft text."
             panel.add_reference_transcript.click()
             service.reference_audio.assert_not_called()
             resolve.assert_not_called()
@@ -798,7 +798,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             )
             self.finish_task(pool.tasks.pop(0))
             self.assertFalse(defer.call_args.kwargs["for_cloning"])
-            whisper.return_value.assert_called_once_with(
+            parakeet.return_value.assert_called_once_with(
                 service.reference_audio.return_value.payload
             )
             self.assertEqual(panel.reference_transcript.toPlainText(), "Draft text.")
@@ -816,7 +816,7 @@ class VoiceAuditionPanelTest(unittest.TestCase):
             select_reference(panel, 1)
             panel.add_reference_transcript.click()
             self.finish_task(pool.tasks.pop(0))
-            whisper.assert_called_once_with(resolve.return_value)
+            parakeet.assert_called_once_with(resolve.return_value)
             select_reference(panel, 0)
             self.assertEqual(panel.reference_transcript.toPlainText(), "Correct words.")
             self.assertEqual(panel.reference_transcript_label.text(), "Transcription")

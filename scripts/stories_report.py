@@ -103,7 +103,7 @@ def check_trial(row: Metrics, case: int, mode: int, size: int) -> None:
         )
     if case == PROBE and row["verified"] != count:
         raise RuntimeError(
-            "Whisper did not verify both pilot WAVs. Check the installed English model."
+            "Parakeet did not verify both pilot WAVs. Check the installed ASR model."
         )
     # A rejected seed can be rendered before reusing the accepted seed's WAV.
     # Only successful takes populate the shared store.
@@ -181,7 +181,7 @@ def summarize(trials: list[Metrics]) -> str:
     messages = []
     reasons = []
     if any(row["verified"] != row["lines"] for row in trials):
-        reasons.append("incomplete Whisper checks")
+        reasons.append("incomplete Parakeet checks")
     if any(row["settings_diffs"] for row in trials):
         reasons.append("different synthesis settings")
     if any(

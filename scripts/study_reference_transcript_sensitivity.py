@@ -4,12 +4,12 @@ Run ``python -m scripts.study_reference_transcript_sensitivity MANIFEST REPORT
 TRANSCRIPTS``. REPORT is the original study/selection report, containing every
 ``originals_by_typicality`` row. Historical rows without text use the verified
 catalog transcript; supplied text must match it. TRANSCRIPTS contains ``{"transcripts":
-[{"sha256": "...", "text": "Whisper transcript"}]}``; extra provenance is retained.
+[{"sha256": "...", "text": "ASR transcript"}]}``; extra provenance is retained.
 Use ``--candidates-only`` without TRANSCRIPTS to list all acoustically qualified
 sources, including those excluded by catalog punctuation. No models are loaded
 except the existing optional delivery-feature runtime.
 Use ``--transcribe-sources`` without TRANSCRIPTS to produce the cache with the
-pinned, already installed managed Whisper model; ``--asr-model-root`` overrides
+pinned, already installed managed Parakeet model; ``--asr-model-root`` overrides
 its managed installation root. Source channels are averaged into PCM16 WAV.
 
 The sensitivity arm uses ASR punctuation and vetoes lexical discrepancies with
@@ -236,13 +236,13 @@ def transcribe_sources(
     """Acquire checksum-bound source transcripts without downloading a model."""
     import soundfile as sf
 
-    from vntts.speech.asr_model import WHISPER_TINY_EN, resolve_managed_asr_model
+    from vntts.speech.asr_model import PARAKEET_V3, resolve_managed_asr_model
 
     sources = acoustic_candidates(manifest, report, feature_extractor=feature_extractor)
     if sources["acoustic_candidates"] and transcriber is None:
-        from vntts.preview_content_advisor import _whisper_transcriber
+        from vntts.preview_content_advisor import _parakeet_transcriber
 
-        transcriber = _whisper_transcriber(
+        transcriber = _parakeet_transcriber(
             resolve_managed_asr_model(root=asr_model_root)
         )
     transcripts = []
@@ -271,10 +271,10 @@ def transcribe_sources(
         "character": report["character"],
         "manifest_sha256": report["manifest_sha256"],
         "analyzer": {
-            "model_id": WHISPER_TINY_EN.model_id,
-            "repository": WHISPER_TINY_EN.repository,
-            "revision": WHISPER_TINY_EN.revision,
-            "tree_sha256": WHISPER_TINY_EN.tree_sha256,
+            "model_id": PARAKEET_V3.model_id,
+            "repository": PARAKEET_V3.repository,
+            "revision": PARAKEET_V3.revision,
+            "tree_sha256": PARAKEET_V3.tree_sha256,
         },
         "input_conversion": "arithmetic channel mean; PCM16 WAV at source sample rate",
         "transcripts": transcripts,
