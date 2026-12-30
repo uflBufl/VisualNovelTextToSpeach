@@ -18,10 +18,10 @@
   Faerie Trove II (`4062008`, turns 1-3), verify Bozzetto, one narrator turn
   and Coppélia. Alternatively, check Bozzetto, the narrator and Angelica in
   The Faerie Trove I (`4062002`, turns 4-6). Leave choices to the player.
-- [ ] Automate WGC regression tests with a synthetic window. Compare static
-  and changing frames at 0 and 250 ms intervals and verify recovery after
-  resize and simulated scale changes. Use saved recordings to check frame
-  pacing, dropped frames and audio sync.
+- [ ] Run `check.cmd wgc` on an interactive Windows desktop with audio output.
+  Verify static and changing frames at 0 and 250 ms, resize and scale recovery,
+  then recheck pacing, dropped frames and A/V sync on the saved recording with
+  `uv run python -m scripts.windows_capture_check --replay DIR`.
 
 ## Investigate on recurrence
 

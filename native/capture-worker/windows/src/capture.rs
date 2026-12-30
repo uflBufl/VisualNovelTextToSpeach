@@ -412,6 +412,17 @@ impl Layout {
             client,
         }
     }
+
+    fn validate_cached(&self, frame: &mut Frame) -> Result<(), Failure> {
+        if self.key != frame.layout {
+            return Err(Failure::new(
+                "layout_changed",
+                "Cached frame no longer matches target layout",
+            ));
+        }
+        frame.metadata["desktop_bounds"] = json!(self.surface);
+        Ok(())
+    }
 }
 
 struct Candidate {
@@ -1146,15 +1157,7 @@ unsafe fn validate_cached(
     if let Some(handle) = process {
         let _ = CloseHandle(handle);
     }
-    let current = result?;
-    if current.key != frame.layout {
-        return Err(Failure::new(
-            "layout_changed",
-            "Cached frame no longer matches target layout",
-        ));
-    }
-    frame.metadata["desktop_bounds"] = json!(current.surface);
-    Ok(())
+    result?.validate_cached(frame)
 }
 
 #[cfg(test)]
@@ -1383,43 +1386,46 @@ mod tests {
     }
 
     #[test]
-    fn layout_transition_waits_for_a_new_frame_without_ending_the_source() {
-        let source = stopped_source();
-        let shared = source.shared.clone();
-        shared.0.lock().unwrap().latest = Some(Frame {
-            metadata: json!({"layout_epoch": 1}),
-            pixels: Arc::new(vec![1]),
-            layout: LayoutKey::default(),
-        });
-        let producer = thread::spawn(move || {
-            // Publication must follow invalidation, including when it races the waiter.
-            loop {
-                let mut state = shared.0.lock().unwrap();
-                if state.latest.is_none() {
-                    state.latest = Some(Frame {
-                        metadata: json!({"layout_epoch": 2}),
-                        pixels: Arc::new(vec![2]),
-                        layout: LayoutKey::default(),
-                    });
-                    shared.1.notify_all();
-                    break;
-                }
-                drop(state);
-                thread::sleep(Duration::from_millis(1));
-            }
-        });
-        let frame = source
-            .wait_frame(Duration::from_secs(2), |frame| {
-                if frame.metadata["layout_epoch"] == 1 {
-                    Err(Failure::new("layout_changed", "window resized"))
-                } else {
-                    Ok(())
-                }
-            })
-            .unwrap();
-        producer.join().unwrap();
-        assert_eq!(frame.metadata["layout_epoch"], 2);
-        assert_eq!(*frame.pixels, vec![2]);
+    fn resize_and_dpi_only_changes_wait_for_pixels_from_the_new_layout() {
+        let geometry = ([20, 10, 640, 480], [24, 30, 632, 456]);
+        let original = Layout::new(geometry, 1, 96);
+        for current in [
+            Layout::new(([20, 10, 800, 600], [24, 30, 792, 576]), 1, 96),
+            // Same physical client and surface, different scale on this monitor.
+            Layout::new(geometry, 1, 144),
+        ] {
+            let source = stopped_source();
+            let shared = source.shared.clone();
+            shared.0.lock().unwrap().latest = Some(Frame {
+                metadata: json!({"layout_epoch": 1}),
+                pixels: Arc::new(vec![1]),
+                layout: original.key,
+            });
+            let layout = current.key;
+            let producer = thread::spawn(move || {
+                let state = shared.0.lock().unwrap();
+                let mut state = shared
+                    .1
+                    .wait_timeout_while(state, Duration::from_secs(2), |s| s.latest.is_some())
+                    .unwrap()
+                    .0;
+                assert!(state.latest.is_none());
+                state.latest = Some(Frame {
+                    metadata: json!({"layout_epoch": 2}),
+                    pixels: Arc::new(vec![2]),
+                    layout,
+                });
+                shared.1.notify_all();
+            });
+            let frame = source.wait_frame(Duration::from_secs(2), |frame| {
+                current.validate_cached(frame)
+            });
+            producer.join().unwrap();
+            let frame = frame.unwrap();
+            assert_eq!(frame.metadata["layout_epoch"], 2);
+            assert_eq!(frame.metadata["desktop_bounds"], json!(current.surface));
+            assert_eq!(*frame.pixels, vec![2]);
+        }
     }
     #[test]
     fn layout_wait_remains_bounded_and_identity_errors_remain_terminal() {

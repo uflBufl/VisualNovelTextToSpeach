@@ -129,7 +129,7 @@ class WindowsRecoveryCheckTest(unittest.TestCase):
             encoding="utf-8",
         )
         self.decode = self.enterContext(
-            patch.object(check, "_decode", return_value=(23, 22 / 30))
+            patch.object(check, "decode_video", return_value=(23, 22 / 30))
         )
 
     def write(self, name, data):

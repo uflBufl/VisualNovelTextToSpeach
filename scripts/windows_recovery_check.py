@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
+from scripts.wgc.video import decode_video, verify_span
 from vntts.audio.lifecycle import audio_lifecycle_context, record_audio_lifecycle
 from vntts.audio.output import match_output_sample_rate
 from vntts.audio.rust.output import RustAudioModule
@@ -138,35 +139,14 @@ def _play(
         log.record("playback-completion", 1, time.monotonic(), playback_id=key)
 
 
-def _decode(path: Path) -> tuple[int, float]:
-    import cv2
-
-    video = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG)
-    try:
-        expected = video.get(cv2.CAP_PROP_FRAME_COUNT)
-        count = 0
-        last_pts = 0.0
-        while video.read()[0]:
-            count += 1
-            last_pts = video.get(cv2.CAP_PROP_POS_MSEC) / 1000
-        if not count or count != expected:
-            raise RuntimeError(f"MP4 decoded {count} of {expected:g} encoded frames")
-        return count, last_pts
-    finally:
-        video.release()
-
-
 def _verify_video(directory: Path, report: dict[str, Any]) -> None:
-    # Media Foundation converts variable-rate WGC samples to 30 fps. Compare
-    # the last decoded presentation time, not the two streams' frame counts.
     with (directory / "game.jsonl").open(encoding="utf-8") as journal:
         pts = [
             event["pts_s"] for event in map(json.loads, journal) if event.get("written")
         ]
-    count, end = _decode(directory / "game.mp4")
+    count, end = decode_video(directory / "game.mp4")
     report.update(decoded_frames=count, last_video_pts_s=end, captured_frames=len(pts))
-    if len(pts) < 2 or abs(pts[-1] - pts[0] - end) > 1 / 30:
-        raise RuntimeError("The saved MP4 did not cover the recorded window timeline")
+    verify_span(pts, end)
 
 
 def _metadata(path: Path) -> dict[str, Any]:

@@ -71,7 +71,7 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def _request_times(samples: list[float]) -> dict[str, int | float]:
+def request_times(samples: list[float]) -> dict[str, int | float]:
     """Nearest-rank percentiles of capture calls on the Python monotonic clock."""
     if not samples:
         return {"count": 0}
@@ -141,8 +141,8 @@ def capture_report(options: argparse.Namespace) -> dict[str, Any]:
         report["timing"] = {
             "interval_ms": options.interval_ms,
             "first_frame_ms": first_frame_ms,
-            "advanced_sequence": _request_times(advanced),
-            "repeated_sequence": _request_times(repeated),
+            "advanced_sequence": request_times(advanced),
+            "repeated_sequence": request_times(repeated),
         }
         with (options.output / "report.json").open("x", encoding="utf-8") as stream:
             json.dump(report, stream, indent=2, allow_nan=False)
