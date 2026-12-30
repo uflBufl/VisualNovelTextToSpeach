@@ -14,12 +14,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from time import monotonic
+from typing import TYPE_CHECKING
 
 from PIL import Image
 
+from vntts.bounded_cache import BoundedCache
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
+
+if TYPE_CHECKING:
+    from vntts.ocr.detection import ScreenTextDetector
 
 type _DetectionKey = tuple[
     tuple[int, int],
@@ -33,6 +38,7 @@ type _DetectionKey = tuple[
 
 _MAX_PIXELS = 32 * 1024 * 1024
 _MAX_RESULT_BYTES = 16 * 1024 * 1024
+_RECENT_DETECTIONS = 8
 
 
 def _validate_image_size(width: int, height: int) -> None:
@@ -44,6 +50,57 @@ def _validate_image_size(width: int, height: int) -> None:
         or width * height > _MAX_PIXELS
     ):
         raise ValueError("Screen text image exceeds worker limit")
+
+
+def _read_request_image(path: Path, width: int, height: int) -> Image.Image:
+    _validate_image_size(width, height)
+    with path.open("rb") as source:
+        pixels = source.read(width * height * 3 + 1)
+    if len(pixels) != width * height * 3:
+        raise ValueError("Invalid screen text image payload")
+    return Image.frombytes("RGB", (width, height), pixels)
+
+
+def _process_request(root: Path, detector: ScreenTextDetector) -> None:
+    try:
+        request = json.loads((root / "request.json").read_text())
+        region = request["allowed_region"]
+        if region is not None:
+            region = DialogRegion.from_mapping(region)
+        covered_region = request.get("covered_region")
+        if covered_region is not None:
+            covered_region = DialogRegion.from_mapping(covered_region)
+        dialogue_region = request.get("dialogue_region")
+        if dialogue_region is not None:
+            dialogue_region = DialogRegion.from_mapping(dialogue_region)
+        detection = detector.detect(
+            _read_request_image(root / "image.raw", *request["size"]),
+            allowed_region=region,
+            covered_region=covered_region,
+            dialogue_region=dialogue_region,
+            detect_anecdotes=request["detect_anecdotes"],
+            detailed=request["detailed"],
+        )
+        result: dict[str, object] = {
+            "ok": True,
+            "dialogue_text_present": detection.dialogue_text_present,
+            "anecdote": detection.anecdote,
+            "anecdote_covered": detection.anecdote_covered,
+            "lines": [
+                {
+                    "box": line.box.to_json(),
+                    "text": line.text,
+                    "confidence": line.confidence,
+                }
+                for line in detection.lines
+            ],
+        }
+    except Exception as error:
+        result = {"ok": False, "error": str(error)}
+    payload = json.dumps(result, allow_nan=False).encode("utf-8")
+    if len(payload) > _MAX_RESULT_BYTES:
+        payload = b'{"ok":false,"error":"Screen text result exceeds worker limit"}'
+    (root / "result.json").write_bytes(payload)
 
 
 def _worker_main(
@@ -59,53 +116,7 @@ def _worker_main(
         detector._load_models()
         connection.send_bytes(b"ready")
         while connection.recv_bytes(16) == b"run":
-            try:
-                request = json.loads((root / "request.json").read_text())
-                region = request["allowed_region"]
-                if region is not None:
-                    region = DialogRegion.from_mapping(region)
-                covered_region = request.get("covered_region")
-                if covered_region is not None:
-                    covered_region = DialogRegion.from_mapping(covered_region)
-                dialogue_region = request.get("dialogue_region")
-                if dialogue_region is not None:
-                    dialogue_region = DialogRegion.from_mapping(dialogue_region)
-                width, height = request["size"]
-                _validate_image_size(width, height)
-                with (root / "image.raw").open("rb") as source:
-                    pixels = source.read(width * height * 3 + 1)
-                if len(pixels) != width * height * 3:
-                    raise ValueError("Invalid screen text image payload")
-                detection = detector.detect(
-                    Image.frombytes("RGB", (width, height), pixels),
-                    allowed_region=region,
-                    covered_region=covered_region,
-                    dialogue_region=dialogue_region,
-                    detect_anecdotes=request["detect_anecdotes"],
-                    detailed=request["detailed"],
-                )
-                result: dict[str, object] = {
-                    "ok": True,
-                    "dialogue_text_present": detection.dialogue_text_present,
-                    "anecdote": detection.anecdote,
-                    "anecdote_covered": detection.anecdote_covered,
-                    "lines": [
-                        {
-                            "box": line.box.to_json(),
-                            "text": line.text,
-                            "confidence": line.confidence,
-                        }
-                        for line in detection.lines
-                    ],
-                }
-            except Exception as error:
-                result = {"ok": False, "error": str(error)}
-            payload = json.dumps(result, allow_nan=False).encode("utf-8")
-            if len(payload) > _MAX_RESULT_BYTES:
-                payload = (
-                    b'{"ok":false,"error":"Screen text result exceeds worker limit"}'
-                )
-            (root / "result.json").write_bytes(payload)
+            _process_request(root, detector)
             connection.send_bytes(b"done")
     except EOFError, BrokenPipeError, OSError:
         pass
@@ -179,7 +190,7 @@ class TextDetectionWorker:
         self._process: BaseProcess | None = None
         self._connection: Connection | None = None
         self._directory: TemporaryDirectory[str] | None = None
-        self._last_detection: dict[bool, tuple[_DetectionKey, ScreenTextDetection]] = {}
+        self._detections: BoundedCache[_DetectionKey, ScreenTextDetection] | None = None
 
     @property
     def pid(self) -> int | None:
@@ -191,7 +202,7 @@ class TextDetectionWorker:
             self._cancel = Event()
 
     def _discard(self) -> None:
-        self._last_detection.clear()
+        self._detections = None
         process, connection, directory = (
             self._process,
             self._connection,
@@ -229,8 +240,13 @@ class TextDetectionWorker:
         finally:
             self._lock.release()
 
+    def _require_running(self) -> None:
+        assert self._process is not None
+        if not self._process.is_alive():
+            raise RuntimeError(f"Screen text worker exited ({self._process.exitcode})")
+
     def _wait(self, token: bytes, check: Callable[[], float]) -> None:
-        assert self._connection is not None and self._process is not None
+        assert self._connection is not None
         while True:
             remaining = check()
             if self._connection.poll(min(0.025, remaining)):
@@ -239,10 +255,7 @@ class TextDetectionWorker:
                 if response != token:
                     raise RuntimeError("Invalid screen text worker response")
                 return
-            if not self._process.is_alive():
-                raise RuntimeError(
-                    f"Screen text worker exited ({self._process.exitcode})"
-                )
+            self._require_running()
 
     def _ensure_worker(self, cancelled: Callable[[], None]) -> None:
         if (
@@ -283,6 +296,9 @@ class TextDetectionWorker:
             finally:
                 child.close()
             self._wait(b"ready", check_startup)
+            # A blinking cursor cycles through several window images. Retain
+            # only digests and read-only results for this worker's lifetime.
+            self._detections = BoundedCache(_RECENT_DETECTIONS)
         finally:
             self._startup_deadline = 0.0
 
@@ -304,7 +320,7 @@ class TextDetectionWorker:
     ) -> ScreenTextDetection:
         _validate_image_size(*image.size)
         with self._ready_worker(cancel_event) as check:
-            pixels = image.convert("RGB").tobytes()
+            pixels = (image if image.mode == "RGB" else image.convert("RGB")).tobytes()
             key = (
                 image.size,
                 allowed_region,
@@ -315,9 +331,18 @@ class TextDetectionWorker:
                 sha256(pixels).digest(),
             )
             check()
-            detection = self._request_detection(pixels, key, check)
+            assert self._detections is not None
+            detection = self._detections.get(key)
+            if detection is None:
+                result_path = self._send_request(pixels, key, check)
+                del pixels
+                self._wait(b"done", check)
+                detection = _read_detection_result(result_path, check)
+                self._detections.put(key, detection)
+            else:
+                # The child may have exited while we were packing the pixels.
+                self._require_running()
             check()
-            self._last_detection[detailed] = key, detection
             return detection
 
     @contextmanager
@@ -367,9 +392,9 @@ class TextDetectionWorker:
             if acquired:
                 self._lock.release()
 
-    def _request_detection(
+    def _send_request(
         self, pixels: bytes, key: _DetectionKey, check: Callable[[], float]
-    ) -> ScreenTextDetection:
+    ) -> Path:
         (
             size,
             allowed_region,
@@ -379,10 +404,6 @@ class TextDetectionWorker:
             detailed,
             _digest,
         ) = key
-        # A detail request must not evict the standard evidence for the same frame.
-        cached = self._last_detection.get(detailed)
-        if cached is not None and cached[0] == key:
-            return cached[1]
         assert self._directory is not None and self._connection is not None
         root = Path(self._directory.name)
         (root / "image.raw").write_bytes(pixels)
@@ -408,5 +429,4 @@ class TextDetectionWorker:
         )
         check()
         self._connection.send_bytes(b"run")
-        self._wait(b"done", check)
-        return _read_detection_result(root / "result.json", check)
+        return root / "result.json"

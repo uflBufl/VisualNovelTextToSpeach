@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from tests.ocr.native_fixtures import requires_native_tesseract
@@ -14,6 +15,7 @@ from vntts.dialog_capture import (
     recognize_live_frame,
 )
 from vntts.ocr.corrections import OCRCorrectionDictionary
+from vntts.ocr.foreground import extract_period_runs
 from vntts.ocr.layout import speaker_glyphs_visible
 from vntts.ocr.pipeline import recognize_dialog_image_result
 from vntts.ocr.regions import (
@@ -317,6 +319,85 @@ class SplitOCRTest(unittest.TestCase):
             )
         uncertain.assert_not_called()
         self.assertEqual(snapshots[0].confidence, 95.3)
+
+    @requires_native_tesseract
+    def test_text_over_artwork_keeps_its_pause_and_visible_speaker(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
+        regions = OCRRegions(
+            DialogRegion(0.04, 0, 0.4, 0.29), DialogRegion(0.04, 0.4, 0.96, 0.6)
+        )
+        text = '"............Listen.'
+        for speaker, colors in (
+            ("Narrator", None),
+            ("Avery", (42, 240)),
+            ("X", (250, 42)),
+        ):
+            image = Image.new("L", (1100, 220), 42)
+            draw = ImageDraw.Draw(image)
+            # A bright shape and its seams cross the empty name rectangle.
+            draw.polygon(((35, 0), (200, 0), (170, 63), (20, 63)), fill=222)
+            draw.line(((110, 0), (85, 55), (55, 44)), fill=50, width=12)
+            draw.line((43, 76, 1080, 76), fill=100)
+            draw.polygon(((350, 80), (400, 80), (700, 219), (300, 219)), fill=63)
+            draw.text((900, 100), "art", font_size=44, fill=105)
+            draw.text((62, 102), text, font_size=41, fill=250)
+            if colors is not None:
+                ink, nameplate = colors
+                draw.rectangle((43, 0, 410, 62), fill=nameplate)
+                draw.text((60, 1), speaker, font_size=43, fill=ink)
+            for inverted in (False, True):
+                with self.subTest(speaker=speaker, inverted=inverted):
+                    source = ImageOps.invert(image) if inverted else image
+                    result = worker.recognize(source, ocr_regions=regions)
+                    self.assertEqual((result.character, result.text), (speaker, text))
+                    self.assertTrue(result.is_confident())
+
+    def test_three_dots_are_separated_only_before_a_close_letter(self):
+        dots = np.zeros((22, 56), dtype=bool)
+        for x in (10, 16, 22):
+            dots[14:17, x : x + 3] = True
+        for stem in (None, 4, 28, 43):
+            with self.subTest(stem=stem):
+                letters = np.zeros_like(dots)
+                if stem is not None:
+                    letters[3:17, stem : stem + 2] = True
+                ink = letters | dots
+                runs = extract_period_runs(ink)
+                if stem == 28:
+                    self.assertEqual([run.count for run in runs], [3])
+                    np.testing.assert_array_equal(ink, letters)
+                else:
+                    self.assertFalse(runs)
+                    np.testing.assert_array_equal(ink, letters | dots)
+
+    @requires_native_tesseract
+    def test_artwork_does_not_replace_a_visible_pause_or_join_repeated_letters(self):
+        worker = PersistentOCR()
+        self.addCleanup(worker.close)
+        regions = OCRRegions(
+            DialogRegion(0.04, 0, 0.4, 0.29), DialogRegion(0.04, 0.4, 0.96, 0.6)
+        )
+        for text in (
+            "...",
+            "............",
+            "...Try again.",
+            "...Try again. Tomorrow will be brighter.",
+            "Please...Try again.",
+            "Wait... Now!",
+            "Wait........ Then look.",
+            "Repeated iii letters.",
+        ):
+            image = Image.new("L", (1100, 220), 42)
+            draw = ImageDraw.Draw(image)
+            draw.polygon(((350, 80), (400, 80), (700, 219), (300, 219)), fill=63)
+            draw.text((900, 100), "art", font_size=44, fill=105)
+            draw.text((62, 102), text, font_size=41, fill=250)
+            for inverted in (False, True):
+                with self.subTest(text=text, inverted=inverted):
+                    source = ImageOps.invert(image) if inverted else image
+                    result = worker.recognize(source, ocr_regions=regions)
+                    self.assertEqual(result.text, text)
 
     def test_visible_unknown_low_confidence_name_is_not_treated_as_narration(self):
         for name in ("Unlisted NPC", "lowercase", "X", "I", "???", "6", "37"):

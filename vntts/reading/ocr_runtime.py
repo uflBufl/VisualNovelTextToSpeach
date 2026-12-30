@@ -26,14 +26,52 @@ from vntts.ocr.worker import (
     probe_native_ocr,
 )
 from vntts.profiles import resolve_story_region
+from vntts.reading.screen_page import recover_wrap
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from PIL import Image
 
     from vntts.controller import AppController, _Executor, _ExecutorFuture
     from vntts.dialog_capture import CapturedDialogFrame
     from vntts.ocr.regions import DialogRegion
     from vntts.settings import AppSettings
+
+
+def local_sparse_model(language: str) -> Path | None:
+    """Short-line rescue is optional and uses only verified local files."""
+    if language.casefold() in {"eng", "en"}:
+        try:
+            return cached_sparse_ocr_model()
+        except OSError, ModelIntegrityError:
+            pass
+    return None
+
+
+def detect_page_lines(
+    worker: TextDetectionWorker,
+    image: Image.Image,
+    region: DialogRegion,
+    minimum: float,
+    stop: CancellationSignal | None = None,
+) -> ScreenTextDetection:
+    """Use the same full-window evidence for live pages, preview and replay."""
+
+    def detect(area: DialogRegion, *, detailed: bool = False) -> ScreenTextDetection:
+        return worker.detect(
+            image,
+            allowed_region=area,
+            covered_region=None,
+            dialogue_region=None,
+            detect_anecdotes=False,
+            cancel_event=stop,
+            detailed=detailed,
+        )
+
+    if max(image.size) <= SCENE_DETECTION_MAX_SIDE:
+        return detect(region)
+    return recover_wrap(detect(region, detailed=True), image, region, minimum, detect)
 
 
 class ReadingOCR:
@@ -101,12 +139,7 @@ class ReadingOCR:
             self._configure_native(settings, self._app.shutdown_requested)
 
     def _configure_native(self, settings: AppSettings, stop: Event) -> None:
-        model = None
-        if settings.ocr_language.casefold() in {"eng", "en"}:
-            try:
-                model = cached_sparse_ocr_model()
-            except OSError, ModelIntegrityError:
-                pass  # Short-line rescue is optional.
+        model = local_sparse_model(settings.ocr_language)
         if self._cancelled(stop):
             return
         configure_sparse_ocr(model)
@@ -225,6 +258,7 @@ class ReadingOCR:
         preview: bool,
         require_model: bool,
         detailed: bool = False,
+        page_minimum: float | None = None,
     ) -> ScreenTextDetection | None:
         image = frame.canonical_image
         assert image is not None
@@ -239,16 +273,20 @@ class ReadingOCR:
         if worker is None:
             return None
         try:
-            detection = worker.detect(
-                image,
-                allowed_region=region,
-                covered_region=None if include_dialogue else frame.capture_region,
-                dialogue_region=None
-                if include_dialogue
-                else frame.dialogue_text_region,
-                detect_anecdotes=detect_anecdotes,
-                cancel_event=stop,
-                detailed=detailed,
+            detection = (
+                detect_page_lines(worker, image, region, page_minimum, stop)
+                if page_minimum is not None
+                else worker.detect(
+                    image,
+                    allowed_region=region,
+                    covered_region=None if include_dialogue else frame.capture_region,
+                    dialogue_region=None
+                    if include_dialogue
+                    else frame.dialogue_text_region,
+                    detect_anecdotes=detect_anecdotes,
+                    cancel_event=stop,
+                    detailed=detailed,
+                )
             )
         except Exception:
             # Shutdown may have closed this worker just before request admission.

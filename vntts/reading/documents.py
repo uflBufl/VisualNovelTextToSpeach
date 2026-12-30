@@ -18,6 +18,12 @@ class PageLine:
     clipped: bool = False
     ends_paragraph: bool = False
     speaker_label: bool = False
+    page_turn_marker: bool = False
+    continuation_marker: bool = False
+
+    @property
+    def has_prompt(self) -> bool:
+        return self.page_turn_marker or self.continuation_marker
 
 
 @dataclass(frozen=True)

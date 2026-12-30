@@ -224,8 +224,9 @@ class SettingsDialog(QDialog):
         self.read_screen_pages.setChecked(settings.read_screen_pages)
         self.read_screen_pages.setToolTip(
             "Read visible text in the scene area with the Narrator voice. "
-            "Select the page in Reading areas. Scroll manually, keeping a few "
-            "lines in view. For a new page without shared lines, press Stop then Play."
+            "Select the page in Reading areas. Scroll manually and keep a few "
+            "lines in view. A small page icon can signal a page turn. "
+            "If reading stops on a new page, press Stop then Play."
         )
         self.read_screen_pages.setAccessibleDescription(
             self.read_screen_pages.toolTip()

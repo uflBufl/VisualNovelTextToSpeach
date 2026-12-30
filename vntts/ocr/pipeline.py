@@ -9,6 +9,13 @@ import pytesseract
 from PIL import Image, ImageEnhance, ImageOps
 
 from vntts.dialog import MAX_CHARACTER_NAME_LENGTH, is_probable_character_name
+from vntts.ocr.foreground import (
+    InkThreshold,
+    PeriodRun,
+    dialogue_ink_threshold,
+    extract_period_runs,
+    restore_period_runs,
+)
 from vntts.ocr.layout import (
     detect_standalone_ellipsis_frame,
     resolve_ocr_regions,
@@ -137,6 +144,8 @@ def recognize_dialog_image_result(
         ocr_regions = resolve_ocr_regions(image, ocr_regions)
     if ocr_regions is not None:
         speaker_image = ocr_regions.speaker.crop(image)
+        dialogue_image = ocr_regions.dialogue.crop(image)
+        ink_threshold = dialogue_ink_threshold(dialogue_image)
         speaker = _recognize_isolated_region(
             speaker_image,
             recognize_text,
@@ -145,9 +154,10 @@ def recognize_dialog_image_result(
             remaining_timeout,
             speaker=True,
             recognize_combined=recognize_combined,
+            ink_threshold=ink_threshold,
         )
         dialogue = _recognize_isolated_region(
-            ocr_regions.dialogue.crop(image),
+            dialogue_image,
             recognize_text,
             recognize_data,
             language,
@@ -157,6 +167,7 @@ def recognize_dialog_image_result(
             recognize_combined=recognize_combined,
             recognize_sparse=recognize_sparse,
             diagnose_missing_sparse_model=diagnose_missing_sparse_model,
+            ink_threshold=ink_threshold,
         )
         speaker_noise = is_speaker_ocr_noise(
             speaker.text, speaker.confidence, minimum_confidence
@@ -210,10 +221,11 @@ def _recognize_isolated_region(
     minimum_confidence: float = default_minimum_ocr_confidence,
     recognize_sparse: OcrSparseRecognizer | None = None,
     diagnose_missing_sparse_model: bool = False,
+    ink_threshold: InkThreshold | None = None,
 ) -> OCRResult:
     remaining_timeout()
-    processed = preprocess_dialog_image(image)
     if speaker:
+        processed = preprocess_dialog_image(image)
         # Preprocessing already normalizes the background to light polarity.
         border = 10
         scale_x = processed.width / image.width
@@ -227,9 +239,20 @@ def _recognize_isolated_region(
             output_type=pytesseract.Output.DICT,
             lang=language,
         )
-        data = _visible_speaker_data(data, image, scale_x, scale_y, border)
+        data = _visible_speaker_data(
+            data, image, scale_x, scale_y, border, ink_threshold
+        )
         text = " ".join(word for word, _confidence in recognized_words(data))
     else:
+        periods: tuple[PeriodRun, ...] = ()
+        if ink_threshold is None:
+            processed = preprocess_dialog_image(image)
+        else:
+            ink = ink_threshold.mask(image)
+            periods = extract_period_runs(ink)
+            processed = Image.fromarray(np.where(ink, 0, 255).astype(np.uint8))
+            if not periods:
+                processed = preprocess_dialog_image(processed)
         if recognize_combined is not None:
             text, data = recognize_combined(processed, language, remaining_timeout)
         else:
@@ -250,6 +273,7 @@ def _recognize_isolated_region(
                 lang=language,
             )
         text = normalize_dialogue_ocr_text(text, data, processed, language)
+        text = restore_period_runs(text, data, periods)
     result = OCRResult(
         "Narrator",
         text,
@@ -258,24 +282,21 @@ def _recognize_isolated_region(
         1,
         processed_image=processed,
     )
-    if (
-        not speaker
-        and not text
-        and detect_standalone_ellipsis_frame(image, dialogue_only=True)
+    if speaker:
+        return result
+    dialogue_source = ImageOps.invert(processed) if ink_threshold is not None else image
+    if not text and detect_standalone_ellipsis_frame(
+        dialogue_source, dialogue_only=True
     ):
         return replace(result, text="...")
-    return (
-        _recover_sparse_dialogue(
-            result,
-            image,
-            language,
-            remaining_timeout,
-            recognize_sparse,
-            diagnose_missing_sparse_model,
-            minimum_confidence=minimum_confidence,
-        )
-        if not speaker
-        else result
+    return _recover_sparse_dialogue(
+        result,
+        dialogue_source,
+        language,
+        remaining_timeout,
+        recognize_sparse,
+        diagnose_missing_sparse_model,
+        minimum_confidence=minimum_confidence,
     )
 
 
@@ -598,7 +619,12 @@ def _recognize_preprocessed_dialog(
 
 
 def _visible_speaker_data(
-    data: OcrData, image: Image.Image, scale_x: float, scale_y: float, border: int
+    data: OcrData,
+    image: Image.Image,
+    scale_x: float,
+    scale_y: float,
+    border: int,
+    expected_ink: InkThreshold | None,
 ) -> OcrData:
     if not all(key in data for key in ("left", "top", "width", "height")):
         return data if speaker_glyphs_visible(image) else {}
@@ -633,5 +659,5 @@ def _visible_speaker_data(
         )
         words.append(word)
         confidences.append(conf)
-    span = visible_speaker_span(image, boxes)
+    span = visible_speaker_span(image, boxes, expected_ink)
     return {"text": words[span], "conf": confidences[span]}

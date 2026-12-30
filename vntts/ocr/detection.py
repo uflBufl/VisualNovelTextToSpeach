@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from functools import partial
 from importlib import import_module
 from numbers import Real
 from pathlib import Path
 from threading import Event
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PIL import Image
@@ -22,8 +23,13 @@ from vntts.ocr.assets import (
     recognition_repair_hint,
 )
 from vntts.ocr.layout import has_dialogue_pixels
+from vntts.ocr.rapidocr_inputs import bgr_pixels, model_config
+from vntts.ocr.recognition_cache import CachedRecognition
 from vntts.ocr.regions import DialogRegion
 from vntts.ocr.screen_text import ScreenTextDetection, TextLine, center_in_region
+
+if TYPE_CHECKING:
+    import onnxruntime
 
 _DETECTOR_FILENAME = "ch_PP-OCRv4_det_mobile.onnx"
 SCENE_DETECTION_MAX_SIDE = 640
@@ -104,6 +110,16 @@ def prepare_text_detection_models(
     return detector_path, recognizer_path
 
 
+def _configure_cpu(options: onnxruntime.SessionOptions, *, thread_limit: int) -> None:
+    # Detection and recognition run in sequence. Let the inactive model's
+    # threads sleep and leave room for the game and speech.
+    available = max(1, (os.process_cpu_count() or 1) // 2)
+    options.intra_op_num_threads = min(thread_limit, available)
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+
+
 class ScreenTextDetector:
     """Lazy PP-OCRv4 mobile detection and PP-OCRv6 small line recognition.
 
@@ -128,13 +144,14 @@ class ScreenTextDetector:
         if self._detector is not None:
             return
         try:
-            import onnxruntime  # noqa: F401
+            import onnxruntime
             import rapidocr
-            from rapidocr.ch_ppocr_det import TextDetector
             from rapidocr.ch_ppocr_rec import TextRecInput, TextRecognizer
             from rapidocr.utils.parse_parameters import ParseParams
             from rapidocr.utils.process_img import get_rotate_crop_image
             from rapidocr.utils.typings import ModelType, OCRVersion
+
+            from vntts.ocr.rapidocr_detector import ScreenDetector
         except ImportError as error:
             raise RuntimeError(
                 "Screen text detection requires RapidOCR and ONNX Runtime. "
@@ -161,6 +178,13 @@ class ScreenTextDetector:
                 )
 
         class LocalTextRecognizer(TextRecognizer):
+            def __init__(self, cfg: Any) -> None:
+                super().__init__(cfg)
+                # Older RapidOCR versions call the engine for full logits.
+                infer = getattr(self.session, "infer_argmax", None)
+                if callable(infer):
+                    self.session = CachedRecognition(infer)
+
             def get_character_dict(self, cfg: Any) -> tuple[list[str], None]:
                 if not self.session.have_key():
                     raise RuntimeError(
@@ -169,7 +193,7 @@ class ScreenTextDetector:
                     )
                 return self.session.get_character_list(), None
 
-        cfg = ParseParams.load(root / "config.yaml")
+        cfg = model_config(ParseParams.load(root / "config.yaml"))
         cfg.Det.ocr_version = OCRVersion.PPOCRV4
         cfg.Det.model_type = ModelType.MOBILE
         cfg.Det.model_path = str(detector_path)
@@ -179,11 +203,20 @@ class ScreenTextDetector:
         cfg.Rec.model_type = ModelType.SMALL
         cfg.Rec.model_path = str(recognizer_path)
         cfg.Rec.font_path = None
-        for section in (cfg.Det, cfg.Rec):
-            section.engine_cfg = cfg.EngineConfig.onnxruntime
-            section.engine_cfg.intra_op_num_threads = 1
-            section.engine_cfg.inter_op_num_threads = 1
-        detector = TextDetector(cfg.Det)
+        # More recognition threads changed rounded line confidence in replay.
+        # Keep the higher limit for box detection only.
+        engine = cfg.EngineConfig.onnxruntime
+        for section, limit in ((cfg.Det, 4), (cfg.Rec, 2)):
+            options = onnxruntime.SessionOptions()
+            _configure_cpu(options, thread_limit=limit)
+            options.enable_cpu_mem_arena = engine.enable_cpu_mem_arena
+            options.log_severity_level = 4
+            section.session = onnxruntime.InferenceSession(
+                section.model_path,
+                sess_options=options,
+                providers=["CPUExecutionProvider"],
+            )
+        detector = ScreenDetector(cfg.Det)
         recognizer = LocalTextRecognizer(cfg.Rec)
         self._recognizer = lambda crops: recognizer(TextRecInput(crops))
         self._crop_line = get_rotate_crop_image
@@ -251,10 +284,10 @@ class ScreenTextDetector:
             ]
         if not valid_boxes:
             return ScreenTextDetection(())
-        full_pixels = np.ascontiguousarray(np.asarray(original)[:, :, ::-1])
-        lines = self._recognize_lines(
-            normalized, [self._crop_line(full_pixels, box) for box in valid_boxes]
-        )
+        full_pixels = bgr_pixels(original)
+        crops = [self._crop_line(full_pixels, box) for box in valid_boxes]
+        del full_pixels
+        lines = self._recognize_lines(normalized, crops)
         return ScreenTextDetection(
             tuple(sorted(lines, key=lambda line: (line.box.top, line.box.left)))
         )
@@ -262,10 +295,7 @@ class ScreenTextDetector:
     def _recognize_regions(
         self, image: Image.Image, boxes: tuple[DialogRegion, ...]
     ) -> tuple[TextLine, ...]:
-        crops = [
-            np.ascontiguousarray(np.asarray(box.crop(image))[:, :, ::-1])
-            for box in boxes
-        ]
+        crops = [bgr_pixels(box.crop(image)) for box in boxes]
         return self._recognize_lines(boxes, crops)
 
     def _recognize_lines(
@@ -296,9 +326,11 @@ class ScreenTextDetector:
         max_side: int = SCENE_DETECTION_MAX_SIDE,
     ) -> tuple[list[DialogRegion], list[np.ndarray]]:
         assert self._detector is not None
-        small = image.copy()
-        small.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-        pixels = np.ascontiguousarray(np.asarray(small)[:, :, ::-1])
+        small = image
+        if max(image.size) > max_side:
+            small = image.copy()
+            small.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+        pixels = bgr_pixels(small)
         output = self._detector(pixels)
         if output.boxes is None or not len(output.boxes):
             return [], []

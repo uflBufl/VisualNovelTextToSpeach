@@ -1,5 +1,6 @@
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -10,6 +11,27 @@ from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 
 class RapidOCRBackendTest(unittest.TestCase):
+    def test_default_engine_materializes_eager_and_lazy_detector_settings(self):
+        from rapidocr.utils.parse_parameters import ParseParams
+
+        values = {"mean": [0.2, 0.3, 0.4], "std": [0.6, 0.7, 0.8]}
+        for eager in (False, True):
+            config = ParseParams.create({"Det": values})
+            engine = SimpleNamespace(
+                cfg=config, text_det=SimpleNamespace(**config.Det) if eager else None
+            )
+            with (
+                self.subTest(eager=eager),
+                patch("rapidocr.RapidOCR", return_value=engine),
+            ):
+                backend = RapidOCRBackend()
+                self.assertIs(backend.engine, engine)
+                target = engine.text_det if eager else engine.cfg.Det
+                for key, expected in values.items():
+                    actual = getattr(target, key)
+                    self.assertIsInstance(actual, np.ndarray)
+                    np.testing.assert_array_equal(actual, expected)
+
     def test_numpy_engine_receives_bgr_while_diagnostics_keep_rgb(self):
         image = Image.new("RGB", (2, 1))
         image.putdata([(255, 0, 0), (0, 0, 255)])
@@ -17,6 +39,7 @@ class RapidOCRBackendTest(unittest.TestCase):
         def engine(pixels, **_options):
             self.assertEqual(pixels.tolist(), [[[0, 0, 255], [255, 0, 0]]])
             self.assertTrue(pixels.flags.c_contiguous)
+            pixels.fill(0)
             return SimpleNamespace(boxes=None, txts=None, scores=None)
 
         result = RapidOCRBackend(engine).recognize(image)

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from functools import partial
 from time import monotonic
 from typing import TYPE_CHECKING
+from weakref import ref
 
 from vntts.bounded_cache import BoundedCache
 from vntts.dialog import ocr_texts_equivalent
@@ -21,6 +23,23 @@ if TYPE_CHECKING:
     from vntts.reading.recognition import StoryObservationLease
 
 
+def _frame_reference(frame: object) -> Callable[[], object | None]:
+    # Reader snapshots own the captured pixels. Only compare frames still alive.
+    try:
+        return ref(frame)
+    except TypeError:
+        # Callback adapters may supply objects without weak-reference support.
+        return lambda: frame
+
+
+@dataclass(frozen=True, slots=True)
+class _FrameEvidence:
+    frame: Callable[[], object | None]
+    context: tuple[str, str | None]
+    character: str
+    text: str
+
+
 class DialogFrameEquivalence:
     """Compare admitted dialogue identities within their original frame/run/owner."""
 
@@ -29,9 +48,14 @@ class DialogFrameEquivalence:
         context: Callable[[], tuple[str, str | None] | None],
     ) -> None:
         self.context = context
-        self._results: BoundedCache[
-            int, tuple[object, tuple[str, str | None], str, str]
-        ] = BoundedCache(8)
+        self._results: BoundedCache[int, _FrameEvidence] = BoundedCache(8)
+
+    def _lookup(self, frame: object) -> _FrameEvidence | None:
+        evidence = self._results.get(id(frame))
+        # Python can reuse an expired frame's id for a new capture.
+        if evidence is not None and evidence.frame() is frame:
+            return evidence
+        return None
 
     def record_admitted(
         self,
@@ -41,33 +65,32 @@ class DialogFrameEquivalence:
         context: tuple[str, str | None],
     ) -> None:
         if text.strip():
-            self._results.put(id(frame), (frame, context, character, text))
+            self._results.put(
+                id(frame),
+                _FrameEvidence(_frame_reference(frame), context, character, text),
+            )
 
     def bind_route(self, frame: object, context: tuple[str, str | None]) -> None:
-        evidence = self._results.get(id(frame))
-        if (
-            evidence is not None
-            and evidence[0] is frame
-            and evidence[1][0] == context[0]
-        ):
-            self._results.put(id(frame), (frame, context, evidence[2], evidence[3]))
+        evidence = self._lookup(frame)
+        if evidence is not None and evidence.context[0] == context[0]:
+            self._results.put(id(frame), replace(evidence, context=context))
 
     def __call__(self, previous: object, current: object) -> bool:
         # Touch the fixed route anchor even while the latest frame lacks OCR.
-        before = self._results.get(id(previous))
-        after = self._results.get(id(current))
+        before = self._lookup(previous)
+        after = self._lookup(current)
         context = self.context()
         if (
             context is not None
             and before is not None
             and after is not None
-            and before[0] is previous
-            and after[0] is current
-            and before[1] == after[1] == context
+            and before.context == after.context == context
         ):
             equivalent = ocr_texts_equivalent(
-                before[2], after[2]
-            ) and ocr_texts_equivalent(before[3], after[3], punctuation_fallback=True)
+                before.character, after.character
+            ) and ocr_texts_equivalent(
+                before.text, after.text, punctuation_fallback=True
+            )
             return equivalent and self.context() == context
         return False
 

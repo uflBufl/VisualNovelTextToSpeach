@@ -1,4 +1,5 @@
 import unittest
+import weakref
 from dataclasses import replace
 from threading import Event
 from time import monotonic
@@ -105,6 +106,44 @@ class LiveFrameOCREvidenceTest(unittest.TestCase):
         for frame in (before, after):
             self.recognize(frame, replace(result, confidence=95))
         self.assertTrue(comparison(before, after))
+
+    def test_retired_route_releases_pixels_and_cannot_identify_a_reused_id(self):
+        comparison = self.reader.frame_equivalent
+        context = (self.reader.run_id, "event-1")
+        previous = replace(self.frame(), canonical_image=Image.new("RGB", (480, 320)))
+        current = self.frame()
+        comparison.record_admitted(
+            previous, "Ada", "Hello.", (self.reader.run_id, None)
+        )
+        comparison.bind_route(previous, context)
+        comparison.record_admitted(current, "Ada", "Hello.", context)
+        self.assertTrue(comparison(previous, current))
+
+        old_id = id(previous)
+        references = [
+            weakref.ref(x) for x in (previous, previous.image, previous.canonical_image)
+        ]
+        del previous
+        self.assertTrue(all(reference() is None for reference in references))
+
+        fresh = self.frame()
+        with patch(
+            "vntts.reading.live_ocr.evidence.id",
+            side_effect=lambda frame: old_id if frame is fresh else id(frame),
+            create=True,
+        ):
+            comparison.bind_route(fresh, context)
+            self.assertFalse(comparison(fresh, current))
+
+    def test_callback_frames_without_weak_references_keep_identity_checks(self):
+        comparison = self.reader.frame_equivalent
+        before, after = SimpleNamespace(), SimpleNamespace()
+        for frame in (before, after):
+            comparison.record_admitted(
+                frame, "Ada", "Hello.", (self.reader.run_id, "event-1")
+            )
+        self.assertTrue(comparison(before, after))
+        self.assertFalse(comparison(before, SimpleNamespace()))
 
     def test_visual_ellipsis_with_zero_ocr_confidence_advances_once_after_fresh_ocr(
         self,

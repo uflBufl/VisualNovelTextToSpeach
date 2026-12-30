@@ -64,6 +64,21 @@ class DialogLayoutSessionTest(unittest.TestCase):
         next_blank = CapturedDialogFrame(Image.new("RGB", first.image.size), 4)
         self.assertIs(session.apply(next_blank).ocr_regions, moved.ocr_regions)
 
+    def test_only_switching_to_page_mode_discards_the_dialogue_split(self):
+        for kind in ("page", "caption", "anecdote", "pending"):
+            with self.subTest(kind=kind):
+                session = DialogLayoutSession()
+                dialogue = session.apply(CapturedDialogFrame(self.image(), 0))
+                self.assertIsNotNone(dialogue.ocr_regions)
+                blank = Image.new("RGB", dialogue.image.size)
+                other = session.apply(CapturedDialogFrame(blank, 1, layout_kind=kind))
+                self.assertIsNone(other.ocr_regions)
+                resumed = session.apply(CapturedDialogFrame(blank, 2))
+                self.assertIs(
+                    resumed.ocr_regions,
+                    None if kind == "page" else dialogue.ocr_regions,
+                )
+
     def test_initial_dividerless_frames_keep_legacy_and_explicit_configuration(self):
         configured = OCRRegions(
             DialogRegion(0.1, 0.1, 0.3, 0.2),

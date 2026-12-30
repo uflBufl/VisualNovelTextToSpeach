@@ -412,7 +412,7 @@ class StoryRecognition:
                 automatic=app.prepared_audio.active,
                 has_plan=app.navigation.plan is not None,
                 sequence=app.navigation.candidates_locked(),
-                fully_observed_line_id=self.fully_observed_line_id(),
+                fully_observed=self._fully_observed_dialog(),
                 transition=transition.kind,
                 confirmation=confirmation,
             )
@@ -558,6 +558,10 @@ class StoryRecognition:
         )
 
     def fully_observed_line_id(self) -> str | None:
+        observed = self._fully_observed_dialog()
+        return observed.line_id if observed is not None else None
+
+    def _fully_observed_dialog(self) -> RecognizedDialog | None:
         app = self._app
         reader = app.live_reader
         observed = (
@@ -572,7 +576,7 @@ class StoryRecognition:
         )
         current = app.dialogue_matcher.current_match
         return (
-            line.line_id
+            observed
             if line is not None
             and observed is not None
             and (line.speaker, line.text) == (observed.character, observed.text)

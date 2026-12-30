@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+import weakref
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -157,6 +158,44 @@ class TextDetectionWorkerTest(unittest.TestCase):
                 self.assertIs(self.owner.detect(self.image.convert("RGB")), first)
                 send.assert_not_called()
 
+    def test_cursor_cycle_reuses_only_exact_frames_with_matching_options(self):
+        frames = [
+            Image.new("RGB", self.image.size, (level, 10, 20)) for level in range(3)
+        ]
+        region = DialogRegion(0, 0.1, 1, 0.8)
+        with patch.object(worker, "_worker_main", successful_worker):
+            results = [self.owner.detect(frame, detailed=True) for frame in frames]
+            with patch.object(
+                self.owner._connection,
+                "send_bytes",
+                wraps=self.owner._connection.send_bytes,
+            ) as send:
+                for frame, expected in zip(frames, results, strict=True):
+                    self.assertIs(
+                        self.owner.detect(frame.copy(), detailed=True), expected
+                    )
+                send.assert_not_called()
+                self.owner.detect(frames[0], detailed=True, allowed_region=region)
+                changed = frames[0].copy()
+                changed.putpixel((0, 0), (1, 10, 20))
+                self.owner.detect(changed, detailed=True)
+                self.assertEqual(send.call_count, 2)
+
+    def test_recent_frame_cache_evicts_least_recently_used_and_dies_with_worker(self):
+        with patch.object(worker, "_worker_main", successful_worker):
+            frames = [
+                Image.new("RGB", self.image.size, (level, 10, 20))
+                for level in range(worker._RECENT_DETECTIONS + 1)
+            ]
+            results = [self.owner.detect(frame) for frame in frames[:-1]]
+            self.assertIs(self.owner.detect(frames[0]), results[0])
+            self.owner.detect(frames[-1])
+            self.assertIs(self.owner.detect(frames[0]), results[0])
+            self.assertIsNot(self.owner.detect(frames[1]), results[1])
+            self.owner._process.terminate()
+            self.owner._process.join(2)
+            self.assertIsNot(self.owner.detect(frames[0]), results[0])
+
     def test_detail_and_standard_detection_reuse_their_own_results(self):
         with patch.object(worker, "_worker_main", successful_worker):
             standard = self.owner.detect(self.image)
@@ -221,7 +260,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
             with self.assertRaises(OCRPreviewCancelled):
                 self.owner.detect(self.image, cancel_event=cancelled)
             self.owner.close()
-            self.assertFalse(self.owner._last_detection)
+            self.assertIsNone(self.owner._detections)
             with self.assertRaisesRegex(RuntimeError, "closed"):
                 self.owner.detect(self.image)
 
@@ -238,7 +277,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
             with patch.object(worker, "sha256", side_effect=cancel_after_hash):
                 with self.assertRaises(OCRPreviewCancelled):
                     self.owner.detect(self.image)
-            self.assertFalse(self.owner._last_detection)
+            self.assertIsNone(self.owner._detections)
             self.assertIsNone(self.owner.pid)
             self.assertEqual(self.owner.detect(self.image).lines[0].text, "Hello world")
 
@@ -259,7 +298,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
                 self.assertRaises(TimeoutError),
             ):
                 self.owner.detect(self.image)
-            self.assertFalse(self.owner._last_detection)
+            self.assertIsNone(self.owner._detections)
             self.assertIsNone(self.owner.pid)
 
     def test_dead_worker_restarts_even_when_pixels_are_identical(self):
@@ -270,6 +309,26 @@ class TextDetectionWorkerTest(unittest.TestCase):
             self.owner._process.join(2)
             self.assertEqual(self.owner.detect(self.image), expected)
             self.assertNotEqual(self.owner.pid, old_pid)
+
+    def test_worker_exit_during_hash_invalidates_a_returning_frame(self):
+        digest = worker.sha256
+        with patch.object(worker, "_worker_main", successful_worker):
+            first = self.owner.detect(self.image)
+            self.owner.detect(Image.new("RGB", self.image.size, "black"))
+
+            def stop_after_hash(pixels):
+                result = digest(pixels)
+                self.owner._process.terminate()
+                self.owner._process.join(2)
+                return result
+
+            with (
+                patch.object(worker, "sha256", side_effect=stop_after_hash),
+                self.assertRaisesRegex(RuntimeError, "worker exited"),
+            ):
+                self.owner.detect(self.image)
+            self.assertIsNone(self.owner.pid)
+            self.assertIsNot(self.owner.detect(self.image), first)
 
     def test_failed_request_discards_cached_detection(self):
         response = {"ok": True, "lines": []}
@@ -286,7 +345,7 @@ class TextDetectionWorkerTest(unittest.TestCase):
             directory = Path(self.owner._directory.name)
             with self.assertRaisesRegex(RuntimeError, "Invalid dialogue text"):
                 self.owner.detect(Image.new("RGB", self.image.size, "black"))
-        self.assertFalse(self.owner._last_detection)
+        self.assertIsNone(self.owner._detections)
         self.assertIsNone(self.owner.pid)
         self.assertIsNone(self.owner._directory)
         self.assertFalse(directory.exists())
@@ -321,6 +380,51 @@ class TextDetectionWorkerTest(unittest.TestCase):
         self.assertIsNone(request["allowed_region"])
         self.assertIsNone(request["covered_region"])
         self.assertIsNone(request["dialogue_region"])
+
+    def test_child_drops_request_data_before_waiting_for_more_work(self):
+        refs = []
+
+        def detect(image, **_options):
+            result = ScreenTextDetection(())
+            refs.extend((weakref.ref(image), weakref.ref(result)))
+            return result
+
+        def requests():
+            yield b"run"
+            self.assertEqual(len(refs), 2)
+            self.assertTrue(all(ref() is None for ref in refs))
+            yield b"stop"
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "image.raw").write_bytes(bytes(3))
+            (root / "request.json").write_text(
+                json.dumps(
+                    {
+                        "size": [1, 1],
+                        "allowed_region": None,
+                        "detect_anecdotes": False,
+                        "detailed": False,
+                    }
+                )
+            )
+            connection = Mock()
+            connection.recv_bytes.side_effect = requests()
+            with patch("vntts.ocr.detection.ScreenTextDetector") as detector:
+                detector.return_value.detect = detect
+                worker._worker_main(connection, directory, "det", "rec")
+            self.assertTrue(json.loads((root / "result.json").read_text())["ok"])
+
+    def test_request_image_rejects_truncated_or_oversized_raw_pixels(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "image.raw"
+            for length in (5, 7):
+                path.write_bytes(bytes(length))
+                with (
+                    self.subTest(length=length),
+                    self.assertRaisesRegex(ValueError, "image payload"),
+                ):
+                    worker._read_request_image(path, 2, 1)
 
     def test_child_validates_and_passes_allowed_region(self):
         region = DialogRegion(0.1, 0.2, 0.7, 0.5)

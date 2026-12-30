@@ -160,6 +160,83 @@ class OCRPreprocessingTest(unittest.TestCase):
         draw.rectangle((8, 55, 15, 59), fill=255)
         self.assertEqual(recover_initial_pronoun(text, data, image, "eng"), text)
 
+    def test_quoted_initial_distinguishes_a_pronoun_from_literal_punctuation(self):
+        for width, descent, expected in ((10, 0, "I"), (9, 0, "|"), (10, 12, "|")):
+            for quote, space in (('"', ""), ("“", " ")):
+                with self.subTest(width=width, descent=descent, quote=quote):
+                    image = Image.new("L", (340, 110), 255)
+                    draw = ImageDraw.Draw(image)
+                    draw.rectangle((8, 10, 13, 30), fill=0)
+                    draw.rectangle((20, 10, 25, 30), fill=0)
+                    draw.rectangle((40, 12, 39 + width, 75 + descent), fill=0)
+                    # The ends can be slightly wider than the stem.
+                    draw.rectangle((38, 12, 41 + width, 13), fill=0)
+                    prefix = f"{quote}{space}|"
+                    boxes = (
+                        [
+                            (quote, 8, 10, 18, 21),
+                            ("|", 38, 12, width + 4, 64 + descent),
+                        ]
+                        if space
+                        else [(prefix, 8, 10, width + 34, 66 + descent)]
+                    )
+                    for word, left in zip(
+                        ("waited", "for", "the", "ferry."),
+                        (75, 145, 195, 245),
+                        strict=True,
+                    ):
+                        for stem in (left + 1, left + 18, left + 36):
+                            # Gray edges matter when solid pixels give equal widths.
+                            draw.rectangle((stem - 1, 24, stem + 9, 75), fill=153)
+                            draw.rectangle((stem, 24, stem + 8, 75), fill=0)
+                        boxes.append((word, left, 24, 46, 52))
+                    data = dict(
+                        zip(
+                            ("text", "left", "top", "width", "height"),
+                            map(list, zip(*boxes, strict=True)),
+                            strict=True,
+                        )
+                    )
+                    for key in ("block_num", "par_num", "line_num"):
+                        data[key] = [1] * len(boxes)
+                    text = f"{prefix} waited for the ferry."
+                    self.assertEqual(
+                        recover_initial_pronoun(text, data, image, "eng"),
+                        f"{quote}{space}{expected} waited for the ferry.",
+                    )
+                    self.assertEqual(
+                        recover_initial_pronoun(text, data, image, "deu"), text
+                    )
+                    self.assertEqual(
+                        recover_initial_pronoun(text + " |", data, image, "eng"),
+                        text + " |",
+                    )
+
+                    draw.rectangle((38, 50, 41 + width, 53), fill=255)
+                    self.assertEqual(
+                        recover_initial_pronoun(text, data, image, "eng"), text
+                    )
+
+    def test_quoted_initial_preserves_a_name_without_prose(self):
+        image = Image.new("L", (240, 100), 255)
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((8, 10, 13, 30), fill=0)
+        draw.rectangle((20, 10, 25, 30), fill=0)
+        draw.rectangle((40, 12, 49, 75), fill=0)
+        draw.text((75, 76), "Marisol", font_size=70, fill=0, anchor="ls")
+        text = '"| Marisol'
+        data = {
+            "text": text.split(),
+            "left": [8, 75],
+            "top": [10, 12],
+            "width": [42, 165],
+            "height": [66, 64],
+            "block_num": [1, 1],
+            "par_num": [1, 1],
+            "line_num": [1, 1],
+        }
+        self.assertEqual(recover_initial_pronoun(text, data, image, "eng"), text)
+
     def test_merged_initial_needs_an_actual_word_space_inside_the_box(self):
         for word, gap, width, expected in (
             ("lam", 36, 13, "I am"),

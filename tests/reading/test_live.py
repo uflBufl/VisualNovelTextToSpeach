@@ -1561,6 +1561,19 @@ class IncrementalDialogTrackerTest(unittest.TestCase):
             [SpeechChunk(1, "Narrator", "A quiet morning")],
         )
 
+    def test_idle_flush_and_completion_agree_at_exact_decimal_deadline(self):
+        tracker = self.create_tracker(idle_flush_seconds=0.4)
+        args = "Narrator", "A quiet morning"
+        self.clock.now = 0.2
+        tracker.observe(*args)
+        tracker.observe(*args)
+        self.clock.now = 0.599
+        self.assertEqual(tracker.observe(*args), [])
+        self.assertFalse(tracker.is_idle_complete())
+        self.clock.now = 0.6
+        self.assertEqual(tracker.observe(*args), [SpeechChunk(1, *args)])
+        self.assertTrue(tracker.is_idle_complete())
+
     def test_exact_route_mode_emits_one_complete_multi_sentence_dialogue(self):
         tracker = self.create_tracker(
             idle_flush_seconds=0.7,

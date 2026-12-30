@@ -1,4 +1,5 @@
 import unittest
+from concurrent.futures import Future
 from dataclasses import replace
 from time import monotonic
 from unittest.mock import Mock, patch
@@ -15,6 +16,7 @@ from vntts.dialog_capture import (
 from vntts.generated_audio import PreparedGeneratedAudio
 from vntts.ocr import worker as ocr_worker
 from vntts.ocr.regions import DialogRegion, OCRRegions
+from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import OCRPreviewCancelled
 from vntts.reading.advance.confirmation import PendingAdvance
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
@@ -76,6 +78,114 @@ class OrdinaryStoryOCRAuthorityTest(unittest.TestCase):
             return controller.recognition.recognize_frame(
                 CapturedDialogFrame(Image.new("RGB", (300, 100)), 0)
             )
+
+    def test_growing_box_reads_each_complete_recording_once(self):
+        for speaker in ("Ada", "Narrator"):
+            with self.subTest(speaker=speaker):
+                rows = tuple(
+                    replace(authority.story_line(text, speaker, str(i)), sequence=i)
+                    for i, text in enumerate(
+                        (
+                            "...Once again.",
+                            "You've left it here.",
+                            "Come back tomorrow.",
+                        ),
+                        start=1,
+                    )
+                )
+                controller, harness, library = self.ordinary(rows)
+                library.reserve.return_value = None
+                controller.speech_backend.set_live_mode_active(True)
+                harness.reader.workers.ocr_future = Future()
+                harness.reader.prepare_chunk = controller.audio_routing.prepare_chunk
+                harness.reader.accept_chunk = (
+                    controller.navigation.playback.accept_chunk
+                )
+                harness.reader.recognize_frame = lambda frame: self.recognize(
+                    controller,
+                    OCRResult(frame["character"], frame["text"], 96, "balanced", 1),
+                )
+                harness.start()
+                try:
+                    first, second, third = rows
+                    pair = "…Once again.\n...You’ve left it here."
+                    triple = pair + " " + third.text
+                    for visible, expected in (
+                        (first.text, first),
+                        ("…Once again. ...", first),
+                        ("…Once again. ...You’ve le", first),
+                        (pair, second),
+                        ("Once again. You've left it here.", second),
+                        (pair + " Come back", second),
+                        (triple, third),
+                        (triple, third),
+                    ):
+                        harness.push(
+                            speaker if expected is first else "Narrator",
+                            visible,
+                            background=visible,
+                            expected=(speaker, expected.text),
+                        )
+                        self.assertEqual(
+                            controller.recognition.fully_observed_line_id(),
+                            expected.line_id,
+                        )
+                        if harness.speech_executor.jobs:
+                            chunk = harness.speech_executor.jobs[0][2][0]
+                            self.assertEqual(chunk.line_id, expected.line_id)
+                            harness.finish_playback()
+                    for _, route in harness.played:
+                        self.assertIsInstance(route, GeneratedAudioRoute)
+                    self.assertEqual(
+                        [route.prepared.line_id for _, route in harness.played],
+                        [row.line_id for row in rows],
+                    )
+                    self.assertFalse(controller.reported_unknown_speakers)
+                    self.assertFalse(harness.errors)
+                finally:
+                    harness.stop()
+                    harness.reader.workers.ocr_future.set_result(None)
+
+    def test_appended_text_requires_an_accepted_unique_same_speaker_successor(self):
+        first = authority.story_line("Still here?", "Ada", "one")
+        second = replace(
+            authority.story_line("I will be waiting.", "Ada", "two"), sequence=2
+        )
+        combined = first.text + " " + second.text
+        raw = OCRResult("Ada", combined, 96, "balanced", 1)
+        other = replace(authority.story_line("Go home.", "Ada", "other"), sequence=2)
+
+        def resolve(rows, sample=raw, *, owner=first):
+            controller, harness, _ = self.ordinary(rows, owner=owner)
+            controller.dialogue_matcher.select_line_id(first.line_id)
+            harness.reader.frames.fully_observed = RecognizedDialog(
+                first.speaker, first.text, first.line_id
+            )
+            return controller.recognition.resolve_result(sample).line
+
+        self.assertIsNone(resolve((first, second), owner=None))
+
+        for rows, sample in (
+            ((first, second), replace(raw, character="Bob")),
+            ((first, second), replace(raw, text="Different words. " + second.text)),
+            ((first, second), replace(raw, text=combined + " Extra.")),
+            ((first, second), replace(raw, dialogue_confidence=24, confidence=24)),
+            ((first, replace(second, speaker="Bob")), raw),
+            ((first, replace(second, chapter="elsewhere")), raw),
+            ((first, other, second), raw),
+            ((first, other, replace(second, sequence=3)), raw),
+        ):
+            with self.subTest(rows=rows, sample=sample):
+                self.assertIsNone(resolve(rows, sample))
+
+        whole = replace(authority.story_line(combined, "Ada", "whole"), sequence=3)
+        self.assertEqual(resolve((first, second, whole)), whole)
+        pause = replace(authority.story_line("I...", "Ada", "pause"), sequence=2)
+        partial = replace(raw, text=first.text + " I")
+        self.assertIsNone(resolve((first, pause), partial))
+        self.assertEqual(
+            resolve((first, pause), replace(partial, text=partial.text + "...")), pause
+        )
 
     def test_readable_opening_recovers_only_the_speaker_before_full_confirmation(self):
         previous = authority.story_line("Listen.", "Ada", "previous")

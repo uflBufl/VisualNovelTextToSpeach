@@ -123,6 +123,21 @@ class PreparedLiveChunkRoutes:
     announced_speaker: str | None = None
 
 
+def prepare_screen_page_speech(
+    live: SpeechBackend | None, chunk: SpeechChunk
+) -> PreparedPlayback:
+    text = chunk.text
+    if live is not None and live.name == "fish-s2-pro":
+        # OCR page markup is prose, with no authored speech cues.
+        text = fish_literal_text(text.replace("*", ""))
+    silent = prepare_silent_playback(text)
+    if silent is not None:
+        return silent
+    if live is None:
+        raise TTSConfigurationError("Screen page reading requires a live TTS engine")
+    return live.prepare_playback(chunk.character, text)
+
+
 class ReadingAudioRouting:
     """Choose and prepare dialogue audio while the reader owns playback."""
 
@@ -631,17 +646,7 @@ class ReadingAudioRouting:
             if isinstance(backend, GeneratedAudioFallbackBackend)
             else backend
         )
-        text = chunk.text
-        if live is not None and live.name == "fish-s2-pro":
-            # OCR page markup is prose, with no authored speech cues.
-            text = fish_literal_text(text.replace("*", ""))
-        prepared = prepare_silent_playback(text)
-        if prepared is None:
-            if live is None:
-                raise TTSConfigurationError(
-                    "Screen page reading requires a live TTS engine"
-                )
-            prepared = live.prepare_playback(chunk.character, text)
+        prepared = prepare_screen_page_speech(live, chunk)
         if isinstance(backend, GeneratedAudioFallbackBackend):
             return LiveTTSRoute(prepared, screen_page_audio_trace(prepared))
         return prepared

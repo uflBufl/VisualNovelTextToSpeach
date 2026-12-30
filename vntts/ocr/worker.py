@@ -328,9 +328,15 @@ class PersistentOCR:
             )
         return result
 
-    def probe(self, language: str, cancelled: Callable[[], bool] | None) -> str:
+    def probe(
+        self,
+        language: str,
+        cancelled: Callable[[], bool] | None,
+        *,
+        timeout: float = _DEFAULT_TIMEOUT,
+    ) -> str:
         image = Image.new("L", (32, 32), 255)
-        with self._request_scope(image, _DEFAULT_TIMEOUT, cancelled) as (check, _):
+        with self._request_scope(image, timeout, cancelled) as (check, _):
             result = self._run_request(
                 image,
                 check,

@@ -16,6 +16,7 @@ from scipy.ndimage import find_objects, label, maximum_filter
 
 from vntts.model_assets import ModelAsset, ModelAssetManager, ModelDownloadCancelled
 from vntts.ocr.assets import recognition_assets
+from vntts.ocr.foreground import otsu_threshold
 from vntts.ocr.layout import detect_standalone_ellipsis_frame
 from vntts.ocr.parsing import crop_dialog_text
 from vntts.ocr.result import OCRLine
@@ -62,18 +63,6 @@ def prepare_sparse_ocr_model(
     return path
 
 
-def _otsu(pixels: np.ndarray) -> int:
-    histogram = np.bincount(pixels.ravel(), minlength=256).astype(float)
-    weight = np.cumsum(histogram)
-    total = np.cumsum(histogram * np.arange(256))
-    variance = np.zeros(256)
-    valid = (weight > 0) & (weight < weight[-1])
-    variance[valid] = (total[-1] * weight[valid] - total[valid] * weight[-1]) ** 2 / (
-        weight[valid] * (weight[-1] - weight[valid])
-    )
-    return int(np.argmax(variance))
-
-
 def _foreground(image: Image.Image) -> np.ndarray | None:
     if image.width <= 0 or image.height <= 0:
         return None
@@ -82,11 +71,11 @@ def _foreground(image: Image.Image) -> np.ndarray | None:
         pixels = 255 - pixels
     if int(pixels.max()) - int(pixels.min()) < 25:
         return None
-    threshold = _otsu(pixels)
+    threshold = otsu_threshold(pixels)
     upper = pixels[pixels > threshold]
     if not upper.size:
         return None
-    return pixels > max(threshold, _otsu(upper))
+    return pixels > max(threshold, otsu_threshold(upper))
 
 
 def isolate_dialogue_band(image: Image.Image) -> Image.Image | None:

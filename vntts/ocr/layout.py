@@ -2,11 +2,13 @@
 
 import math
 from collections.abc import Iterator, Sequence
+from itertools import pairwise
 
 import numpy as np
 from PIL import Image
 from scipy.ndimage import find_objects, label, maximum_filter, minimum_filter
 
+from vntts.ocr.foreground import InkThreshold, is_filled_dot
 from vntts.ocr.regions import DialogRegion, OCRRegions
 
 
@@ -68,18 +70,10 @@ def resolve_ocr_regions(
     name_bottom = band_top
     if name_bottom <= name_top or band_bottom >= text_bottom:
         return configured
-    name_box = _nameplate_bounds(image, (name_left, name_top, name_right, name_bottom))
     if configured is not None:
         x, _, end_x, _ = configured.speaker._pixel_box(width, height)
-        if max(x, name_box[0]) < min(end_x, name_box[2]):
-            name_box = (
-                max(x, name_box[0]),
-                name_box[1],
-                min(end_x, name_box[2]),
-                name_box[3],
-            )
-        else:
-            name_box = (x, name_top, end_x, name_bottom)
+        name_left, name_right = x, end_x
+    name_box = _nameplate_bounds(image, (name_left, name_top, name_right, name_bottom))
 
     def region(box: tuple[int, int, int, int]) -> DialogRegion:
         x, y, end_x, end_y = box
@@ -343,10 +337,8 @@ def detect_standalone_ellipsis_frame(
         dot_width, dot_height = int(np.ptp(xs)) + 1, int(np.ptp(ys)) + 1
         area = len(xs)
         if (
-            area < 2
             # Filled dots may lose a couple of edge pixels to rasterization.
-            or area < dot_width * dot_height * 0.75 - 2
-            or max(dot_width, dot_height) > 2 * min(dot_width, dot_height)
+            not is_filled_dot(dot_width, dot_height, area)
             or max(dot_width, dot_height) > max(4, pixels.shape[0] * 0.12)
         ):
             return False
@@ -363,7 +355,9 @@ def detect_standalone_ellipsis_frame(
 
 
 def visible_speaker_span(
-    image: Image.Image, boxes: Sequence[tuple[float, float, float, float]]
+    image: Image.Image,
+    boxes: Sequence[tuple[float, float, float, float]],
+    expected_ink: InkThreshold | None = None,
 ) -> slice:
     """Trim unsupported outer tokens, keeping punctuation within a real name."""
     if not boxes:
@@ -373,8 +367,37 @@ def visible_speaker_span(
         (math.floor(left), math.floor(top), math.ceil(right), math.ceil(bottom))
         for left, top, right, bottom in boxes
     ]
-    for y, x, ink, minimum_height in _speaker_strokes(image):
-        for i, (left, top, right, bottom) in enumerate(bounds):
+    candidates = list(enumerate(bounds))
+    if any(
+        right_left - left_right > min(left_bottom - left_top, right_bottom - right_top)
+        for (_, left_top, left_right, left_bottom), (
+            right_left,
+            right_top,
+            _,
+            right_bottom,
+        ) in pairwise(sorted(bounds))
+    ):
+        name_left, name_top, name_right, name_bottom = _nameplate_bounds(
+            image, (0, 0, *image.size)
+        )
+        # A detached scenery box can surround the height of the name line.
+        # Words within that line can have wide spacing or differently lit ink.
+        candidates = [
+            (i, (left, top, right, bottom))
+            for i, (left, top, right, bottom) in candidates
+            if not (
+                (right <= name_left or left >= name_right)
+                and top < name_top
+                and bottom > name_bottom
+            )
+        ]
+    strokes = (
+        _speaker_strokes(image)
+        if expected_ink is None
+        else _speaker_foreground_strokes(image, expected_ink)
+    )
+    for y, x, ink, minimum_height in strokes:
+        for i, (left, top, right, bottom) in candidates:
             if first <= i <= last:
                 continue
             x0, x1 = max(left, x.start), min(right, x.stop)
@@ -387,6 +410,23 @@ def visible_speaker_span(
         if first == 0 and last == len(boxes) - 1:
             break
     return slice(first, last + 1)
+
+
+def _speaker_foreground_strokes(
+    image: Image.Image, expected_ink: InkThreshold
+) -> Iterator[_SpeakerStroke]:
+    # A name drawn like the body has the body's ink polarity. Wide surfaces
+    # and components spanning the full strip belong to the scenery.
+    components, _ = label(expected_ink.mask(image), structure=np.ones((3, 3)))
+    for index, (y, x) in enumerate(find_objects(components), 1):
+        height, width = y.stop - y.start, x.stop - x.start
+        if 4 <= height <= image.height * 0.85 and width <= height * 3:
+            yield y, x, components[y, x] == index, 4
+    # Differently styled and faint nameplates can still supply local contrast.
+    pixels = np.asarray(image.convert("L"), dtype=np.int16)
+    for y, x, ink, minimum_height in _isolated_speaker_strokes(pixels):
+        if y.start > 0 and y.stop < image.height:
+            yield y, x, ink, minimum_height
 
 
 def speaker_glyphs_visible(image: Image.Image) -> bool:

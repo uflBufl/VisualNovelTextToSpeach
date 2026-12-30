@@ -1,11 +1,16 @@
 import unittest
 from dataclasses import replace
 from threading import Thread
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
+
+from PIL import Image
 
 from tests.reading.test_live import QueuedExecutor
 from vntts.audio.playback import PlaybackOutcome, PlaybackStatus, PreparedPlayback
+from vntts.capture.provenance import CaptureProvenance
 from vntts.controller import AppController
+from vntts.dialog_capture import CapturedDialogFrame
 from vntts.reading.audio_backend import GeneratedAudioFallbackBackend
 from vntts.reading.documents import PageLine
 from vntts.reading.frames import FrameContext
@@ -24,6 +29,45 @@ def page(*lines: str) -> ReadingObservation:
         navigation_allowed=False,
         page_lines=tuple(
             PageLine(line, 0.1 * (index + 1), 0.05) for index, line in enumerate(lines)
+        ),
+    )
+
+
+def captured_page(
+    text: str,
+    at: float,
+    *,
+    sequence: int = 1,
+    session: str = "capture",
+    prompt: bool = False,
+) -> CapturedDialogFrame:
+    image = Image.new("RGB", (10, 10))
+    return CapturedDialogFrame(
+        image,
+        0,
+        layout_id="example-page",
+        layout_kind="page",
+        navigation_allowed=False,
+        page_lines=(PageLine(text, 0.1, 0.05, continuation_marker=prompt),),
+        provenance=CaptureProvenance(
+            capture_id=f"request-{at}",
+            run_id="run",
+            started_monotonic=at,
+            completed_monotonic=at,
+            requested_window_title=None,
+            window_id=1,
+            window_title=None,
+            owner_pid=2,
+            window_bounds=None,
+            capture_bounds=None,
+            output_dimensions=image.size,
+            success=True,
+            session_id=session,
+            frame_sequence=sequence,
+            layout_epoch=1,
+            # The worker may have acquired a static buffer well before the
+            # first request that delivered it to the reader.
+            acquired_monotonic=0.1,
         ),
     )
 
@@ -56,7 +100,7 @@ class PageQueueTests(unittest.TestCase):
         )
         self.worker = OCRFrameConsumer(self.reader, IncrementalDialogTracker())
 
-    def _consume(self, screen: ReadingObservation) -> None:
+    def _consume(self, screen: object) -> None:
         self.reader.capture.publish(screen, None, stop_event=self.reader.stop_event)
         self.worker.consume_next(self.reader.stop_event)
         self.reader.report_error.assert_not_called()
@@ -103,6 +147,66 @@ class PageQueueTests(unittest.TestCase):
         self.reader.accept_chunk.assert_not_called()
         self.reader.advance.callback.assert_not_called()
 
+    def _begin_prompted_tail(self) -> None:
+        first = page('"We left.')
+        opening = replace(
+            first, page_lines=(replace(first.page_lines[0], continuation_marker=True),)
+        )
+        self._consume(opening)
+        self._consume(opening)
+        self._play_all()
+        self._consume(captured_page('"We left. Night fell.', 1.0))
+
+    def test_repeated_buffer_does_not_confirm_a_partial_first_reply(self) -> None:
+        for at in (1.0, 1.1, 1.2):
+            self._consume(captured_page('"Night fell.', at))
+        self.assertFalse(self.speech.jobs)
+        self._consume(captured_page('"Night fell."', 1.3, sequence=2, prompt=True))
+        self._play_all()
+        self.assertEqual([x.text for x in self.played], ['"Night fell."'])
+
+    def test_generic_capture_preserves_buffer_identity(self) -> None:
+        self._begin_prompted_tail()
+        repeat = captured_page('"We left. Night fell.', 1.1)
+        self._consume(SimpleNamespace(**vars(repeat)))
+        self.assertFalse(self.speech.jobs)
+        fresh = captured_page('"We left. Night fell.', 1.2, sequence=2)
+        self._consume(SimpleNamespace(**vars(fresh)))
+        self._play_all()
+        self.assertEqual(self.played[-1].text, "Night fell.")
+
+    def test_same_buffer_does_not_confirm_a_missing_closing_quote(self) -> None:
+        self._begin_prompted_tail()
+        for at in (1.1, 1.2):
+            self._consume(captured_page('"We left. Night fell.', at))
+        self.assertFalse(self.speech.jobs)
+        final = captured_page('"We left. Night fell."', 1.3, sequence=2, prompt=True)
+        self._consume(final)
+        self._consume(final)
+        self._play_all()
+        self.assertEqual([x.text for x in self.played], ['"We left.', 'Night fell."'])
+
+    def test_new_buffer_with_the_same_text_confirms_the_ending(self) -> None:
+        self._begin_prompted_tail()
+        self._consume(captured_page('"We left. Night fell.', 1.1, sequence=2))
+        self._play_all()
+        self.assertEqual(self.played[-1].text, "Night fell.")
+
+    def test_reopened_source_can_reuse_a_sequence_number(self) -> None:
+        self._begin_prompted_tail()
+        self._consume(captured_page('"We left. Night fell.', 1.1, session="reopened"))
+        self._play_all()
+        self.assertEqual(self.played[-1].text, "Night fell.")
+
+    def test_idle_page_with_a_hidden_prompt_can_reuse_a_static_buffer(self) -> None:
+        self._begin_prompted_tail()
+        for at in (1.1, 1.2):
+            self._consume(captured_page('"We left. Night fell.', at))
+        self.assertFalse(self.speech.jobs)
+        self._consume(captured_page('"We left. Night fell.', 2.0))
+        self._play_all()
+        self.assertEqual([x.text for x in self.played], ['"We left.', "Night fell."])
+
     def test_stale_page_frame_cannot_commit_progress(self) -> None:
         screen = page("The text is only stable on two current captures.")
         self._consume(screen)
@@ -122,6 +226,22 @@ class PageQueueTests(unittest.TestCase):
         self.assertEqual(
             [chunk.text for chunk in self.played], [screen.page_lines[0].text]
         )
+
+    def test_marked_turn_keeps_queued_audio_and_never_advances(self) -> None:
+        start = page("Look.")
+        full = page("Look. The tide is turning.")
+        full = replace(
+            full, page_lines=(replace(full.page_lines[0], page_turn_marker=True),)
+        )
+        following = page("Boats drifted in the harbor.")
+        for frame in (start, full, following, following, following):
+            self._consume(frame)
+        self._play_all()
+        self.assertEqual(
+            [chunk.text for chunk in self.played],
+            ["Look.", "The tide is turning.", "Boats drifted in the harbor."],
+        )
+        self.reader.advance.callback.assert_not_called()
 
     def test_changing_page_layout_starts_a_different_document(self):
         page_a = page("A complete sentence.")

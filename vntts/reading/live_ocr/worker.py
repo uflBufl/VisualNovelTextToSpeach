@@ -82,6 +82,8 @@ class OCRFrameConsumer:
         self.admission = TrackerAdmissionDiagnostics(reader.pipeline.report)
         self.page_layout: ReadingLayout | None = None
         self.page_progress: PageProgress | None = None
+        self._page_buffer: object | None = None
+        self._buffer_since: float | None = None
 
     def consume_next(self, stop_event: Event) -> None:
         reader = self.reader
@@ -177,13 +179,30 @@ class OCRFrameConsumer:
             snapshot, retry=retry, dialog=self._retry_dialog(tracker, recognition)
         )
 
+    def _recent_page_repeat(
+        self, buffer_id: object | None, captured_at: float | None
+    ) -> bool:
+        # Use the first observation on the reader's clock. Repeated capture
+        # requests must not restart the idle timeout on a static screen.
+        if buffer_id is None or buffer_id != self._page_buffer:
+            self._page_buffer = buffer_id
+            self._buffer_since = captured_at
+            return False
+        return (
+            captured_at is not None
+            and self._buffer_since is not None
+            and not self.dialogue.tracker.idle_elapsed(self._buffer_since, captured_at)
+        )
+
     def _process_page(self, context: FrameContext, screen: ReadingObservation) -> None:
         reader = self.reader
         ocr = reader.pipeline.ocr
         if not ocr.call("validating-page-focus", reader.capture.is_focused):
             return
         snapshot = context.latest
-        capture_id, _ = frame_capture_evidence(snapshot.frame)
+        capture_id, captured_at = frame_capture_evidence(snapshot.frame)
+        if captured_at is None:
+            captured_at = snapshot.captured_at
         ocr.progress("tracking-page")
         with ExitStack() as reports, reader.state_lock:
             if (
@@ -194,7 +213,13 @@ class OCRFrameConsumer:
             if self.page_progress is None or self.page_layout != screen.layout:
                 self.page_layout = screen.layout
                 self.page_progress = PageProgress()
-            texts = self.page_progress.observe(screen.page_lines)
+                self._page_buffer = None
+            texts = self.page_progress.observe(
+                screen.page_lines,
+                recent_repeat=self._recent_page_repeat(
+                    screen.page_buffer_id, captured_at
+                ),
+            )
             reader._record_route_observation(snapshot, "ocr")
             if texts:
                 reader.requests.admit_page_locked(texts, reports, capture_id=capture_id)

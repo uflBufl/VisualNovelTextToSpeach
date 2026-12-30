@@ -330,6 +330,7 @@ class ReadingCapture:
             provenance_handler=partial(self.record_provenance, request.reader),
             layout_session=self.layout,
             layout_context=(request.settings.active_profile_id, calibration),
+            read_screen_pages=request.settings.read_screen_pages,
             scene_region=(
                 calibration.scene if request.settings.discover_text_layouts else None
             ),

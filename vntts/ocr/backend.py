@@ -14,6 +14,7 @@ from vntts.ocr.parsing import (
     normalize_recognized_speaker,
     parse_recognized_dialog,
 )
+from vntts.ocr.rapidocr_inputs import model_config
 from vntts.ocr.regions import OCRRegions
 from vntts.ocr.result import OCRResult, default_minimum_ocr_confidence
 
@@ -56,7 +57,13 @@ class RapidOCRBackend:
                 raise RuntimeError(
                     "RapidOCR is not installed. Run `uv sync`."
                 ) from error
-            engine = RapidOCR()
+            rapid = RapidOCR()
+            rapid.cfg = model_config(rapid.cfg)
+            # RapidOCR 3.9 constructs the detector eagerly, before the first call.
+            if rapid.text_det is not None:
+                rapid.text_det.mean = rapid.cfg.Det.mean
+                rapid.text_det.std = rapid.cfg.Det.std
+            engine = rapid
         self.engine = engine
 
     def recognize(

@@ -2,15 +2,45 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from vntts.ocr.backend import RapidOCRBackend
+from vntts.ocr.foreground import InkThreshold
+from vntts.ocr.layout import visible_speaker_span
 from vntts.ocr.parsing import is_speaker_ocr_noise
 from vntts.ocr.pipeline import recognize_dialog_image_result
 from vntts.ocr.regions import DialogRegion, OCRRegions
 
 
 class SpeakerOCRNoiseTest(unittest.TestCase):
+    def test_detached_scenery_word_spanning_the_name_line_is_trimmed(self):
+        image = Image.new("L", (278, 64), 24)
+        draw = ImageDraw.Draw(image)
+        draw.text((8, 12), "Ada Linn", fill=248, font_size=32)
+        draw.line(((190, 16), (222, 43), (238, 20), (262, 44)), fill=143, width=5)
+        draw.ellipse((227, 10, 261, 40), outline=160, width=3)
+        boxes = [(8, 19, 65, 44), (73, 21, 134, 44), (185, 3, 277, 64)]
+        for inverted, source in ((False, image), (True, ImageOps.invert(image))):
+            for expected_ink in (None, InkThreshold(not inverted, 131)):
+                with self.subTest(inverted=inverted, expected_ink=expected_ink):
+                    self.assertEqual(
+                        visible_speaker_span(source, boxes, expected_ink), slice(0, 2)
+                    )
+
+    def test_name_words_can_be_far_apart_and_drawn_over_different_backgrounds(self):
+        for first_x in (8, 96):
+            with self.subTest(first_x=first_x):
+                image = Image.new("L", (278, 64), 24)
+                draw = ImageDraw.Draw(image)
+                draw.rectangle((169, 0, 277, 63), fill=132)
+                draw.text((first_x, 12), "Ada", fill=248, font_size=32)
+                draw.text((182, 12), "Linn", fill=175, font_size=32)
+                boxes = [(first_x, 19, first_x + 57, 44), (182, 21, 243, 44)]
+                self.assertEqual(
+                    visible_speaker_span(image, boxes, InkThreshold(True, 131)),
+                    slice(0, 2),
+                )
+
     def test_plausible_names_and_unknown_aliases_keep_their_confidence_guard(self):
         for name in (
             "X",

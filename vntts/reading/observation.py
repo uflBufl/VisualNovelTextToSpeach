@@ -1,7 +1,7 @@
 """Screen evidence used by recognition, speech history and navigation."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from vntts.reading.documents import PageLine, ReadingDocument
@@ -35,6 +35,8 @@ class ReadingObservation:
     silent_event_id: str | None = None
     document: ReadingDocument | None = None
     page_lines: tuple[PageLine, ...] = ()
+    # Opaque within a capture session. Identical pixels can be new observations.
+    page_buffer_id: object | None = field(default=None, repr=False, compare=False)
 
     @property
     def layout(self) -> ReadingLayout:
@@ -110,4 +112,5 @@ def observation_for(frame: object) -> ReadingObservation:
         silent_event_id=getattr(frame, "silent_event_id", None),
         document=getattr(frame, "document", None),
         page_lines=getattr(frame, "page_lines", ()),
+        page_buffer_id=getattr(frame, "page_buffer_id", None),
     )

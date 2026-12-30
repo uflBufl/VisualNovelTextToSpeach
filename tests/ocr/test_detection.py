@@ -1,5 +1,7 @@
+import gc
 import sys
 import unittest
+import weakref
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +17,7 @@ from vntts.model_assets import ModelDownloadCancelled
 from vntts.ocr.detection import (
     ScreenTextDetector,
     StoryTextModelRequired,
+    _configure_cpu,
     cached_text_detection_models,
     prepare_text_detection_models,
 )
@@ -143,6 +146,135 @@ class TextModelPreparationTest(unittest.TestCase):
 
 
 class ScreenTextDetectorTest(unittest.TestCase):
+    def configured_detector(self, detect, recognizer):
+        # Exercise RapidOCR's real preprocessing, batching and decoding
+        # without model weights or mocks retaining inference buffers.
+        with (
+            TemporaryDirectory() as temporary,
+            patch(
+                "rapidocr.ch_ppocr_det.main.get_engine", return_value=lambda _: detect
+            ),
+            patch("rapidocr.ch_ppocr_rec.main.get_engine", return_value=recognizer),
+            patch("onnxruntime.InferenceSession", return_value=object()),
+        ):
+            model = Path(temporary) / "model.onnx"
+            model.touch()
+            detector = ScreenTextDetector(detector_path=model, recognizer_path=model)
+            detector._load_models()
+            return detector
+
+    def test_detector_batch_matches_rapidocr_for_every_channel_value(self):
+        from rapidocr.ch_ppocr_det.utils import DetPreProcess
+
+        from vntts.ocr.rapidocr_detector import DetectorInput
+
+        args = 256, "max", [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+        reference = DetPreProcess(*args)
+        prepare = DetectorInput(*args)
+        ramp = np.arange(256, dtype=np.uint8)
+        colors = np.stack((ramp, ramp[::-1], np.roll(ramp, 41)), axis=-1)
+        for dtype in (np.float32, np.float64):
+            for op in (reference, prepare):
+                op.mean = np.asarray(args[2], dtype=dtype)
+                op.std = np.asarray(args[3], dtype=dtype)
+            for height, width in ((32, 256), (139, 313), (205, 97)):
+                with self.subTest(dtype=dtype, height=height, width=width):
+                    pixels = np.resize(colors, (height, width, 3))
+                    batch = prepare(pixels)
+                    self.assertTrue(batch.flags.c_contiguous)
+                    np.testing.assert_array_equal(batch, reference(pixels), strict=True)
+        self.assertIsNone(prepare(colors[None, ...]))
+
+    def test_preprocessing_releases_the_frame_before_cyclic_collection(self):
+        batches = []
+
+        def empty_map(batch):
+            batches.append(batch.shape)
+            return np.zeros((1, 1, *batch.shape[-2:]), dtype=np.float32)
+
+        detector = self.configured_detector(
+            empty_map,
+            lambda _: SimpleNamespace(
+                have_key=lambda: True, get_character_list=lambda: ["a"]
+            ),
+        )
+        frame = Image.new("RGB", (192, 128))
+        reference = weakref.ref(frame)
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            detector.detect(frame, detect_anecdotes=False)
+            del frame
+            self.assertTrue(batches)
+            self.assertIsNone(reference())
+        finally:
+            if enabled:
+                gc.enable()
+
+    def test_padded_recognition_reuse_keeps_current_boxes_and_order(self):
+        from rapidocr.inference_engine.onnxruntime import OrtInferSession
+
+        sizes = []
+
+        class FakeEngine(OrtInferSession):
+            def __init__(self, _cfg):
+                pass
+
+            def have_key(self):
+                return True
+
+            def get_character_list(self):
+                return ["A", "B", "C"]
+
+            def __call__(self, batch):
+                sizes.append(len(batch))
+                classes = np.rint(batch[:, 0, 0, 0]).astype(int) + 2
+                return np.eye(5, dtype=np.float32)[classes, None]
+
+        detector = self.configured_detector(None, FakeEngine)
+        first = DialogRegion(0, 0, 1, 0.1)
+        second = DialogRegion(0, 0.1, 1, 0.1)
+        boxes = [first, second]
+        dark = np.zeros((24, 80, 3), dtype=np.uint8)
+        gray = np.full((24, 64, 3), 128, dtype=np.uint8)
+        bright = np.full((24, 100, 3), 255, dtype=np.uint8)
+        wide = np.full((24, 360, 3), 255, dtype=np.uint8)
+        detect = detector._recognize_lines
+        self.assertEqual(
+            detect(boxes, [dark, gray]),
+            (TextLine(first, "A", 100), TextLine(second, "B", 100)),
+        )
+        expected = (TextLine(first, "B", 100), TextLine(second, "C", 100))
+        self.assertEqual(detect(boxes, [gray, bright]), expected)
+        self.assertEqual(detect(boxes, [gray, wide]), expected)
+        if hasattr(OrtInferSession, "infer_argmax"):
+            self.assertEqual(sizes, [2, 1, 2])
+        else:
+            self.assertEqual(sizes, [2, 2, 2])
+
+    def test_inference_leaves_cpu_headroom_and_sleeps_when_idle(self):
+        from onnxruntime import SessionOptions
+
+        for cpus, limit, threads in (
+            (None, 4, 1),
+            (1, 2, 1),
+            (2, 4, 1),
+            (5, 4, 2),
+            (8, 4, 4),
+            (32, 2, 2),
+        ):
+            with (
+                self.subTest(cpus=cpus, limit=limit),
+                patch("vntts.ocr.detection.os.process_cpu_count", return_value=cpus),
+            ):
+                options = SessionOptions()
+                _configure_cpu(options, thread_limit=limit)
+                self.assertEqual(options.intra_op_num_threads, threads)
+                self.assertEqual(options.inter_op_num_threads, 1)
+                for pool in ("intra_op", "inter_op"):
+                    key = f"session.{pool}.allow_spinning"
+                    self.assertEqual(options.get_session_config_entry(key), "0")
+
     def detector(self, boxes, texts=("Text",), scores=(0.9,)):
         detector = ScreenTextDetector()
         detector._load_models = Mock()
@@ -169,6 +301,18 @@ class ScreenTextDetectorTest(unittest.TestCase):
         original_pixels, crop_box = detector._crop_line.call_args.args
         self.assertEqual(original_pixels.shape, (640, 1280, 3))
         np.testing.assert_allclose(crop_box[0], [128, 64])
+
+    def test_detector_and_line_crops_receive_the_original_bgr_values(self):
+        source = np.arange(19 * 23 * 4, dtype=np.uint8).reshape(19, 23, 4)
+        expected = source[:, :, 2::-1]
+        detector = self.detector([[[1, 2], [20, 2], [20, 14], [1, 14]]])
+        detector.detect(Image.fromarray(source))
+        for pixels in (
+            detector._detector.call_args.args[0],
+            detector._crop_line.call_args.args[0],
+        ):
+            self.assertTrue(pixels.flags.c_contiguous)
+            np.testing.assert_array_equal(pixels, expected)
 
     def test_empty_frame_detections_skip_recognition(self):
         for boxes in (None, []):

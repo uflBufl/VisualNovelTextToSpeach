@@ -112,6 +112,16 @@ class CapturedDialogFrame(ReadingObservation):
     )
 
     def __post_init__(self) -> None:
+        if self.layout.page:
+            source = self.provenance
+            buffer_id = (
+                (source.session_id, source.layout_epoch, source.frame_sequence)
+                if isinstance(source, CaptureProvenance)
+                and source.session_id is not None
+                and source.frame_sequence is not None
+                else None
+            )
+            object.__setattr__(self, "page_buffer_id", buffer_id)
         if not self.uses_dialogue_region:
             object.__setattr__(self, "ocr_regions", None)
             object.__setattr__(self, "_layout", None)
@@ -186,6 +196,7 @@ class DialogLayoutSession:
         source = frame.provenance
         signature = (
             context,
+            frame.layout.page,
             frame.image.size,
             None
             if source is None
@@ -286,6 +297,31 @@ def _capture_regions(
     return dialogue, ocr_regions if ocr_regions is not None else split
 
 
+def _captured_frame(
+    image: Image.Image,
+    capture_ms: float,
+    ocr_regions: OCRRegions | None,
+    *,
+    provenance: CaptureProvenance | None,
+    canonical_image: Image.Image | None,
+    capture_region: DialogRegion,
+    read_screen_pages: bool,
+) -> CapturedDialogFrame:
+    # Page selection always uses the window, even when it finds no text.
+    # Only dialogue needs the speaker/body split at frame construction.
+    return CapturedDialogFrame(
+        image,
+        capture_ms,
+        ocr_regions,
+        provenance=provenance,
+        canonical_image=canonical_image,
+        capture_region=capture_region,
+        layout_id="screen-page" if read_screen_pages else "dialogue",
+        layout_kind="page" if read_screen_pages else "dialogue",
+        navigation_allowed=not read_screen_pages,
+    )
+
+
 def capture_live_frame(
     screenshot_directory: PathInput,
     capture_target: object | None = None,
@@ -298,6 +334,7 @@ def capture_live_frame(
     layout_session: DialogLayoutSession | None = None,
     layout_context: object = None,
     scene_region: DialogRegion | None = None,
+    read_screen_pages: bool = False,
 ) -> CapturedDialogFrame:
     region, ocr_regions = _capture_regions(region, ocr_regions)
     capture_started = clock()
@@ -321,13 +358,14 @@ def capture_live_frame(
         # only needs its own pixels, including in replay capture.
         canonical_handler=canonical_frames.append if scene_region is not None else None,
     )
-    frame = CapturedDialogFrame(
+    frame = _captured_frame(
         image=image,
         capture_ms=(clock() - capture_started) * 1000,
         ocr_regions=ocr_regions,
         provenance=records[-1] if records else None,
         canonical_image=canonical_frames[-1] if canonical_frames else None,
         capture_region=region,
+        read_screen_pages=read_screen_pages,
     )
     return (
         frame
@@ -712,6 +750,7 @@ def analyze_dialog_snapshot(
     capture_context: Callable[[], AbstractContextManager[None]] | None = None,
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None,
     prefer_dialogue: bool = False,
+    read_screen_pages: bool = False,
     cancel: Event | Callable[[], bool] | None = None,
     frame_observer: Callable[[CapturedDialogFrame], None] | None = None,
 ) -> tuple[Image.Image, Path | None, OCRResult]:
@@ -739,15 +778,14 @@ def analyze_dialog_snapshot(
     ocr_started = clock()
     precomputed = None
     dialogue_error = None
-    # Resolve the divider before either route. A readable first pass can skip
-    # scene detection, but diagnostics and history still need the same split.
-    selected = CapturedDialogFrame(
+    selected = _captured_frame(
         image,
         capture_ms,
         ocr_regions,
         provenance=provenance[-1] if provenance else None,
         canonical_image=canonical.pop() if canonical else None,
         capture_region=region,
+        read_screen_pages=read_screen_pages,
     )
     ocr_regions = selected.ocr_regions
     if prefer_dialogue:
@@ -884,6 +922,7 @@ class DialogRead:
     frame_selector: Callable[[CapturedDialogFrame], CapturedDialogFrame] | None = None
     prefer_dialogue: bool = True
     _: KW_ONLY
+    read_screen_pages: bool = False
     frame_observer: Callable[[CapturedDialogFrame], None] | None = None
     cancelled: Callable[[], bool] | None = None
 
@@ -906,6 +945,7 @@ class DialogRead:
             result_resolver=self.result_resolver,
             frame_selector=self.frame_selector,
             prefer_dialogue=self.prefer_dialogue,
+            read_screen_pages=self.read_screen_pages,
             capture_context=capture_context,
             frame_observer=self.frame_observer,
             cancel=self.cancelled,

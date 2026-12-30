@@ -170,6 +170,7 @@ class SnapshotSource:
             ),
             frame_selector=select,
             prefer_dialogue=prefer_dialogue,
+            read_screen_pages=settings.read_screen_pages,
             cancelled=cancelled,
         )
         if delivery is not None:

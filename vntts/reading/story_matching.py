@@ -18,6 +18,7 @@ from vntts.reading.dialogue import (
     story_position,
 )
 from vntts.reading.live import LiveDialogReader
+from vntts.reading.live_ocr.contracts import RecognizedDialog
 from vntts.reading.matching.matcher import DialogueMatcher
 from vntts.reading.sequence.candidates import SequenceCandidates
 from vntts.reading.transition import TransitionKind
@@ -60,9 +61,13 @@ class StoryMatch:
     automatic: bool
     has_plan: bool
     sequence: SequenceCandidates | None
-    fully_observed_line_id: str | None
+    fully_observed: RecognizedDialog | None
     transition: TransitionKind
     confirmation: Confirmation
+
+    @property
+    def fully_observed_line_id(self) -> str | None:
+        return self.fully_observed.line_id if self.fully_observed is not None else None
 
     @cached_property
     def line_ids(self) -> tuple[str, ...] | None:
@@ -118,6 +123,13 @@ class StoryMatch:
                 line_ids,
                 confident=confident,
                 confirming=confirmation_line_id is not None,
+            )
+        if line is not None and match == "appending":
+            # Keep tracking the spoken line without committing a half-typed
+            # extension as part of the prefix for the next frame.
+            return StoryOCRResolution(
+                replace(result, character=line.speaker, text=line.text),
+                "expected-incomplete",
             )
         if line is None and confident and self.automatic and self.sequence is None:
             if (
@@ -195,6 +207,61 @@ class StoryMatch:
             self.matcher.last_resolution_diagnostics,
         )
 
+    def _match_appended_text(
+        self, speaker: str, text: str
+    ) -> tuple[ChapterDialogue, str] | None:
+        """A live dialogue box may retain several previously spoken lines."""
+        previous = self.fully_observed
+        if previous is None or not previous.line_id or self.reader is None:
+            return None
+        if speaker and dialogue_keys.normalized(speaker) != dialogue_keys.normalized(
+            previous.character
+        ):
+            return None
+        # Compare the entire box, including older lines that may have reflowed.
+        # Keep punctuation in the new text for pauses such as "I...".
+        prior, _ = self.corrections.correct_text(
+            previous.observed_text or previous.text
+        )
+        prefix = dialogue_keys.normalized(prior)
+        last = dialogue_keys.normalized(previous.text)
+        if not last or (prefix != last and not prefix.endswith(" " + last)):
+            return None
+        tail = dialogue_keys.after_prefix(text, prefix)
+        if tail is None:
+            return None
+        current, _, _ = story_ocr_anchor(
+            self.reader, self.matcher, allow_advance_origin=False
+        )
+        if current is None or current.line_id != previous.line_id:
+            return None
+        if not tail:
+            return (
+                current,
+                "expected-normalized-exact"
+                if speaker
+                else "expected-normalized-text-only",
+            )
+        successor = _unique_successor(
+            self.matcher.chapter_rows(current.chapter), current
+        )
+        if (
+            successor is None
+            or not successor.line_id
+            or successor.speaker != current.speaker
+        ):
+            return None
+        line, match = self.matcher.resolve_exact_among(
+            speaker, tail, (successor.line_id,), update_context=False
+        )
+        if line is not None:
+            return line, match
+        if dialogue_keys.normalized(successor.text).startswith(
+            dialogue_keys.normalized(tail)
+        ):
+            return current, "appending"
+        return None
+
     def _match_complete_text(
         self,
         speaker: str,
@@ -238,6 +305,15 @@ class StoryMatch:
                 prefer_synthesis=True,
                 fully_observed_line_id=self.fully_observed_line_id,
             )
+            if (
+                line is None
+                and not confirming
+                and self.sequence is None
+                and match in {"expected-no-match", "no-expected-candidates"}
+            ):
+                appended = self._match_appended_text(speaker, text)
+                if appended is not None:
+                    return appended
         if not confident and (
             match not in {"expected-exact", "expected-text-only"}
             or (confirming and speaker and match != "expected-exact")

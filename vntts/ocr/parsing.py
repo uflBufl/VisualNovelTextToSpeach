@@ -167,7 +167,7 @@ def calculate_ocr_confidence(data: OcrData) -> float:
 _WordBox = tuple[str, int, int, int, int]
 
 
-def _words_by_line(data: OcrData) -> Iterator[list[_WordBox]]:
+def words_by_line(data: OcrData) -> Iterator[list[_WordBox]]:
     grouped_words: dict[tuple[object, object, object], list[_WordBox]] = {}
     for position, raw_text in enumerate(data.get("text", [])):
         if not isinstance(raw_text, str):
@@ -207,7 +207,7 @@ def _words_by_line(data: OcrData) -> Iterator[list[_WordBox]]:
 
 def extract_ocr_lines(data: OcrData) -> list[OCRLine]:
     lines = []
-    for words in _words_by_line(data):
+    for words in words_by_line(data):
         left = min(word[1] for word in words)
         top = min(word[2] for word in words)
         right = max(word[1] + word[3] for word in words)
@@ -247,21 +247,89 @@ def _split_initial(word: _WordBox, image: Image.Image) -> list[_WordBox] | None:
     ]
 
 
+def _split_quoted_initial(
+    words: list[_WordBox], prefix: str, image: Image.Image
+) -> list[_WordBox]:
+    prefix_tokens = prefix.split()
+    prefix_boxes = words[: len(prefix_tokens)]
+    if [word[0] for word in prefix_boxes] != prefix_tokens:
+        return []
+
+    left = prefix_boxes[0][1]
+    top = min(box[2] for box in prefix_boxes)
+    right = prefix_boxes[-1][1] + prefix_boxes[-1][3]
+    bottom = max(box[2] + box[4] for box in prefix_boxes)
+    if not (0 <= left < right <= image.width and 0 <= top < bottom <= image.height):
+        return []
+
+    # Tesseract can put the opening quote and the stem in one word box.
+    # The quote is short ink near the top, separated from the rightmost stroke.
+    ink = np.asarray(image.crop((left, top, right, bottom))) < 128
+    columns = np.flatnonzero(ink.any(axis=0))
+    gaps = np.flatnonzero(np.diff(columns) > 1)
+    if not gaps.size:
+        return []
+    quote_end = int(columns[gaps[-1]]) + 1
+    start, end = int(columns[gaps[-1] + 1]), int(columns[-1]) + 1
+    quote_rows = np.flatnonzero(ink[:, :quote_end].any(axis=1))
+    rows = np.flatnonzero(ink[:, start:end].any(axis=1))
+    stem_top, stem_bottom = int(rows[0]), int(rows[-1]) + 1
+    height = stem_bottom - stem_top
+    if (
+        abs(int(quote_rows[0]) - stem_top) > height / 5
+        or int(quote_rows[-1]) >= stem_top + height / 2
+        or start - quote_end > height / 2
+    ):
+        return []
+    return [
+        ("|", left + start, top + stem_top, end - start, height),
+        *words[len(prefix_tokens) :],
+    ]
+
+
+def _initial_stroke_reference(
+    sample: np.ndarray, height: int, *, grayscale: bool
+) -> float | None:
+    ink = sample < 128
+    edges = np.diff(np.pad(ink.astype(np.int8), ((0, 0), (1, 1))), axis=1)
+    rows, starts = np.nonzero(edges == 1)
+    ends = np.nonzero(edges == -1)[1]
+    runs = ends - starts
+    stems = (runs > height * 0.04) & (runs < height * 0.35)
+    if not stems.any():
+        return None
+    if not grayscale:
+        return float(np.quantile(runs[stems], 1 / 3))
+
+    # Binary runs can round down by a pixel and hide the difference between
+    # a cap-height I and a thinner literal pipe. Include their gray edges.
+    intensity = np.pad(np.cumsum(255 - sample, axis=1), ((0, 0), (1, 0)))
+    left = np.maximum(0, starts[stems] - 1)
+    right = np.minimum(sample.shape[1], ends[stems] + 1)
+    weight = intensity[rows[stems], right] - intensity[rows[stems], left]
+    return float(np.median(weight) / 255)
+
+
 def recover_initial_pronoun(
     text: str, data: OcrData, image: Image.Image, language: str
 ) -> str:
     """Disambiguate an English initial using the same line's printed strokes."""
+    quote = re.match(r"""["'“‘] *(?=\| )""", text)
+    initial_at = quote.end() if quote else 0
+    candidate = text[initial_at:]
     # Tesseract sometimes capitalizes the word after a bar as the start
     # of a sentence. Require more prose in that case, not a menu label.
     if (
-        not re.match(r"(?:[Il|][a-z]|\| (?:[a-z]|[A-Z][a-z]+ [a-z]))", text)
-        or "|" in text[1:]
+        not re.match(r"(?:[Il|][a-z]|\| (?:[a-z]|[A-Z][a-z]+ [a-z]))", candidate)
+        or "|" in candidate[1:]
         or language.casefold() not in {"eng", "en"}
         or not has_ocr_geometry(data)
     ):
         return text
-    words = next(_words_by_line(data), [])
-    if not words or words[0][0] != text.split(maxsplit=1)[0]:
+    words = next(words_by_line(data), [])
+    if quote:
+        words = _split_quoted_initial(words, text[: initial_at + 1], image)
+    if not words or words[0][0] != candidate.split(maxsplit=1)[0]:
         return text
     merged = words[0][0] != "|"
     if merged:
@@ -269,7 +337,7 @@ def recover_initial_pronoun(
         if split is None:
             return text
         words[:1] = split
-    elif len(words) < 2 or not text[2:].startswith(words[1][0]):
+    elif len(words) < 2 or not candidate[2:].startswith(words[1][0]):
         return text
     _, x, y, width, height = words[0]
     # A pipe often descends below the baseline. In some sans-serif fonts
@@ -286,27 +354,32 @@ def recover_initial_pronoun(
     ):
         return text
     glyph = np.asarray(image.crop((x, y, x + width, y + height)))
-    if np.mean(glyph < 128) < 0.85 or not (glyph < 128).any(axis=1).all():
+    foreground = glyph < 128
+    if not foreground.any(axis=1).all():
         return text
 
     # Sample the lower middle of nearby letters, away from caps and serifs.
     # Curves and joins widen runs, so compare with the thinner part of the
     # distribution. Count partial edge pixels in the initial stroke.
     start, stop = height // 2, height * 4 // 5
-    sample = image.crop((left, y + start, right, y + stop))
-    ink = np.asarray(sample) < 128
-    edges = np.diff(np.pad(ink.astype(np.int8), ((0, 0), (1, 1))), axis=1)
-    runs = np.nonzero(edges == -1)[1] - np.nonzero(edges == 1)[1]
-    stems = runs[(runs > height * 0.04) & (runs < height * 0.35)]
-    stroke = (255 - glyph[start:stop]).mean() * width / 255
-    if not stems.size:
+    if quote:
+        # A few wider pixels at the ends can expand the split OCR box.
+        middle = foreground[start:stop]
+        columns = np.flatnonzero(middle.any(axis=0))
+        foreground = middle[:, columns[0] : columns[-1] + 1]
+    if foreground.mean() < 0.85:
         return text
-    reference = np.quantile(stems, 1 / 3)
-    initial = text[0]
+    sample = np.asarray(image.crop((left, y + start, right, y + stop)))
+    reference = _initial_stroke_reference(sample, height, grayscale=bool(quote))
+    if reference is None:
+        return text
+    stroke = (255 - glyph[start:stop]).mean() * width / 255
+    initial = candidate[0]
     if stroke >= reference:
         initial = "I"
     elif (
-        initial == "|"
+        not quote
+        and initial == "|"
         and 12 <= width <= height / 6
         and reference - stroke <= 1
         and len(words) >= 4
@@ -320,7 +393,7 @@ def recover_initial_pronoun(
             and left - x - width <= np.median(gaps) + reference / 2
         ):
             initial = "l"
-    return initial + " " + (text[1:] if merged else text[2:])
+    return text[:initial_at] + initial + " " + candidate[1 if merged else 2 :]
 
 
 def crop_dialog_text(image: Image.Image, speaker_line: OCRLine) -> Image.Image:

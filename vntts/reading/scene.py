@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from vntts.dialog_capture import CapturedDialogFrame
 from vntts.games import create_anecdote_reading
 from vntts.games.captions import select_caption
-from vntts.ocr.detection import SCENE_DETECTION_MAX_SIDE
 from vntts.ocr.result import OCRResult
 from vntts.ocr.timeout import CancellationSignal, OCRPreviewCancelled
 from vntts.reading.dialogue import StoryMatchingCancelled
@@ -250,8 +249,6 @@ class ReadingScene:
             else None
         )
         sources = SceneDocuments(documents, map_reader)
-        image = frame.canonical_image
-        assert image is not None
         detection = app.ocr.detect_scene(
             frame,
             story_region,
@@ -260,7 +257,7 @@ class ReadingScene:
             detect_anecdotes=detect_anecdotes and not read_screen_pages,
             preview=preview,
             require_model=require_model,
-            detailed=read_screen_pages and max(image.size) > SCENE_DETECTION_MAX_SIDE,
+            page_minimum=minimum if read_screen_pages else None,
         )
         app.recognition.require_current(request.lease)
         if read_screen_pages:

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from hashlib import sha256
 from itertools import pairwise
+from math import inf, nextafter
 from time import monotonic
 from typing import TYPE_CHECKING
 from unicodedata import normalize
@@ -234,8 +235,13 @@ class IncrementalDialogTracker:
         if stable_text != self.stable_text:
             self.stable_text = stable_text
             self.last_stable_change_at = now
-        idle = now - self.last_change_at >= self.idle_flush_seconds
+        idle = self.idle_elapsed(self.last_change_at, now)
         return self._emit_stable(character, stable_text, idle=idle)
+
+    def idle_elapsed(self, since: float, now: float) -> bool:
+        # An exact millisecond boundary can round one float below its
+        # deadline, e.g. 0.6 compared with 0.2 + 0.4.
+        return nextafter(now, inf) >= since + self.idle_flush_seconds
 
     def _emit_stable(
         self, character: str, stable_text: str, *, idle: bool
@@ -556,7 +562,7 @@ class IncrementalDialogTracker:
             or bool(self.committed_text)
             and self._comparison_key(self.committed_text)
             == self._comparison_key(self.stable_text)
-        ) and self.clock() - self.last_stable_change_at >= self.idle_flush_seconds
+        ) and self.idle_elapsed(self.last_stable_change_at, self.clock())
 
     def _is_new_dialog(self, character: str, text: str) -> bool:
         if not self.latest_text:

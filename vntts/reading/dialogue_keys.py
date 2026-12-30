@@ -6,6 +6,8 @@ import unicodedata
 from vntts.dialog import is_symbol_only_text, symbol_text_key
 from vntts.story_text_matching import is_letter_ellipsis, prepare_text
 
+_WORDS = re.compile(r"\w+")
+
 
 def normalized(value: object) -> str:
     if is_symbol_only_text(value):
@@ -13,7 +15,19 @@ def normalized(value: object) -> str:
     # OCR engines disagree on whether an apostrophe is straight, curly, or a
     # word boundary. Treat every form as a boundary so captured ``it's`` and
     # ``it’s`` compare identically.
-    return " ".join(re.findall(r"\w+", str(value).casefold()))
+    return " ".join(_WORDS.findall(str(value).casefold()))
+
+
+def after_prefix(text: str, prefix: str) -> str | None:
+    """Skip the normalized words of a retained box, preserving new punctuation."""
+    folded = text.casefold()
+    words = _WORDS.finditer(folded)
+    for expected in prefix.split():
+        word = next(words, None)
+        if word is None or word[0] != expected:
+            return None
+    first = next(words, None)
+    return folded[first.start() :] if first is not None else ""
 
 
 def exact(value: object) -> str:
