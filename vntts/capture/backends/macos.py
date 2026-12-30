@@ -113,15 +113,14 @@ class MacOSWindowBackend:
             )
         return windows
 
-    def list_windows(self) -> list[WindowInfo]:
+    def list_windows(self, *, include_hidden: bool = False) -> list[WindowInfo]:
         quartz = self.quartz
+        if include_hidden:
+            return self._list_windows(getattr(quartz, "kCGWindowListOptionAll"))
         return self._list_windows(
             getattr(quartz, "kCGWindowListOptionOnScreenOnly")
             | getattr(quartz, "kCGWindowListExcludeDesktopElements")
         )
-
-    def list_calibration_windows(self) -> list[WindowInfo]:
-        return self._list_windows(getattr(self.quartz, "kCGWindowListOptionAll"))
 
     def _list_windows(self, option: int) -> list[WindowInfo]:
         values = self._copy_windows(option, getattr(self.quartz, "kCGNullWindowID"))
@@ -269,7 +268,7 @@ class MacOSWindowBackend:
     ) -> bool:
         windows = [
             candidate
-            for candidate in self.list_calibration_windows()
+            for candidate in self.list_windows(include_hidden=True)
             if candidate.process_id == window.process_id
         ]
         # App activation cannot select an exact window; avoid another same-app window.

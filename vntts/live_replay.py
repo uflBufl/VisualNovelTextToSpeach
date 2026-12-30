@@ -20,7 +20,6 @@ from threading import TIMEOUT_MAX, Condition, Event, Lock, RLock, Thread
 from time import monotonic
 from typing import NotRequired, Protocol, TypeAlias, TypedDict
 
-import numpy as np
 from durable_file import atomic_write_json
 from PIL import Image
 from vntts_artifacts.generated_audio import (
@@ -69,6 +68,8 @@ from vntts.reading.sequence.cursor import (
 )
 from vntts.reading.sequence.status import LiveSequenceStatus
 from vntts.reading.tracking import SpeechChunk
+from vntts.release_backends import POCKET_18M_MODEL, POCKET_DEFAULT_MODEL
+from vntts.replay_audio import ReplayAudioOutput
 from vntts.settings import (
     AppSettings,
     audio_source_policies,
@@ -117,12 +118,6 @@ class ReplayLedgerEvent(TypedDict):
     sha256: str | None
     consumed: NotRequired[bool]
     skip_reason: NotRequired[str | None]
-
-
-class ReplayPlayback(TypedDict):
-    sample_rate: int
-    sample_count: int
-    pcm_sha256: str
 
 
 class ReplayFrameSnapshot(TypedDict):
@@ -235,60 +230,6 @@ class LiveReplayCorpus:
     story_document: JsonObject
     generated_audio_manifest: GeneratedAudioManifestBinding | None = None
     live_sequence: LiveReplaySequenceBinding | None = None
-
-
-class ReplayAudioOutput:
-    """Device-free output that still consumes exact generated PCM."""
-
-    def __init__(self) -> None:
-        self.played: list[ReplayPlayback] = []
-
-    def query_devices(self, *, kind: str) -> dict[str, int]:
-        return {"default_samplerate": 24_000}
-
-    @contextmanager
-    def OutputStream(
-        self, *, samplerate: int, **_options: object
-    ) -> Generator[_ReplayPcmStream, None, None]:
-        stream = _ReplayPcmStream(self, samplerate)
-        try:
-            yield stream
-        finally:
-            if stream.blocks:
-                self.play(np.concatenate(stream.blocks), samplerate, latency="replay")
-
-    def play(
-        self,
-        audio: object,
-        sample_rate: int,
-        *,
-        latency: object,
-    ) -> None:
-        samples = np.asarray(audio, dtype="<f4")
-        self.played.append(
-            {
-                "sample_rate": int(sample_rate),
-                "sample_count": len(samples),
-                "pcm_sha256": hashlib.sha256(samples.tobytes()).hexdigest(),
-            }
-        )
-
-    def wait(self) -> None:
-        return None
-
-    def stop(self) -> None:
-        return None
-
-
-class _ReplayPcmStream:
-    def __init__(self, output: ReplayAudioOutput, sample_rate: int) -> None:
-        self.output = output
-        self.sample_rate = sample_rate
-        self.blocks: list[np.ndarray] = []
-
-    def write(self, samples: object) -> bool:
-        self.blocks.append(np.asarray(samples, dtype="<f4").copy())
-        return False
 
 
 class ReplayLiveSpeechBackend:
@@ -2518,12 +2459,78 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("corpus", type=Path)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Timeout in seconds. With --pages or --dialogue this applies separately to worker "
+        "startup and each OCR or Pocket request.",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dialogue",
+        action="store_true",
+        help="Recognize saved dialogue crops without a story index, personal OCR "
+        "corrections or voice aliases. In expected.json each checkpoint has a final "
+        "frame (1-based) and an ordered 'say' list of objects like "
+        '{"speaker": "Alice", "text": "Hello."} since the last checkpoint. '
+        "Use Narrator for narration and [] for silence. With comparison 'words', "
+        "speakers still match exactly.",
+    )
+    mode.add_argument(
+        "--pages",
+        action="store_true",
+        help="Replay a window recording directory or timeline.json against expected.json. "
+        "Each checkpoint lists a final frame (1-based) and the ordered 'say' "
+        "utterances since the previous checkpoint. Use [] for silence. "
+        "Optionally set page_end to true or false to check the final frame's page marker. "
+        "Comparison is exact by default. Set comparison to 'words' in expected.json "
+        "to check ordered words and report case or punctuation differences separately.",
+    )
+    pacing = parser.add_mutually_exclusive_group()
+    pacing.add_argument(
+        "--paced",
+        dest="ocr_ms",
+        action="store_const",
+        const="measured",
+        help="For --pages or --dialogue, use live polling and measured OCR time after model "
+        "startup. Read the latest available sample at most once. Check that "
+        "speech enters the queue by the final timestamp of each checkpoint "
+        "and, for pages, check the latest marker recognized by then. This measures "
+        "queue admission, excluding speech synthesis and device latency.",
+    )
+    pacing.add_argument(
+        "--ocr-ms",
+        type=int,
+        help="Like --paced, with a fixed delay per observed frame including "
+        "repeats. Still runs OCR. Both modes simulate time without sleeping.",
+    )
+    parser.add_argument(
+        "--playback-ms",
+        type=int,
+        help="For --pages or --dialogue, simulate this much time per utterance without playing sound. "
+        "Playback delays are reported separately and do not change the queue verdict.",
+    )
+    parser.add_argument(
+        "--pocket-audio",
+        type=Path,
+        metavar="DIR",
+        help="After --pages or --dialogue passes, replay with local Pocket TTS. Save each utterance "
+        "and replay-report.json in a new directory without opening an audio device. "
+        "Simulated starts use PCM lengths and exclude synthesis and device latency.",
+    )
+    parser.add_argument(
+        "--pocket-model",
+        choices=(POCKET_18M_MODEL, POCKET_DEFAULT_MODEL),
+        help=f"Installed English model for --pocket-audio (default: {POCKET_18M_MODEL})",
+    )
+    mode.add_argument(
         "--audio-source-policy",
         type=normalize_audio_source_policy,
         choices=audio_source_policies,
         default=default_audio_source_policy,
+        help="Choose the audio source for a story corpus. Window recordings "
+        "use their saved reading settings.",
     )
     return parser
 
@@ -2532,8 +2539,49 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = build_parser().parse_args(argv)
     try:
         timeout_seconds = _replay_timeout_seconds(arguments.timeout)
-        output = arguments.output or arguments.corpus.with_suffix(".report.json")
         corpus_path = arguments.corpus.expanduser()
+        if arguments.pocket_model and not arguments.pocket_audio:
+            return cli_error("--pocket-model requires --pocket-audio")
+        window_replay = arguments.pages or arguments.dialogue
+        if arguments.pocket_audio:
+            if not window_replay:
+                return cli_error("--pocket-audio requires --pages or --dialogue")
+            if arguments.output is not None or arguments.playback_ms is not None:
+                return cli_error(
+                    "--pocket-audio sets its own report path and playback durations"
+                )
+        if window_replay:
+            from vntts.window_replay.report import summary
+            from vntts.window_replay.runner import run_window_replay
+
+            root = corpus_path if corpus_path.is_dir() else corpus_path.parent
+            output = (
+                arguments.output
+                or (arguments.pocket_audio or root) / "replay-report.json"
+            )
+            output = output.expanduser()
+            result = run_window_replay(
+                corpus_path,
+                output,
+                timeout_seconds=timeout_seconds,
+                dialogue=arguments.dialogue,
+                playback_ms=arguments.playback_ms or 0,
+                ocr_ms=arguments.ocr_ms,
+                pocket_model=(arguments.pocket_model or POCKET_18M_MODEL)
+                if arguments.pocket_audio
+                else None,
+            )
+            passed = result["successful"]
+            return cli_messages(
+                (*summary(result, dialogue=arguments.dialogue), output),
+                exit_code=0 if passed else 1,
+                error=not passed,
+            )
+        if arguments.ocr_ms is not None:
+            return cli_error("--paced and --ocr-ms require --pages or --dialogue")
+        if arguments.playback_ms is not None:
+            return cli_error("--playback-ms requires --pages or --dialogue")
+        output = arguments.output or arguments.corpus.with_suffix(".report.json")
         ensure_separate_output(output, [corpus_path])
         corpus = load_live_replay_corpus(arguments.corpus)
         inputs = [
@@ -2557,7 +2605,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             audio_source_policy=arguments.audio_source_policy,
         ).run()
         atomic_write_json(output, report)
-    except (OSError, TypeError, ValueError) as error:
+    except (OSError, RuntimeError, TypeError, ValueError) as error:
         return cli_error(error)
     return cli_messages(
         (

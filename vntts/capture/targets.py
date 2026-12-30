@@ -185,7 +185,9 @@ class WindowCaptureTarget(DisplayCaptureTarget):
             self._backend = create_window_backend()
         return self._backend
 
-    def list_windows(self) -> list[WindowInfo]:
+    def list_windows(self, *, include_hidden: bool = False) -> list[WindowInfo]:
+        if include_hidden and isinstance(self.backend, MacOSWindowBackend):
+            return self.backend.list_windows(include_hidden=True)
         return self.backend.list_windows()
 
     def prepare_calibration(
@@ -210,11 +212,10 @@ class WindowCaptureTarget(DisplayCaptureTarget):
                 for item in self.list_windows()
                 if item.title.strip().casefold() == self.window_title.casefold()
             ]
-            list_all = getattr(type(self.backend), "list_calibration_windows", None)
-            if not exact and list_all is not None:
+            if not exact:
                 exact = [
                     item
-                    for item in list_all(self.backend)
+                    for item in self.list_windows(include_hidden=True)
                     if item.title.strip().casefold() == self.window_title.casefold()
                 ]
         window = (

@@ -47,6 +47,7 @@ from vntts.settings import load_app_settings
 
 LIVE_REPLAY_CAPTURE_VERSION = 1
 REPLAY_FRAME_OCR_REGIONS_KEY = "vntts_replay_ocr_regions"
+DEFAULT_WINDOW_CAPTURE_MAX_MIB = 512
 
 PathInput = str | os.PathLike[str]
 
@@ -760,14 +761,46 @@ def _write_payloads_no_replace(payloads: Sequence[tuple[Path, bytes]]) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Capture exact real-game OCR frames for vntts-replay-live"
+        description="Capture live dialogue or page frames for vntts-replay-live"
     )
-    parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "output",
+        type=Path,
+        nargs="?",
+        help="new recording directory (optional with --pages or --dialogue)",
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--dialogue",
+        action="store_true",
+        help="record every focused sample of the configured dialogue crop for "
+        "offline OCR. Press Ctrl+C to finish. The default destination is a new "
+        "directory under the local application data replays folder. Review "
+        "expected.json before running vntts-replay-live --dialogue",
+    )
+    mode.add_argument(
+        "--pages",
+        action="store_true",
+        help=(
+            "record the configured game window and scene area for page replay. "
+            "Press Ctrl+C to finish. With no output, save to a new directory under "
+            "the local application data replays folder"
+        ),
+    )
+    parser.add_argument(
+        "--max-mib",
+        type=int,
+        help=f"window recording budget in MiB (default: {DEFAULT_WINDOW_CAPTURE_MAX_MIB})",
+    )
     parser.add_argument("--name", default="Captured live replay")
     parser.add_argument("--story-index", type=Path)
     parser.add_argument("--interval-ms", type=int)
     parser.add_argument("--duration-seconds", type=float)
-    parser.add_argument("--max-accepted-frames", type=int)
+    parser.add_argument(
+        "--max-accepted-frames",
+        type=int,
+        help="limit accepted dialogue or page samples",
+    )
     return parser
 
 
@@ -792,7 +825,18 @@ def _capture_interval_seconds(milliseconds: int) -> float:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    arguments = build_parser().parse_args(argv)
+    parser = build_parser()
+    arguments = parser.parse_args(argv)
+    window_recording = arguments.pages or arguments.dialogue
+    if not window_recording:
+        if arguments.output is None:
+            parser.error("the following arguments are required: output")
+        if arguments.max_mib is not None:
+            parser.error("--max-mib requires --pages or --dialogue")
+    elif arguments.story_index is not None:
+        parser.error("--story-index is unavailable with --pages or --dialogue")
+    if arguments.max_mib is not None and arguments.max_mib < 1:
+        return cli_error("max-mib must be positive")
     if arguments.duration_seconds is not None and (
         not math.isfinite(arguments.duration_seconds) or arguments.duration_seconds <= 0
     ):
@@ -808,6 +852,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except LiveReplayCaptureError as error:
         return cli_error(error)
+    if window_recording:
+        from vntts.window_replay.capture import record_window
+
+        try:
+            timeline = record_window(
+                settings,
+                dialogue=arguments.dialogue,
+                output=arguments.output,
+                interval_seconds=interval_seconds,
+                duration_seconds=arguments.duration_seconds,
+                maximum_frames=arguments.max_accepted_frames,
+                max_bytes=(arguments.max_mib or DEFAULT_WINDOW_CAPTURE_MAX_MIB)
+                * 1024**2,
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            return cli_error(error)
+        return cli_messages((timeline,))
     profile_store = GameProfileStore.load()
     story_index = arguments.story_index or settings.story_index
     resolver: StoryResolver | None = None

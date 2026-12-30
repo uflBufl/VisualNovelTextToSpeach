@@ -514,6 +514,17 @@ class MacOSWindowBackendTest(unittest.TestCase):
             self.assertFalse(target.reveal_for_reading())
         reveal.assert_not_called()
 
+    def test_target_can_include_other_spaces_without_revealing_another_window(self):
+        visible = self.window(10, "Game")
+        parked = self.window(20, "Game", onscreen=False)
+        backend = MacOSWindowBackend(FakeQuartz([visible, parked]))
+        target = WindowCaptureTarget("Game", backend)
+        self.assertEqual([w.handle for w in target.list_windows()], [10])
+        self.assertEqual(
+            [w.handle for w in target.list_windows(include_hidden=True)], [10, 20]
+        )
+        self.assertIsNone(target.selected_window)
+
     def test_calibration_prefers_parked_exact_title_over_visible_launcher(self):
         game = self.window(10, "Game", onscreen=False)
         launcher = self.window(20, "Game Launcher")
@@ -545,7 +556,7 @@ class MacOSWindowBackendTest(unittest.TestCase):
                 quartz = FakeQuartz([*helpers, game])
                 backend = MacOSWindowBackend(quartz)
                 self.assertEqual(
-                    [window.handle for window in backend.list_calibration_windows()],
+                    [w.handle for w in backend.list_windows(include_hidden=True)],
                     [10],
                 )
                 target = WindowCaptureTarget("Reverse: 1999", backend)
