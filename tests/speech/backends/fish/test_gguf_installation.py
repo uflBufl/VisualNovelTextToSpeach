@@ -1,6 +1,5 @@
 import os
 import struct
-import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +8,7 @@ from typing import Any
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from tests.speech.backends.fakes import native_stub_command
 from vntts.document_identity import sha256_file
 from vntts.huggingface_assets import AssetProgress
 from vntts.speech.backends.fish import gguf_installation as fish
@@ -444,11 +444,9 @@ class FishGgufInstallationTest(unittest.TestCase):
         marker = self.home / "started"
         with self.assertRaises(RuntimePreparationCancelled):
             run_runtime_command(
-                [
-                    sys.executable,
-                    "-c",
-                    "import pathlib,time; pathlib.Path('started').touch(); time.sleep(20)",
-                ],
+                native_stub_command(
+                    "import pathlib,time; pathlib.Path('started').touch(); time.sleep(20)"
+                ),
                 cwd=self.home,
                 cancellation=marker.exists,
                 timeout=5,

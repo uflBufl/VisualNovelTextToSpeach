@@ -3,7 +3,6 @@
 import base64
 import io
 import json
-import sys
 import unittest
 import wave
 from dataclasses import replace
@@ -15,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import soundfile as sf
 
+from tests.speech.backends.fakes import native_stub_command
 from vntts.speech.backends.fish.gguf_backend import FishGgufVoiceRouterBackend
 from vntts.speech.backends.fish.gguf_installation import FishGgufPaths
 from vntts.speech.backends.fish.gguf_server import RATE, _launch_owned_process
@@ -36,7 +36,7 @@ from vntts.speech.worker.factories import (
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 _SERVER = r"""
-import base64, io, json, sys, time, wave
+import base64, io, json, os, sys, time, wave
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler
 from socketserver import TCPServer
@@ -58,7 +58,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":{"type":"invalid_request_error","message":"private response"}}')
             return
         if body.get('input','').endswith('Wait'):
-            Path('pending').touch()
+            marker = Path('pending.tmp')
+            marker.write_text(str(os.getpid()), encoding='ascii')
+            marker.rename('pending')
             time.sleep(20)
         self.send_response(200)
         self.end_headers()
@@ -140,9 +142,10 @@ class FishGgufBackendTests(unittest.TestCase):
         def launch(args, **options):
             self.assertEqual(args[1::2], ["--config", "--no-ui"])
             self.launches.append(json.loads(Path(args[2]).read_bytes()))
-            return _launch_owned_process(
-                [sys.executable, "-I", "-c", _SERVER, args[2]], **options
+            self.last_server, job = _launch_owned_process(
+                native_stub_command(_SERVER, args[2]), **options
             )
+            return self.last_server, job
 
         self.enterContext(
             patch(
@@ -409,8 +412,9 @@ class FishGgufBackendTests(unittest.TestCase):
         pending = self.root / "pending"
         request = SynthesisRequest("Ada", "Wait", cancellation=pending.exists)
         result = backend.render(request).collect()
-        self.assertTrue(pending.exists())
         self.assertEqual(result.completion, SynthesisCompletion.CANCELLED)
+        self.assertEqual(int(pending.read_text(encoding="ascii")), self.last_server.pid)
+        self.assertIsNotNone(self.last_server.returncode)
         self.assertIsNone(backend.process)
         self.assertEqual(
             backend.render(SynthesisRequest("Ada", "Retry")).collect().completion,

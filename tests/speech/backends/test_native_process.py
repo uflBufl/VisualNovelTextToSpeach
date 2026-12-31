@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tests.speech.backends.fakes import native_stub_command
 from vntts.speech.backends import native_process
 
 _ACQUISITIONS = {
@@ -100,13 +101,11 @@ class WindowsNativeProcessTests(unittest.TestCase):
 
     def _launch(self):
         return native_process._launch_owned_process(
-            [
-                sys.executable,
-                "-c",
+            native_stub_command(
                 "import sys, time; from pathlib import Path; "
                 "Path(sys.argv[1]).touch(); time.sleep(60)",
                 str(self.marker),
-            ],
+            ),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

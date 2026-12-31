@@ -1,5 +1,6 @@
-"""Model and audio doubles used by speech backend tests."""
+"""Test doubles used by speech backend tests."""
 
+import sys
 from os import utime
 from pathlib import Path
 from threading import Event
@@ -12,6 +13,15 @@ from vntts.speech.synthesis import SynthesisRequest
 from vntts.voices import CharacterVoice, CharacterVoiceRegistry
 
 _default_audio_output = object()
+
+
+def native_stub_command(source: str, *args: str) -> list[str]:
+    """Run a stdlib-only stand-in under the PID the backend will wait for."""
+    # A Windows venv's python.exe can launch a separate interpreter process.
+    python = sys.executable
+    if sys.platform == "win32":
+        python = getattr(sys, "_base_executable", python)
+    return [python, "-I", "-c", source, *args]
 
 
 class FakeTensor:
